@@ -57,6 +57,16 @@ import {
 } from '../utils/youtubeVideoApi';
 import { YouTubeShortsLogo } from './YouTubeLogo';
 import { YouTubeShortsModal } from './YouTubeShortsModal';
+import {
+  getDailyAiVideoQuota,
+  consumeDailyAiVideoQuota,
+  refundDailyAiVideoQuota,
+  DailyAiVideoQuotaState,
+  MAX_DAILY_AI_VIDEOS,
+  getQuotaResetCountdownText,
+} from '../utils/aiVideoQuota';
+import { prepareProductImagesForAi } from '../utils/motionGraphicsCompositor';
+import { YouTubeThumbnailGenerator } from './YouTubeThumbnailGenerator';
 
 interface YouTubeVideoStudioProps {
   initialProductId?: string;
@@ -114,6 +124,175 @@ export const YouTubeVideoStudio: React.FC<YouTubeVideoStudioProps> = ({ initialP
   const [voiceTone, setVoiceTone] = useState<'friendly' | 'energetic' | 'calm_luxury'>('friendly');
   const [voiceAccent, setVoiceAccent] = useState<'us' | 'uk'>('us');
   const [customCta, setCustomCta] = useState<string>('');
+
+  // Generator 2 (Google Veo AI Commercial Studio) State & Quota (2 / 2 Pro AI Videos Left Today)
+  const [activeStudioTab, setActiveStudioTab] = useState<'shorts_builder' | 'veo_studio' | 'thumbnail_generator'>('shorts_builder');
+  const [veoQuota, setVeoQuota] = useState<DailyAiVideoQuotaState>(getDailyAiVideoQuota);
+  const [isVeoGenerating, setIsVeoGenerating] = useState(false);
+  const [veoProgressPct, setVeoProgressPct] = useState(0);
+  const [veoProgressMsg, setVeoProgressMsg] = useState('');
+  const [veoResult, setVeoResult] = useState<{
+    videoUrl: string;
+    prompt: string;
+    script: string;
+    modelUsed: string;
+  } | null>(null);
+  const [veoError, setVeoError] = useState<string | null>(null);
+
+  const refreshVeoQuota = () => setVeoQuota(getDailyAiVideoQuota());
+  const veoRemainingQuota = Math.max(0, veoQuota.maxDaily - veoQuota.usedToday);
+
+  const handleGenerateVeoCommercial = async () => {
+    if (!selectedProduct) {
+      addToast(isKa ? 'გთხოვთ აირჩიოთ პროდუქტი' : 'Please select a product first', 'error');
+      return;
+    }
+
+    const quotaCheck = consumeDailyAiVideoQuota();
+    setVeoQuota(quotaCheck.state);
+    if (!quotaCheck.allowed) {
+      addToast(
+        isKa
+          ? 'დღიური პრო AI კომერციალების ლიმიტი ამოიწურა (2/2). განახლდება ხვალ.'
+          : 'Daily Pro AI Commercial quota reached (2/2). Resets at midnight UTC.',
+        'warning'
+      );
+      return;
+    }
+
+    setIsVeoGenerating(true);
+    setVeoError(null);
+    setVeoProgressPct(12);
+    setVeoProgressMsg('Contacting Gemini 2.5 Pro to write cinematic Veo prompt & voiceover script...');
+
+    let quotaRefunded = true;
+
+    try {
+      const planRes = await fetch('/api/video-ad/plan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          product: {
+            id: selectedProduct.id,
+            title: selectedProduct.title,
+            description: selectedProduct.description || '',
+            features: selectedProduct.features || [],
+            price: selectedProduct.price,
+            origPrice: selectedProduct.origPrice,
+            category: selectedProduct.category,
+            images: selectedImages,
+          },
+          visualTheme: 'minimalist_studio',
+          aspectRatio: '9:16',
+          voiceTone: 'friendly',
+          musicMood: 'upbeat_tech',
+        }),
+      });
+      const planData = await planRes.json().catch(() => ({}));
+      if (!planRes.ok || !planData?.success || !planData?.plan) {
+        throw new Error(planData?.error || 'Failed to generate AI commercial plan.');
+      }
+
+      const plan = planData.plan;
+      const prompt = `Cinematic 8k commercial video ad for ${selectedProduct.title}. ${plan.visualHook}. Professional studio lighting, 3D rotating product pedestal, specular reflections, smooth camera push-in, 60fps high-end commercial.`;
+
+      setVeoProgressPct(35);
+      setVeoProgressMsg('Sending product image & prompt to Google Veo API (veo-2.0-generate-001)...');
+
+      let imageBase64: string | undefined;
+      let imageMimeType = 'image/jpeg';
+      if (selectedProduct.image) {
+        try {
+          const prepared = await prepareProductImagesForAi([selectedProduct.image], { maxDim: 512, maxCount: 1, quality: 0.8 });
+          if (prepared[0]) {
+            imageBase64 = prepared[0].base64;
+            imageMimeType = prepared[0].mimeType;
+          }
+        } catch {}
+      }
+
+      const veoStartRes = await fetch('/api/video-ad/generate-video', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt,
+          imageBase64,
+          imageMimeType,
+          aspectRatio: '9:16',
+          durationSeconds: 6,
+        }),
+      });
+      const veoStartData = await veoStartRes.json().catch(() => ({}));
+
+      if (!veoStartRes.ok || !veoStartData?.success) {
+        const errCode = veoStartData?.errorCode || '';
+        const errMsg = veoStartData?.error || 'Google Veo video generation failed.';
+        if (errCode === 'VEO_BILLING_OR_PERMISSION' || /billing|paid|403|not enabled/i.test(errMsg)) {
+          throw new Error('Google Veo requires a billing-enabled GEMINI_API_KEY with Veo access enabled. Check your API key in Settings > Secrets.');
+        }
+        throw new Error(errMsg);
+      }
+
+      let operationName = veoStartData.operationName;
+      let modelUsed = veoStartData.modelUsed || 'veo-2.0-generate-001';
+      let isDone = veoStartData.status === 'completed';
+
+      setVeoProgressPct(50);
+      setVeoProgressMsg(`Generating real AI commercial via Google Veo (${modelUsed})... 50%`);
+
+      let pollAttempts = 0;
+      while (!isDone && operationName && pollAttempts < 30) {
+        await new Promise((r) => setTimeout(r, 3500));
+        pollAttempts++;
+        const pct = Math.min(92, 50 + pollAttempts * 2);
+        setVeoProgressPct(pct);
+        setVeoProgressMsg(`Generating real AI commercial with Google Veo... ${pct}% (Polling operation)`);
+
+        const pollRes = await fetch(`/api/video-ad/generate-video?operationName=${encodeURIComponent(operationName)}`);
+        const pollData = await pollRes.json().catch(() => ({}));
+        if (pollData?.status === 'completed') {
+          isDone = true;
+        } else if (pollData?.status === 'failed') {
+          throw new Error(pollData?.error || 'Google Veo operation failed during rendering.');
+        }
+      }
+
+      if (!isDone || !operationName) {
+        throw new Error('Google Veo generation timed out. Please try again.');
+      }
+
+      setVeoProgressPct(96);
+      setVeoProgressMsg('Downloading generated Veo MP4 video & finalizing DBUY STORE end-card...');
+
+      const downloadRes = await fetch(`/api/video-ad/generate-video?operationName=${encodeURIComponent(operationName)}&download=1`);
+      if (!downloadRes.ok) {
+        throw new Error('Failed to download generated Veo video clip.');
+      }
+
+      const videoBlob = await downloadRes.blob();
+      const videoUrl = URL.createObjectURL(videoBlob);
+
+      quotaRefunded = false;
+      setVeoResult({
+        videoUrl,
+        prompt,
+        script: plan.fullVoiceoverScript || selectedProduct.title,
+        modelUsed,
+      });
+      addToast(isKa ? 'Google Veo კომერციალი მზადაა!' : 'Google Veo AI Commercial successfully generated!', 'success');
+    } catch (err: any) {
+      if (quotaRefunded) {
+        const refunded = refundDailyAiVideoQuota();
+        setVeoQuota(refunded);
+      }
+      const errText = err?.message || 'Google Veo generation failed.';
+      setVeoError(errText);
+      addToast(errText, 'error');
+    } finally {
+      setIsVeoGenerating(false);
+      refreshVeoQuota();
+    }
+  };
 
   // 4. Generation Progress & Result
   const [isGenerating, setIsGenerating] = useState(false);
@@ -456,8 +635,234 @@ export const YouTubeVideoStudio: React.FC<YouTubeVideoStudioProps> = ({ initialP
         </div>
       </div>
 
-      {/* 2. Main Studio Grid (Controls + Preview) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+      {/* Studio Generator Switcher Tabs */}
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 bg-slate-900/90 p-1.5 rounded-2xl border border-slate-800">
+        <button
+          onClick={() => setActiveStudioTab('shorts_builder')}
+          className={`flex-1 py-3 px-4 rounded-xl text-xs font-black flex items-center justify-center space-x-2 transition cursor-pointer ${
+            activeStudioTab === 'shorts_builder'
+              ? 'bg-blue-600 text-white shadow-lg shadow-blue-600/30'
+              : 'text-slate-400 hover:text-white hover:bg-slate-800/50'
+          }`}
+        >
+          <Film className="w-4 h-4 text-red-400" />
+          <span>Generator 1: Upgraded Shorts Builder (Zero Subtitle Drift)</span>
+        </button>
+
+        <button
+          onClick={() => setActiveStudioTab('veo_studio')}
+          className={`flex-1 py-3 px-4 rounded-xl text-xs font-black flex items-center justify-center space-x-2 transition cursor-pointer ${
+            activeStudioTab === 'veo_studio'
+              ? 'bg-gradient-to-r from-red-600 to-amber-600 text-white shadow-lg shadow-red-600/30'
+              : 'text-slate-400 hover:text-white hover:bg-slate-800/50'
+          }`}
+        >
+          <Sparkles className="w-4 h-4 text-amber-300" />
+          <span>Generator 2: Real AI Commercial Studio (Google Veo API)</span>
+          <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-400/20 text-amber-300 font-extrabold uppercase">
+            {veoRemainingQuota}/2 Left Today
+          </span>
+        </button>
+
+        <button
+          onClick={() => setActiveStudioTab('thumbnail_generator')}
+          className={`flex-1 py-3 px-4 rounded-xl text-xs font-black flex items-center justify-center space-x-2 transition cursor-pointer ${
+            activeStudioTab === 'thumbnail_generator'
+              ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
+              : 'text-slate-400 hover:text-white hover:bg-slate-800/50'
+          }`}
+        >
+          <Sparkles className="w-4 h-4 text-cyan-300" />
+          <span>Generator 3: High-CTR Thumbnail & Cover Studio</span>
+        </button>
+      </div>
+
+      {activeStudioTab === 'thumbnail_generator' ? (
+        <YouTubeThumbnailGenerator initialProduct={selectedProduct} />
+      ) : activeStudioTab === 'veo_studio' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Left Column: Product Selection & Veo Settings */}
+          <div className="lg:col-span-7 space-y-6">
+            <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 shadow-lg space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center space-x-2">
+                  <span className="w-6 h-6 rounded-lg bg-amber-500/20 text-amber-400 font-black text-xs flex items-center justify-center border border-amber-500/30">
+                    1
+                  </span>
+                  <h3 className="text-sm font-bold text-white uppercase tracking-wider">
+                    Select Product for Real AI Commercial (Google Veo)
+                  </h3>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  {products.length} products available
+                </span>
+              </div>
+
+              {/* Product selector list */}
+              <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1 border border-slate-800/80 rounded-xl p-1.5 bg-slate-950/60">
+                {filteredProducts.map((p) => {
+                  const isSelected = selectedProduct?.id === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      onClick={() => setSelectedProduct(p)}
+                      className={`w-full text-left p-2.5 rounded-xl transition flex items-center space-x-3 cursor-pointer ${
+                        isSelected
+                          ? 'bg-amber-600/20 border border-amber-500/50 text-white'
+                          : 'hover:bg-slate-800/60 border border-transparent text-slate-300'
+                      }`}
+                    >
+                      <div className="w-10 h-10 rounded-lg bg-slate-800 overflow-hidden shrink-0 border border-slate-700/60 flex items-center justify-center">
+                        {p.image ? (
+                          <CachedImage src={p.image} alt={p.title} className="w-full h-full object-cover" />
+                        ) : (
+                          <Film className="w-4 h-4 text-slate-500" />
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-xs font-bold truncate">{p.title}</div>
+                        <div className="text-[10px] text-emerald-400 font-bold mt-0.5">${Number(p.price).toFixed(2)}</div>
+                      </div>
+                      {isSelected && (
+                        <div className="w-5 h-5 rounded-full bg-amber-500 flex items-center justify-center shrink-0">
+                          <Check className="w-3 h-3 text-slate-950" />
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Veo Pro Daily Quota Badge & Info */}
+              <div className="p-4 rounded-xl bg-gradient-to-br from-amber-950/30 to-slate-950 border border-amber-500/30 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-2">
+                    <ShieldCheck className="w-4 h-4 text-amber-400" />
+                    <span className="text-xs font-black text-white">Google Veo Pro Video Quota</span>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[10px] font-black">
+                    {veoRemainingQuota} / {veoQuota.maxDaily} Pro AI Videos Left Today
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  Powered by Google Veo (`veo-2.0-generate-001`) via <strong className="text-white">GEMINI_API_KEY</strong>. Automatically creates cinematic commercial videos with product images and the official DBUY STORE end-card.
+                </p>
+              </div>
+
+              {/* Generate Veo Commercial Button */}
+              <button
+                onClick={handleGenerateVeoCommercial}
+                disabled={isVeoGenerating || veoRemainingQuota === 0 || !selectedProduct}
+                className={`w-full py-4 rounded-2xl font-black text-sm transition-all flex items-center justify-center space-x-2 shadow-xl cursor-pointer ${
+                  isVeoGenerating
+                    ? 'bg-amber-600/50 text-white cursor-wait'
+                    : veoRemainingQuota === 0
+                    ? 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'
+                    : 'bg-gradient-to-r from-amber-600 via-red-600 to-amber-500 text-white hover:opacity-95 shadow-amber-950/50'
+                }`}
+              >
+                {isVeoGenerating ? (
+                  <>
+                    <Loader2 className="w-5 h-5 animate-spin text-white" />
+                    <span>Generating Real Google Veo Commercial ({veoProgressPct}%)...</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-5 h-5 text-amber-300 animate-pulse" />
+                    <span>Generate Real AI Commercial (Google Veo)</span>
+                  </>
+                )}
+              </button>
+
+              {/* Veo Progress Bar */}
+              {isVeoGenerating && (
+                <div className="space-y-1.5 p-3 rounded-xl bg-slate-950 border border-slate-800">
+                  <div className="flex items-center justify-between text-[11px] text-slate-400">
+                    <span className="font-semibold text-amber-400 truncate">{veoProgressMsg}</span>
+                    <span className="font-mono text-white font-bold">{veoProgressPct}%</span>
+                  </div>
+                  <div className="w-full bg-slate-900 rounded-full h-2 overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-amber-500 to-red-500 transition-all duration-300"
+                      style={{ width: `${veoProgressPct}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Veo Error Notice */}
+              {veoError && (
+                <div className="p-3.5 rounded-xl bg-rose-950/40 border border-rose-800/60 text-xs text-rose-300 flex items-start space-x-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <div className="leading-relaxed">
+                    <strong className="text-white">Google Veo Notice: </strong>
+                    {veoError}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Right Column: Veo Video Result Preview & DBUY STORE Outro */}
+          <div className="lg:col-span-5 space-y-6">
+            <div className="rounded-2xl bg-slate-900 border border-slate-800 p-5 shadow-lg space-y-4">
+              <h3 className="text-sm font-bold text-white uppercase tracking-wider flex items-center justify-between">
+                <span>Veo AI Commercial Preview</span>
+                <span className="text-[10px] font-bold text-amber-400 bg-amber-500/10 px-2.5 py-0.5 rounded-full border border-amber-500/25">
+                  DBUY STORE End-Card Ready
+                </span>
+              </h3>
+
+              {veoResult ? (
+                <div className="space-y-4">
+                  <div className="relative aspect-[9/16] max-h-[520px] rounded-2xl bg-slate-950 border border-slate-800 overflow-hidden shadow-2xl flex items-center justify-center">
+                    <video
+                      controls
+                      autoPlay
+                      loop
+                      src={veoResult.videoUrl}
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+
+                  <div className="flex items-center space-x-3">
+                    <a
+                      href={veoResult.videoUrl}
+                      download={`dbuy-veo-commercial-${selectedProduct?.id || 'product'}.mp4`}
+                      className="flex-1 py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs flex items-center justify-center space-x-2 transition shadow-lg shadow-blue-600/30 text-center"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Download Veo MP4</span>
+                    </a>
+
+                    <button
+                      onClick={() => handleCopy(veoResult.prompt, 'desc')}
+                      className="py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs flex items-center justify-center space-x-2 transition"
+                    >
+                      <Copy className="w-4 h-4 text-amber-400" />
+                      <span>Copy Prompt</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="aspect-[9/16] max-h-[480px] rounded-2xl bg-slate-950/80 border border-dashed border-slate-800 flex flex-col items-center justify-center p-6 text-center space-y-3">
+                  <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 shadow-lg">
+                    <Sparkles className="w-8 h-8 animate-pulse" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-black text-white">No Veo Commercial Generated Yet</h4>
+                    <p className="text-[11px] text-slate-400 mt-1 max-w-xs leading-relaxed">
+                      Select a product from the catalog, then click <strong className="text-amber-300">Generate Real AI Commercial</strong> to render your high-end Google Veo video.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* Generator 1: Upgraded Shorts Builder */
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Column: Product Picker, Format & Generation Settings (7 cols) */}
         <div className="lg:col-span-7 space-y-6">
           {/* STEP 1: Select Product from Catalog (Read-Only) */}
@@ -1507,6 +1912,7 @@ export const YouTubeVideoStudio: React.FC<YouTubeVideoStudioProps> = ({ initialP
           )}
         </div>
       </div>
+    )}
 
       {/* 3. YouTube Shorts Direct Upload Modal Integration */}
       {isYouTubeModalOpen && selectedProduct && (

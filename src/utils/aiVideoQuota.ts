@@ -4,7 +4,7 @@
  * without touching Cloudflare D1 product tables.
  */
 
-export const MAX_DAILY_AI_VIDEOS = 5;
+export const MAX_DAILY_AI_VIDEOS = 2;
 const QUOTA_KEY_PREFIX = 'dbuy_ai_video_quota_';
 
 export interface DailyAiVideoQuotaState {
