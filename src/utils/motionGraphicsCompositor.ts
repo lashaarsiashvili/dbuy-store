@@ -164,6 +164,28 @@ async function loadImageElement(url: string): Promise<HTMLImageElement | null> {
       img.src = src;
     });
 
+  // CORS-safe fetch -> Blob -> DataURL primary loader (prevents tainted canvas on R2 CDN)
+  if (!safeUrl.startsWith('data:') && !safeUrl.startsWith('blob:')) {
+    try {
+      const res = await fetch(safeUrl, { mode: 'cors' });
+      if (res.ok) {
+        const blob = await res.blob();
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('FileReader error'));
+          reader.readAsDataURL(blob);
+        });
+        if (dataUrl) {
+          const loadedFromBlob = await tryLoad(dataUrl, false);
+          if (loadedFromBlob) return loadedFromBlob;
+        }
+      }
+    } catch {
+      // Fall through to Image fallback
+    }
+  }
+
   const primary = await tryLoad(safeUrl, true);
   if (primary) return primary;
   if (safeUrl.startsWith('/')) {
@@ -980,11 +1002,11 @@ function renderAnimatedProductStage(
   const beatPhase = (sceneTimeSec * (bpm / 60)) % 1;
   const beatHit = Math.pow(1 - beatPhase, 4);
 
-  // Stage container geometry (hero product prominently framed in center-mid)
-  const stageCenterX = width / 2;
-  const stageCenterY = isLandscape ? height * 0.48 : height * 0.49;
-  const maxStageW = isLandscape ? width * 0.46 : width * 0.82;
-  const maxStageH = isLandscape ? height * 0.62 : height * 0.47;
+  // Stage container geometry (zoomed-out framing in 9:16 + clears right 18% & bottom 25% Safe Zones)
+  const stageCenterX = isLandscape ? width / 2 : width * 0.45;
+  const stageCenterY = isLandscape ? height * 0.48 : height * 0.39;
+  const maxStageW = isLandscape ? width * 0.46 : width * 0.64;
+  const maxStageH = isLandscape ? height * 0.62 : height * 0.36;
 
   const photoAspect = photo.aspect;
   let cardW = maxStageW;
@@ -1243,26 +1265,30 @@ function renderKineticCalloutsAndHud(
 ) {
   const isLandscape = width > height;
   const scaleFactor = Math.min(width, height) / 720;
-  const padX = (isLandscape ? 54 : 40) * scaleFactor;
+  const padX = (isLandscape ? 54 : 36) * scaleFactor;
+  // In 9:16 Shorts Safe Zones: keep bottom 25% (y >= 0.75*h) & right 18% (x >= 0.82*w) free of critical HUD
+  const safeRightX = isLandscape ? width - padX : width * 0.80;
+  const safeCenterX = isLandscape ? width / 2 : (padX + safeRightX) / 2;
+  const safeMaxW = safeRightX - padX;
 
-  // Top & bottom subtle readability scrims
-  const topScrimH = height * (isLandscape ? 0.18 : 0.23);
+  // Top & subtle bottom readability scrims
+  const topScrimH = height * (isLandscape ? 0.18 : 0.22);
   const topScrim = ctx.createLinearGradient(0, 0, 0, topScrimH);
   topScrim.addColorStop(0, 'rgba(4, 8, 18, 0.72)');
   topScrim.addColorStop(1, 'rgba(4, 8, 18, 0)');
   ctx.fillStyle = topScrim;
   ctx.fillRect(0, 0, width, topScrimH);
 
-  const botScrimH = height * (isLandscape ? 0.26 : 0.28);
+  const botScrimH = height * (isLandscape ? 0.26 : 0.34);
   const botScrim = ctx.createLinearGradient(0, height - botScrimH, 0, height);
   botScrim.addColorStop(0, 'rgba(4, 8, 18, 0)');
-  botScrim.addColorStop(0.55, 'rgba(4, 8, 18, 0.62)');
-  botScrim.addColorStop(1, 'rgba(4, 8, 18, 0.9)');
+  botScrim.addColorStop(0.45, 'rgba(4, 8, 18, 0.58)');
+  botScrim.addColorStop(1, 'rgba(4, 8, 18, 0.88)');
   ctx.fillStyle = botScrim;
   ctx.fillRect(0, height - botScrimH, width, botScrimH);
 
   // Top-Left Official DBuy Brand Pill
-  const topY = (isLandscape ? 42 : 60) * scaleFactor;
+  const topY = (isLandscape ? 42 : 56) * scaleFactor;
   ctx.save();
   drawOfficialDBuyBagLogo(ctx, padX + 18 * scaleFactor, topY, 36 * scaleFactor);
   ctx.font = `900 ${Math.round(21 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
@@ -1272,13 +1298,13 @@ function renderKineticCalloutsAndHud(
   ctx.fillText('DBuy', padX + 42 * scaleFactor, topY + 1 * scaleFactor);
   ctx.restore();
 
-  // Top-Right Optional Price Offer Badge
+  // Top-Right Optional Price Offer Badge (strictly left of right 18% Safe Zone on 9:16)
   if (priceBannerText) {
     ctx.save();
     ctx.font = `800 ${Math.round(17 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    const priceW = ctx.measureText(priceBannerText).width + 32 * scaleFactor;
+    const priceW = Math.min(safeMaxW * 0.58, ctx.measureText(priceBannerText).width + 32 * scaleFactor);
     const priceH = 38 * scaleFactor;
-    const px = width - padX - priceW;
+    const px = safeRightX - priceW;
     const py = topY - priceH / 2;
 
     ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
@@ -1291,11 +1317,11 @@ function renderKineticCalloutsAndHud(
     ctx.fillStyle = '#FDE047';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(priceBannerText, px + priceW / 2, topY + 1 * scaleFactor);
+    ctx.fillText(priceBannerText, px + priceW / 2, topY + 1 * scaleFactor, priceW - 16 * scaleFactor);
     ctx.restore();
   }
 
-  // Animated Scene Feature Callout Badge + Kinetic Headline (Upper Zone)
+  // Animated Scene Feature Callout Badge + Kinetic Headline (Upper Safe Zone)
   const badgeEnter = easeSpringOvershoot(clamp(sceneTimeSec / 0.36, 0, 1));
   const headEnter = easeWhipOut(clamp((sceneTimeSec - 0.08) / 0.38, 0, 1));
   const exitAlpha = clamp((sceneDurationSec - sceneTimeSec) / 0.18, 0, 1);
@@ -1303,19 +1329,19 @@ function renderKineticCalloutsAndHud(
   const badgeText = sanitizeCommercialCopy(scene.calloutBadge || scene.roleLabel || '').toUpperCase();
   const headlineText = sanitizeCommercialCopy(scene.headline || '').toUpperCase();
 
-  const headerAnchorY = isLandscape ? height * 0.13 : height * 0.145;
+  const headerAnchorY = isLandscape ? height * 0.13 : height * 0.125;
 
   if (badgeText) {
     ctx.save();
     ctx.globalAlpha = clamp(badgeEnter * exitAlpha, 0, 1);
-    const badgeFontPx = Math.round((isLandscape ? 16 : 19) * scaleFactor);
+    const badgeFontPx = Math.round((isLandscape ? 16 : 18) * scaleFactor);
     ctx.font = `900 ${badgeFontPx}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
     const textW = ctx.measureText(badgeText).width;
     const dotSpace = 22 * scaleFactor;
-    const pillW = Math.min(width - padX * 2, textW + dotSpace + 38 * scaleFactor);
-    const pillH = (isLandscape ? 38 : 44) * scaleFactor;
+    const pillW = Math.min(safeMaxW, textW + dotSpace + 38 * scaleFactor);
+    const pillH = (isLandscape ? 38 : 42) * scaleFactor;
 
-    ctx.translate(width / 2, headerAnchorY);
+    ctx.translate(safeCenterX, headerAnchorY);
     const popScale = lerp(0.72, 1.0, badgeEnter);
     ctx.scale(popScale, popScale);
 
@@ -1349,27 +1375,26 @@ function renderKineticCalloutsAndHud(
   if (headlineText) {
     ctx.save();
     ctx.globalAlpha = clamp(headEnter * exitAlpha, 0, 1);
-    const headFontPx = Math.round((isLandscape ? 34 : 42) * scaleFactor);
+    const headFontPx = Math.round((isLandscape ? 34 : 38) * scaleFactor);
     ctx.font = `900 ${headFontPx}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
 
-    const slideY = (1 - headEnter) * 24 * scaleFactor;
-    const headY = headerAnchorY + (isLandscape ? 48 : 58) * scaleFactor + slideY;
-    const maxHeadW = width - padX * 2;
+    const slideY = (1 - headEnter) * 20 * scaleFactor;
+    const headY = headerAnchorY + (isLandscape ? 48 : 54) * scaleFactor + slideY;
+    const maxHeadW = safeMaxW;
     const words = headlineText.split(/\s+/).filter(Boolean).slice(0, 6);
     const highlightTarget = (scene.highlightWord || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-    // Measure total line width (shrink font slightly if needed so it stays crisp on 1 line)
     let activeFontPx = headFontPx;
     while (
       ctx.measureText(words.join(' ')).width > maxHeadW &&
-      activeFontPx > Math.round(22 * scaleFactor)
+      activeFontPx > Math.round(20 * scaleFactor)
     ) {
       activeFontPx -= 2;
       ctx.font = `900 ${activeFontPx}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
     }
 
     const totalW = ctx.measureText(words.join(' ')).width;
-    let cursorX = width / 2 - totalW / 2;
+    let cursorX = safeCenterX - totalW / 2;
     const spaceW = ctx.measureText(' ').width;
 
     ctx.textAlign = 'left';
@@ -1390,19 +1415,20 @@ function renderKineticCalloutsAndHud(
     ctx.restore();
   }
 
-  // Subtle URL Watermark & Segmented Stories-Style Progress Bar
+  // Subtle URL Watermark & Progress Bar placed ABOVE the 25% bottom Safe Zone & LEFT of 18% right zone on 9:16
   if (includeWebLink) {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `700 ${Math.round((isLandscape ? 14 : 16) * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.82)';
-    ctx.fillText('www.dbuystore.com', width / 2, height - (isLandscape ? 32 : 52) * scaleFactor);
+    ctx.font = `800 ${Math.round((isLandscape ? 14 : 16) * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.9)';
+    const urlY = isLandscape ? height - 32 * scaleFactor : height * 0.722;
+    ctx.fillText('www.dbuystore.com', safeCenterX, urlY);
     ctx.restore();
   }
 
-  const barY = height - (isLandscape ? 14 : 22) * scaleFactor;
-  const barW = width - padX * 2;
+  const barY = isLandscape ? height - 14 * scaleFactor : height * 0.738;
+  const barW = safeMaxW;
   const barH = 4.5 * scaleFactor;
   ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
   drawRoundedRect(ctx, padX, barY, barW, barH, barH / 2);
@@ -1476,13 +1502,14 @@ export function precalculateSceneSubtitleLayout(
   const clean = sanitizeCommercialCopy(text || '');
   const isLandscape = width > height;
   const scaleFactor = Math.min(width, height) / 720;
-  const fontSize = Math.round((isLandscape ? 30 : 35) * scaleFactor);
+  const fontSize = Math.round((isLandscape ? 30 : 32) * scaleFactor);
 
   measureCtx.save();
   measureCtx.font = `900 ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  const spaceW = measureCtx.measureText(' ').width * 1.25;
+  const spaceW = measureCtx.measureText(' ').width * 1.22;
   const padX = (isLandscape ? 56 : 36) * scaleFactor;
-  const maxRowW = width - padX * 2 - 24 * scaleFactor;
+  // Strictly respect Shorts Safe Zones: keep subtitles within [padX .. 0.80 * width] on 9:16
+  const maxRowW = isLandscape ? width - padX * 2 - 24 * scaleFactor : width * 0.72;
 
   const regex = /\S+/g;
   let match: RegExpExecArray | null;
@@ -1505,7 +1532,7 @@ export function precalculateSceneSubtitleLayout(
   const allWordMetrics: PrecalcWordMetric[] = [];
 
   const totalChunks = Math.max(1, Math.ceil(rawWords.length / chunkSize));
-  const lineH = fontSize * 1.44;
+  const lineH = fontSize * 1.42;
 
   for (let cIdx = 0; cIdx < totalChunks; cIdx++) {
     const chunkStart = cIdx * chunkSize;
@@ -1557,7 +1584,10 @@ export function precalculateSceneSubtitleLayout(
     }
 
     const totalBlockH = Math.max(1, rows.length) * lineH;
-    const anchorY = height - (isLandscape ? 110 : 178) * scaleFactor - totalBlockH / 2;
+    // Place subtitles strictly ABOVE the bottom 25% Shorts Safe Zone (y < 0.75 * height)
+    const anchorY = isLandscape
+      ? height - 110 * scaleFactor - totalBlockH / 2
+      : height * 0.675 - totalBlockH;
 
     chunks.push({
       chunkIndex: cIdx,
@@ -1610,9 +1640,10 @@ export function renderZeroLagWordByWordSubtitles(
   const scaleFactor = layout.scaleFactor;
   const fontSize = layout.fontSize;
   const lineH = chunk.lineH;
+  const safeCenterX = layout.isLandscape ? width / 2 : width * 0.44;
 
   chunk.rows.forEach((row, rIdx) => {
-    const rowStartX = width / 2 - row.rowWidth / 2;
+    const rowStartX = Math.max(24 * scaleFactor, safeCenterX - row.rowWidth / 2);
     const y = chunk.anchorY + rIdx * lineH + lineH / 2;
 
     for (const item of row.words) {
@@ -2017,8 +2048,9 @@ function renderCinematicStudioScene(
   }
   ctx.restore();
 
-  // 2. Glossy Reflective Dark Studio Floor Plane
-  const floorY = height * (isLandscape ? 0.72 : 0.69);
+  const safeCenterX = isLandscape ? width / 2 : width * 0.45;
+  // 2. Glossy Reflective Dark Studio Floor Plane (Safe zone above bottom 25%)
+  const floorY = height * (isLandscape ? 0.72 : 0.60);
   const floorH = height - floorY;
 
   const floorGrad = ctx.createLinearGradient(0, floorY, 0, height);
@@ -2039,9 +2071,9 @@ function renderCinematicStudioScene(
   ctx.fillRect(0, floorY - 1, width, 2);
 
   // 3. 3D Glowing Elliptical Studio Pedestal Disc
-  const pedCenterX = width / 2;
-  const pedCenterY = floorY + 14 * scaleFactor;
-  const pedRadiusX = isLandscape ? width * 0.24 : width * 0.38;
+  const pedCenterX = safeCenterX;
+  const pedCenterY = floorY + 12 * scaleFactor;
+  const pedRadiusX = isLandscape ? width * 0.24 : width * 0.30;
   const pedRadiusY = pedRadiusX * 0.28;
 
   // Outer ambient glow of pedestal
@@ -2075,23 +2107,22 @@ function renderCinematicStudioScene(
   ctx.stroke();
   ctx.restore();
 
-  // 4. Floating 3D Product Choreography & Camera Push-In
+  // 4. Floating 3D Product Choreography & Camera Push-In (Zoomed-out 9:16 Safe Zone framing)
   const photo = current.photo;
   const cutoutCanvas = photo.cutoutCanvas || photo.img;
   const rimCanvas = photo.rimSilhouetteCanvas || cutoutCanvas;
   const imgW = cutoutCanvas.width || 400;
   const imgH = cutoutCanvas.height || 400;
 
-  // Smooth camera push-in (starts ~0.94 and slowly pushes to 1.09 over scene duration)
-  const pushIn = lerp(0.94, 1.09, easeOutQuart(sceneProgress));
-  const maxW = isLandscape ? width * 0.44 : width * 0.74;
-  const maxH = isLandscape ? height * 0.52 : height * 0.46;
+  const pushIn = lerp(0.94, 1.07, easeOutQuart(sceneProgress));
+  const maxW = isLandscape ? width * 0.44 : width * 0.62;
+  const maxH = isLandscape ? height * 0.52 : height * 0.35;
   const fitScale = Math.min(maxW / imgW, maxH / imgH);
   const targetScale = fitScale * pushIn;
 
   // Floating harmonic levitation (smooth bobbing)
-  const levitationY = Math.sin(sceneTimeSec * 1.8 + activeIdx) * (10 * scaleFactor);
-  const stageCenterY = isLandscape ? height * 0.44 : height * 0.40;
+  const levitationY = Math.sin(sceneTimeSec * 1.8 + activeIdx) * (8 * scaleFactor);
+  const stageCenterY = isLandscape ? height * 0.44 : height * 0.38;
   const prodCenterY = stageCenterY + levitationY;
 
   // 3D Perspective Tilt & Camera Motion
@@ -2105,11 +2136,11 @@ function renderCinematicStudioScene(
     const tiltWave = Math.sin(sceneProgress * Math.PI * 1.3 - 0.4);
     rotRad = tiltWave * 0.04;
     skewY = tiltWave * 0.05;
-    driftX = tiltWave * 12 * scaleFactor;
+    driftX = tiltWave * 10 * scaleFactor;
   } else if (motionStyle === 'light_sweep') {
     rotRad = Math.sin(sceneProgress * Math.PI) * 0.02;
   } else if (motionStyle === 'parallax_float') {
-    driftX = Math.sin(sceneTimeSec * 1.4) * 14 * scaleFactor;
+    driftX = Math.sin(sceneTimeSec * 1.4) * 12 * scaleFactor;
     rotRad = Math.cos(sceneTimeSec * 1.2) * 0.025;
   } else if (motionStyle === 'zoom_punch') {
     const punchT = clamp(sceneTimeSec / 0.45, 0, 1);
@@ -2119,11 +2150,10 @@ function renderCinematicStudioScene(
   // 5. Real Inverted Mirror Reflection on Glossy Floor
   ctx.save();
   ctx.translate(pedCenterX + driftX, pedCenterY);
-  ctx.scale(targetScale, -targetScale * 0.42); // vertical compression for perspective
+  ctx.scale(targetScale, -targetScale * 0.42);
   ctx.globalAlpha = 0.24;
   ctx.drawImage(cutoutCanvas, -imgW / 2, -(pedCenterY - prodCenterY));
 
-  // Reflection gradient fade
   ctx.globalCompositeOperation = 'destination-out';
   const reflFade = ctx.createLinearGradient(0, 0, 0, imgH);
   reflFade.addColorStop(0, 'rgba(0,0,0,0)');
@@ -2140,7 +2170,6 @@ function renderCinematicStudioScene(
   ctx.transform(1, skewY, skewX, 1, 0, 0);
   ctx.scale(targetScale, targetScale);
 
-  // A. Dramatic Rim Light Glow (Rendered behind the product)
   ctx.save();
   ctx.shadowColor = rgbStr(activeAccent, 0.95);
   ctx.shadowBlur = 36 * scaleFactor;
@@ -2148,14 +2177,12 @@ function renderCinematicStudioScene(
   ctx.drawImage(rimCanvas, -imgW / 2, -imgH / 2, imgW, imgH);
   ctx.restore();
 
-  // B. The Clean Cut-Out Product
   ctx.drawImage(cutoutCanvas, -imgW / 2, -imgH / 2, imgW, imgH);
 
-  // C. Dynamic Specular Light Sweep across Product Surface
   const sweepProg = clamp((sceneTimeSec / sceneDurationSec) * 2.2 - 0.4, -0.4, 1.4);
   if (sweepProg >= 0 && sweepProg <= 1) {
     ctx.save();
-    ctx.globalCompositeOperation = 'source-atop'; // Restrict sweep strictly to product pixels!
+    ctx.globalCompositeOperation = 'source-atop';
     const sweepX = lerp(-imgW * 0.8, imgW * 0.8, sweepProg);
     const sweepGrad = ctx.createLinearGradient(sweepX - 70, -imgH, sweepX + 70, imgH);
     sweepGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
@@ -2168,7 +2195,7 @@ function renderCinematicStudioScene(
 
   ctx.restore();
 
-  // 7. Cinematic Commercial Badges & Typography
+  // 7. Cinematic Commercial Badges & Typography (strictly within 9:16 Safe Zones)
   const transAlpha = inTransition ? clamp(transProgress * 1.5, 0, 1) : 1;
   const exitAlpha = clamp((sceneDurationSec - sceneTimeSec) / 0.22, 0, 1);
   const uiAlpha = clamp(transAlpha * exitAlpha, 0, 1);
@@ -2176,22 +2203,20 @@ function renderCinematicStudioScene(
   ctx.save();
   ctx.globalAlpha = uiAlpha;
 
-  // Top Tracking Studio Tag
-  const topTagY = isLandscape ? 38 * scaleFactor : 58 * scaleFactor;
+  const topTagY = isLandscape ? 38 * scaleFactor : 54 * scaleFactor;
   ctx.font = `800 ${Math.round(11 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
   ctx.fillStyle = rgbStr(activeAccent, 0.9);
   ctx.textAlign = 'center';
-  ctx.fillText('DBUY OFFICIAL COMMERCIAL ⚡ 4K 60FPS', width / 2, topTagY);
+  ctx.fillText('DBUY OFFICIAL COMMERCIAL', safeCenterX, topTagY);
 
-  // Spec Callout Badge (Upper Third)
   const badgeText = current.scene.calloutBadge || 'PRO SPEC';
-  const badgeY = topTagY + (isLandscape ? 26 : 30) * scaleFactor;
+  const badgeY = topTagY + (isLandscape ? 26 : 26) * scaleFactor;
   ctx.font = `900 ${Math.round(12 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  const badgeW = ctx.measureText(badgeText).width + 32 * scaleFactor;
+  const badgeW = Math.min(width * 0.72, ctx.measureText(badgeText).width + 32 * scaleFactor);
   const badgeH = 26 * scaleFactor;
 
   ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
-  drawRoundedRect(ctx, width / 2 - badgeW / 2, badgeY, badgeW, badgeH, 13 * scaleFactor);
+  drawRoundedRect(ctx, safeCenterX - badgeW / 2, badgeY, badgeW, badgeH, 13 * scaleFactor);
   ctx.fill();
   ctx.strokeStyle = rgbStr(activeAccent, 0.8);
   ctx.lineWidth = 1.4 * scaleFactor;
@@ -2199,30 +2224,29 @@ function renderCinematicStudioScene(
 
   ctx.fillStyle = '#FFFFFF';
   ctx.textBaseline = 'middle';
-  ctx.fillText(badgeText, width / 2, badgeY + badgeH / 2);
+  ctx.fillText(badgeText, safeCenterX, badgeY + badgeH / 2, badgeW - 18 * scaleFactor);
 
-  // Bold Headline & Subheadline
-  const headY = badgeY + badgeH + (isLandscape ? 22 : 28) * scaleFactor;
-  ctx.font = `900 ${Math.round((isLandscape ? 32 : 36) * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  const headY = badgeY + badgeH + (isLandscape ? 22 : 26) * scaleFactor;
+  ctx.font = `900 ${Math.round((isLandscape ? 32 : 34) * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
   ctx.fillStyle = '#FFFFFF';
   ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
   ctx.shadowBlur = 14 * scaleFactor;
-  ctx.fillText(current.scene.headline, width / 2, headY);
+  ctx.fillText(current.scene.headline, safeCenterX, headY, isLandscape ? width * 0.86 : width * 0.72);
   ctx.shadowBlur = 0;
 
   if (current.scene.subheadline) {
-    const subY = headY + (isLandscape ? 24 : 28) * scaleFactor;
-    ctx.font = `600 ${Math.round((isLandscape ? 14 : 16) * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    const subY = headY + (isLandscape ? 24 : 26) * scaleFactor;
+    ctx.font = `600 ${Math.round((isLandscape ? 14 : 15) * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
     ctx.fillStyle = '#94A3B8';
-    ctx.fillText(current.scene.subheadline, width / 2, subY);
+    ctx.fillText(current.scene.subheadline, safeCenterX, subY, isLandscape ? width * 0.82 : width * 0.72);
   }
 
   // Scene 3: 5-Star Social Proof Rating Badge
   if (current.scene.role === 'benefit' || current.index === 2) {
-    const starY = floorY - 34 * scaleFactor;
+    const starY = floorY - 26 * scaleFactor;
     render5StarRatingBadge(
       ctx,
-      width / 2,
+      safeCenterX,
       starY,
       ratingScore || 4.9,
       ratingReviewCount || 1280,
@@ -2234,14 +2258,14 @@ function renderCinematicStudioScene(
 
   // Scene 4: Closing Urgent Offer / Price Tag Pill
   if (current.scene.role === 'cta' || current.index === 3) {
-    const offerY = floorY - 38 * scaleFactor;
+    const offerY = floorY - 32 * scaleFactor;
     const cleanOffer = sanitizeCommercialCopy(priceBannerText);
     if (cleanOffer) {
       ctx.font = `900 ${Math.round(18 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-      const oW = ctx.measureText(cleanOffer).width + 36 * scaleFactor;
+      const oW = Math.min(width * 0.7, ctx.measureText(cleanOffer).width + 36 * scaleFactor);
       const oH = 34 * scaleFactor;
       ctx.fillStyle = 'rgba(239, 68, 68, 0.25)';
-      drawRoundedRect(ctx, width / 2 - oW / 2, offerY, oW, oH, 10 * scaleFactor);
+      drawRoundedRect(ctx, safeCenterX - oW / 2, offerY, oW, oH, 10 * scaleFactor);
       ctx.fill();
       ctx.strokeStyle = '#EF4444';
       ctx.lineWidth = 1.5 * scaleFactor;
@@ -2249,7 +2273,7 @@ function renderCinematicStudioScene(
 
       ctx.fillStyle = '#FEE2E2';
       ctx.textBaseline = 'middle';
-      ctx.fillText(cleanOffer, width / 2, offerY + oH / 2);
+      ctx.fillText(cleanOffer, safeCenterX, offerY + oH / 2, oW - 14 * scaleFactor);
     }
   }
 
@@ -2951,7 +2975,26 @@ export async function renderProMotionCommercialVideo(
       : 'Synthesizing Studio Beat + Whoosh Cuts + 2.5s DBuy Outro Chime',
   });
 
-  // Pass 1: Mix voiceover + beat to measure exact voiceover duration
+  // Decode voiceover WAV separately for exact AudioBuffer RMS speech-envelope word timing (0ms subtitle drift!)
+  let decodedVoiceBuffer: AudioBuffer | null = null;
+  if (params.voiceoverAudioBase64) {
+    try {
+      const OfflineCtx = window.OfflineAudioContext || (window as any).webkitOfflineAudioContext;
+      if (OfflineCtx) {
+        const cleanB64 = params.voiceoverAudioBase64.includes(',')
+          ? params.voiceoverAudioBase64.split(',')[1]
+          : params.voiceoverAudioBase64;
+        const bin = atob(cleanB64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const decCtx = new OfflineCtx(1, SAMPLE_RATE, SAMPLE_RATE);
+        decodedVoiceBuffer = await decCtx.decodeAudioData(bytes.buffer.slice(0));
+      }
+    } catch {
+      decodedVoiceBuffer = null;
+    }
+  }
+
   const initialAudio = await renderCommercialAudioMix({
     musicMood: params.musicMood,
     requestedDurationSec: rawSceneDuration + DBUY_OUTRO_DURATION_SEC,
@@ -2959,11 +3002,11 @@ export async function renderProMotionCommercialVideo(
     outroDurationSec: DBUY_OUTRO_DURATION_SEC,
   });
 
-  // Keep tight high-converting ~12s pacing (~9.5s main + 2.5s DBuy Outro) or expand smoothly if voiceover needs more room
+  // Keep tight high-converting ~12s pacing (~9.5s main + 2.5s DBuy Outro) or expand smoothly up to 15s total
   const targetMainDurationSec = initialAudio.hasVoiceover
     ? Math.max(
-        8.8,
-        Math.min(13.5, Math.ceil((0.45 + initialAudio.voiceDurationSec + 0.3) * 10) / 10)
+        8.5,
+        Math.min(12.5, Math.ceil((0.45 + initialAudio.voiceDurationSec + 0.3) * 10) / 10)
       )
     : Math.max(9.2, Math.min(11.0, Math.round(rawSceneDuration * 10) / 10));
 
@@ -2981,34 +3024,91 @@ export async function renderProMotionCommercialVideo(
         })
       : initialAudio;
 
-  // Build exact scheduled scenes timeline scaled to targetMainDurationSec
-  const scaleFactorDur = targetMainDurationSec / Math.max(1, rawSceneDuration);
+  // Build exact scheduled scenes timeline scaled to targetMainDurationSec & anchored to AudioBuffer speech energy
   const scheduledScenes: ScheduledScene[] = [];
-  let cursor = 0;
-
-  // Distribute voiceover script sentences if scene voiceoverLine is empty
   const cleanFullScript = sanitizeSpokenVoiceoverScript(params.voiceoverScript || '');
   const fallbackSentences = cleanFullScript
     .split(/(?<=[.!?])\s+/)
     .map((s) => s.trim())
     .filter(Boolean);
 
-  for (let i = 0; i < activeScenes.length; i++) {
-    const s = activeScenes[i];
-    const dur =
-      i === activeScenes.length - 1
-        ? Math.max(1.6, targetMainDurationSec - cursor)
-        : Math.max(1.6, (Number(s.durationSec) || 2.4) * scaleFactorDur);
-    const photo = preparedPhotos[i % preparedPhotos.length];
-    const motionStyle = normalizeMotionStyle(s.motionStyle || s.cameraMotion, i);
-    const syncedLine =
+  // Measure active speech window in decoded Gemini TTS AudioBuffer (starts at 0.4s in mix)
+  let speechStartInMix = 0.4;
+  let speechEndInMix = targetMainDurationSec - 0.25;
+  const wordWeightsPerScene: number[][] = [];
+  let speechEnergyCdf: number[] = [];
+
+  const sceneSyncedLines = activeScenes.map((s, i) => {
+    return (
       sanitizeCommercialCopy(s.voiceoverLine || '') ||
       fallbackSentences[i] ||
-      (i === activeScenes.length - 1 ? fallbackSentences[fallbackSentences.length - 1] || cleanFullScript : '');
+      (i === activeScenes.length - 1 ? fallbackSentences[fallbackSentences.length - 1] || cleanFullScript : '')
+    );
+  });
+
+  if (decodedVoiceBuffer && finalAudio.hasVoiceover) {
+    const ch = decodedVoiceBuffer.getChannelData(0);
+    const sr = decodedVoiceBuffer.sampleRate;
+    const stepSamples = Math.max(1, Math.floor(sr * 0.02)); // 20ms analysis frames
+    const rmsFrames: number[] = [];
+    let maxRms = 0;
+
+    for (let i = 0; i < ch.length; i += stepSamples) {
+      let sum = 0;
+      const end = Math.min(ch.length, i + stepSamples);
+      for (let k = i; k < end; k++) {
+        sum += ch[k] * ch[k];
+      }
+      const rms = Math.sqrt(sum / Math.max(1, end - i));
+      rmsFrames.push(rms);
+      if (rms > maxRms) maxRms = rms;
+    }
+
+    const speechThreshold = Math.max(0.012, maxRms * 0.09);
+    let firstFrame = 0;
+    let lastFrame = Math.max(0, rmsFrames.length - 1);
+    while (firstFrame < rmsFrames.length - 1 && rmsFrames[firstFrame] < speechThreshold) firstFrame++;
+    while (lastFrame > firstFrame && rmsFrames[lastFrame] < speechThreshold) lastFrame--;
+
+    speechStartInMix = 0.4 + firstFrame * 0.02;
+    speechEndInMix = Math.min(targetMainDurationSec - 0.1, 0.4 + (lastFrame + 1) * 0.02);
+
+    // Build cumulative voiced weight between firstFrame..lastFrame so silent pauses don't advance words prematurely
+    const activeSlice = rmsFrames.slice(firstFrame, lastFrame + 1);
+    let accum = 0;
+    speechEnergyCdf = activeSlice.map((r) => {
+      const voicedWeight = r >= speechThreshold ? 1.0 : 0.08;
+      accum += voicedWeight;
+      return accum;
+    });
+    if (accum > 0) {
+      speechEnergyCdf = speechEnergyCdf.map((v) => v / accum);
+    }
+  }
+
+  // Allocate scene durations proportionally to word speaking weight when voiceover exists, so scenes switch smoothly between spoken lines
+  const sceneTextWeights = sceneSyncedLines.map((line, idx) => {
+    const words = line.split(/\s+/).filter(Boolean);
+    const charWeight = words.reduce((sum, w) => sum + Math.max(3, w.length + 1.5), 0);
+    wordWeightsPerScene.push(words.map((w) => Math.max(3, w.length + 1.5)));
+    return charWeight || Math.max(12, Number(activeScenes[idx].durationSec || 2.4) * 10);
+  });
+  const totalWordWeight = sceneTextWeights.reduce((a, b) => a + b, 0);
+
+  let cursor = 0;
+  for (let i = 0; i < activeScenes.length; i++) {
+    const s = activeScenes[i];
+    const ratioDur = (sceneTextWeights[i] / Math.max(1, totalWordWeight)) * targetMainDurationSec;
+    const dur =
+      i === activeScenes.length - 1
+        ? Math.max(1.2, targetMainDurationSec - cursor)
+        : Math.max(1.35, ratioDur);
+    const photo = preparedPhotos[i % preparedPhotos.length];
+    const motionStyle = normalizeMotionStyle(s.motionStyle || s.cameraMotion, i);
 
     scheduledScenes.push({
       index: i,
-      scene: { ...s, voiceoverLine: syncedLine, motionStyle, cameraMotion: motionStyle },
+      scene: { ...s, voiceoverLine: sceneSyncedLines[i], motionStyle, cameraMotion: motionStyle },
       photo,
       motionStyle,
       startSec: cursor,
@@ -3016,6 +3116,66 @@ export async function renderProMotionCommercialVideo(
       durationSec: dur,
     });
     cursor += dur;
+  }
+
+  // Pre-calculate exact [startSec, endSec] timeline for every spoken word anchored to AudioBuffer speech energy (0ms drift!)
+  interface WordAudioSlot {
+    sceneIdx: number;
+    wordIdxInScene: number;
+    startSec: number;
+    endSec: number;
+  }
+  const audioAnchoredWordSlots: WordAudioSlot[] = [];
+  if (finalAudio.hasVoiceover && totalWordWeight > 0) {
+    const mapNormProgressToAudioSec = (normP: number): number => {
+      const clampedP = clamp(normP, 0, 1);
+      if (speechEnergyCdf.length > 2) {
+        let frameIdx = 0;
+        while (frameIdx < speechEnergyCdf.length - 1 && speechEnergyCdf[frameIdx] < clampedP) {
+          frameIdx++;
+        }
+        const frac = frameIdx / Math.max(1, speechEnergyCdf.length - 1);
+        return lerp(speechStartInMix, speechEndInMix, frac);
+      }
+      return lerp(speechStartInMix, speechEndInMix, clampedP);
+    };
+
+    let runningWeight = 0;
+    for (let sIdx = 0; sIdx < scheduledScenes.length; sIdx++) {
+      const weights = wordWeightsPerScene[sIdx] || [];
+      for (let wIdx = 0; wIdx < weights.length; wIdx++) {
+        const wStartP = runningWeight / totalWordWeight;
+        runningWeight += weights[wIdx];
+        const wEndP = runningWeight / totalWordWeight;
+        const startSec = mapNormProgressToAudioSec(wStartP);
+        const endSec = Math.max(startSec + 0.04, mapNormProgressToAudioSec(wEndP));
+        audioAnchoredWordSlots.push({
+          sceneIdx: sIdx,
+          wordIdxInScene: wIdx,
+          startSec,
+          endSec,
+        });
+      }
+    }
+
+    // Align scene boundaries cleanly to first spoken word of each subsequent scene (while keeping scene 0 at t=0)
+    for (let sIdx = 1; sIdx < scheduledScenes.length; sIdx++) {
+      const firstWordOfScene = audioAnchoredWordSlots.find((slot) => slot.sceneIdx === sIdx);
+      if (firstWordOfScene) {
+        const cutSec = clamp(
+          firstWordOfScene.startSec - 0.06,
+          scheduledScenes[sIdx - 1].startSec + 1.0,
+          targetMainDurationSec - (scheduledScenes.length - sIdx) * 0.9
+        );
+        scheduledScenes[sIdx - 1].endSec = cutSec;
+        scheduledScenes[sIdx - 1].durationSec = Math.max(0.9, cutSec - scheduledScenes[sIdx - 1].startSec);
+        scheduledScenes[sIdx].startSec = cutSec;
+        const nextEnd =
+          sIdx === scheduledScenes.length - 1 ? targetMainDurationSec : scheduledScenes[sIdx].endSec;
+        scheduledScenes[sIdx].endSec = nextEnd;
+        scheduledScenes[sIdx].durationSec = Math.max(0.9, nextEnd - cutSec);
+      }
+    }
   }
 
   // Inject crisp whoosh SFX on scene cuts & uplifting shimmer chime on 2.5s DBuy Outro
@@ -3135,10 +3295,10 @@ export async function renderProMotionCommercialVideo(
       const scaleFactor = Math.min(w, h) / 720;
       const beatPhase = (sceneTimeSec * (bpm / 60)) % 1;
       const beatPulse = Math.pow(1 - beatPhase, 3);
-      const stageCenterX = w / 2;
-      const stageCenterY = isLandscape ? h * 0.48 : h * 0.49;
-      const maxStageW = isLandscape ? w * 0.46 : w * 0.82;
-      const maxStageH = isLandscape ? h * 0.62 : h * 0.47;
+      const stageCenterX = isLandscape ? w / 2 : w * 0.45;
+      const stageCenterY = isLandscape ? h * 0.48 : h * 0.39;
+      const maxStageW = isLandscape ? w * 0.46 : w * 0.64;
+      const maxStageH = isLandscape ? h * 0.62 : h * 0.36;
       let cardW = maxStageW;
       let cardH = cardW / Math.max(0.55, Math.min(1.85, current.photo.aspect));
       if (cardH > maxStageH) {
@@ -3224,7 +3384,10 @@ export async function renderProMotionCommercialVideo(
         includeWebLink
       );
 
-      // 4b. Kinetic Typography & Animated UI Badges
+      // 4b. Kinetic Typography & Animated UI Badges (strictly above bottom 25% & left of right 18% in 9:16)
+      const safeBadgeX = isLandscape ? w / 2 : w * 0.45;
+      const safeBadgeY = isLandscape ? h * 0.78 : Math.min(h * 0.575, stageCenterY + cardH * 0.56);
+
       const discountTag =
         params.discountTag ||
         (Number(params.product.origPrice) > Number(params.product.price)
@@ -3237,11 +3400,10 @@ export async function renderProMotionCommercialVideo(
       if ((current.scene.role === 'hook' || current.scene.role === 'cta') && formattedPrice) {
         const badgeEnter = easeSpringOvershoot(clamp((sceneTimeSec - 0.15) / 0.4, 0, 1));
         const badgeExit = clamp((sceneDurationSec - sceneTimeSec) / 0.2, 0, 1);
-        const badgeY = isLandscape ? h * 0.78 : stageCenterY + cardH * 0.52;
         renderKineticDiscountAndPriceBadge(
           ctx,
-          w / 2,
-          badgeY,
+          safeBadgeX,
+          safeBadgeY,
           discountTag,
           formattedPrice,
           badgeEnter * badgeExit,
@@ -3257,11 +3419,10 @@ export async function renderProMotionCommercialVideo(
       if (current.scene.role === 'showcase' && (specBadge || specDetail)) {
         const specEnter = easeSpringOvershoot(clamp((sceneTimeSec - 0.12) / 0.4, 0, 1));
         const specExit = clamp((sceneDurationSec - sceneTimeSec) / 0.2, 0, 1);
-        const specY = isLandscape ? h * 0.78 : stageCenterY + cardH * 0.52;
         renderGlassmorphismSpecCard(
           ctx,
-          w / 2,
-          specY,
+          safeBadgeX,
+          safeBadgeY,
           specBadge,
           specDetail,
           specEnter * specExit,
@@ -3277,11 +3438,10 @@ export async function renderProMotionCommercialVideo(
         const ratingExit = clamp((sceneDurationSec - sceneTimeSec) / 0.2, 0, 1);
         const score = params.ratingScore || 4.9;
         const reviews = params.ratingReviewCount || 1280;
-        const ratingY = isLandscape ? h * 0.78 : stageCenterY + cardH * 0.52;
         render5StarRatingBadge(
           ctx,
-          w / 2,
-          ratingY,
+          safeBadgeX,
+          safeBadgeY,
           score,
           reviews,
           ratingEnter * ratingExit,
@@ -3328,7 +3488,32 @@ export async function renderProMotionCommercialVideo(
       let wordIdx = 0;
       let wordProgress = 0;
 
-      if (layout && layout.words.length > 0) {
+      // Exact AudioBuffer speech-envelope lock when voiceoverAudioBase64 is present (0ms subtitle drift!)
+      const sceneSlots = audioAnchoredWordSlots.filter((slot) => slot.sceneIdx === current.index);
+      if (sceneSlots.length > 0 && layout && layout.words.length > 0) {
+        let matched = sceneSlots[0];
+        if (t >= sceneSlots[sceneSlots.length - 1].endSec) {
+          matched = sceneSlots[sceneSlots.length - 1];
+          wordIdx = Math.min(layout.words.length - 1, matched.wordIdxInScene);
+          wordProgress = 1;
+        } else {
+          for (const slot of sceneSlots) {
+            if (t >= slot.startSec && t <= slot.endSec) {
+              matched = slot;
+              break;
+            }
+            if (t > slot.endSec) {
+              matched = slot;
+            }
+          }
+          wordIdx = Math.min(layout.words.length - 1, matched.wordIdxInScene);
+          wordProgress = clamp(
+            (t - matched.startSec) / Math.max(0.03, matched.endSec - matched.startSec),
+            0,
+            1
+          );
+        }
+      } else if (layout && layout.words.length > 0) {
         const prog = clamp(sceneTimeSec / Math.max(0.1, current.durationSec), 0, 1);
         const rawIdx = prog * layout.words.length;
         wordIdx = Math.min(layout.words.length - 1, Math.floor(rawIdx));
@@ -3372,11 +3557,13 @@ export async function renderProMotionCommercialVideo(
   const voiceTone: CommercialVoiceTone = params.voiceTone || 'energetic';
   const voiceAccent: CommercialVoiceAccent = params.voiceAccent || 'us';
 
-  // Primary Path for Voiceover: Single Master Clock Audio-Synced 60fps MediaRecorder
-  // Ties canvas render loop, scene transitions, and subtitles to utterance.onstart + utterance.onboundary
+  // When Gemini TTS voiceover AudioBuffer is already pre-mixed into finalAudio.audioBuffer, use WebCodecs 1080p @ 60fps
+  // directly (with our exact AudioBuffer RMS speech-envelope word timeline) so subtitles have 0ms drift!
+  // Only fall back to live SpeechSynthesis MediaRecorder when there is NO pre-decoded TTS audio buffer.
   const shouldUseAudioSyncedRecorder =
-    (enableVoiceover && isBrowserSpeechSynthesisSupported()) ||
-    typeof (window as any).VideoEncoder === 'undefined';
+    !finalAudio.hasVoiceover &&
+    ((enableVoiceover && isBrowserSpeechSynthesisSupported()) ||
+      typeof (window as any).VideoEncoder === 'undefined');
 
   if (shouldUseAudioSyncedRecorder && typeof MediaRecorder !== 'undefined') {
     try {

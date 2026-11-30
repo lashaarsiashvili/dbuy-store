@@ -67,6 +67,7 @@ export interface CommercialVideoPlan {
   aspectRatio: CommercialAspectRatio;
   voiceTone: CommercialVoiceTone;
   musicMood: CommercialMusicMood;
+  recommendedMusicMood?: CommercialMusicMood;
   mandatoryStyleModifiers: string;
   negativePrompt: string;
   modelUsed?: string;

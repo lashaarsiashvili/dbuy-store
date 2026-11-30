@@ -358,10 +358,32 @@ export async function onRequestGet(context: any) {
       );
     }
 
-    return new Response(videoRes.body, {
+    const arrayBuf = await videoRes.arrayBuffer();
+    if (!arrayBuf || arrayBuf.byteLength < 1024) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: 'Downloaded Google Veo video stream was empty or truncated.',
+        }),
+        { status: 502, headers: CORS_HEADERS }
+      );
+    }
+
+    const respType = videoRes.headers.get('content-type') || mimeType;
+    if (respType.includes('application/json') || respType.includes('text/')) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: `Google Veo download returned unexpected content type (${respType}).`,
+        }),
+        { status: 502, headers: CORS_HEADERS }
+      );
+    }
+
+    return new Response(arrayBuf, {
       status: 200,
       headers: {
-        'Content-Type': videoRes.headers.get('content-type') || mimeType,
+        'Content-Type': respType,
         'Cache-Control': 'no-store',
         'Access-Control-Allow-Origin': '*',
       },

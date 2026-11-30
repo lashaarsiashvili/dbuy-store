@@ -7771,10 +7771,9 @@ async function generateVideoAdPlanWithRetry(
   schema: Record<string, any>
 ): Promise<{ response: any; modelUsed: string }> {
   const modelsToTry = [
+    'gemini-2.5-pro',
     'gemini-2.5-flash',
     'gemini-3.1-flash-lite',
-    'gemini-4-hydrogen',
-    'gemini-3.8-flash',
   ];
   let lastError: any = null;
 
@@ -7804,7 +7803,7 @@ async function generateVideoAdPlanWithRetry(
         throw err;
       }
       if (!isNotFound) {
-        await new Promise((r) => setTimeout(r, 550 * (attempt + 1)));
+        await new Promise((r) => setTimeout(r, 450 * (attempt + 1)));
       }
     }
   }
@@ -7926,7 +7925,11 @@ ${
   * "voiceoverLine": The exact synced spoken phrase for this beat (displayed as bold word-by-word highlighted subtitles).
   * "visualPrompt": Brief visual direction note for studio backdrop & lighting.
 
-# PART 3: ACCENT COLOR ("accentColorHex")
+# PART 3: CINEMATIC IMAGE-TO-VIDEO PROMPT ("veoPrompt") & MUSIC MOOD ("recommendedMusicMood")
+- "veoPrompt": Write a vivid, cinematic Image-to-Video prompt for Google Veo (${aspectRatio} vertical commercial) animating the exact hero product from the input photo: smooth 3D camera orbit, dramatic studio rim lighting, subtle light rays and physical motion showcasing the real product cleanly without distorted text or watermarks.
+- "recommendedMusicMood": Choose the single best matching background music mood from ONLY ["upbeat_tech", "modern_corporate", "chill_lofi", "luxury_ambient"].
+
+# PART 4: ACCENT COLOR ("accentColorHex")
 - Pick one clean vibrant hex color (e.g., "#0D92FF", "#38BDF8", "#F97316", "#10B981", "#A855F7") that harmonizes with the product photos for ambient glow and kinetic badges.
 
 # STRICT NEGATIVE CONSTRAINTS
@@ -7946,10 +7949,18 @@ Product Details: ${rawDescriptionInput}`;
           type: Type.STRING,
           description: 'Vibrant hex accent color matching the product palette (e.g. #0D92FF).',
         },
+        recommendedMusicMood: {
+          type: Type.STRING,
+          description: 'One of: upbeat_tech, modern_corporate, chill_lofi, luxury_ambient',
+        },
+        veoPrompt: {
+          type: Type.STRING,
+          description: 'Cinematic Google Veo Image-to-Video prompt with smooth camera orbit, studio rim lighting, and real-product motion.',
+        },
         fullVoiceoverScript: {
           type: Type.STRING,
           description:
-            'Punchy 12-second (22-34 word) Hook -> Key Benefit -> Urgency CTA commercial script.',
+            'Punchy 12-15 second (22-36 word) Hook -> Key Benefit -> Urgency CTA commercial script.',
         },
         scenes: {
           type: Type.ARRAY,
@@ -7988,7 +7999,7 @@ Product Details: ${rawDescriptionInput}`;
           },
         },
       },
-      required: ['accentColorHex', 'fullVoiceoverScript', 'scenes'],
+      required: ['accentColorHex', 'recommendedMusicMood', 'veoPrompt', 'fullVoiceoverScript', 'scenes'],
     };
 
     const parts: Array<Record<string, any>> = [
@@ -8075,13 +8086,26 @@ Product Details: ${rawDescriptionInput}`;
     const rawHex = String(parsed?.accentColorHex || '').trim();
     const accentColorHex = /^#[0-9a-fA-F]{6}$/.test(rawHex) ? rawHex : '#0D92FF';
 
-    const combinedActionPrompt = buildCombinedActionVideoPrompt({
-      product: { title, description, features, category },
-      scenes: normalizedScenes,
-      visualTheme,
-      aspectRatio,
-      durationSec: estimatedDurationSec,
-    });
+    const rawMood = String(parsed?.recommendedMusicMood || '').trim();
+    const recommendedMusicMood: CommercialMusicMood =
+      rawMood === 'modern_corporate' ||
+      rawMood === 'chill_lofi' ||
+      rawMood === 'luxury_ambient' ||
+      rawMood === 'upbeat_tech'
+        ? rawMood
+        : musicMood;
+
+    const rawVeoPrompt = sanitizeCommercialCopy(String(parsed?.veoPrompt || '')).slice(0, 1200);
+    const combinedActionPrompt =
+      rawVeoPrompt.length > 35
+        ? optimizeCommercialVisualPrompt(rawVeoPrompt, visualTheme, title)
+        : buildCombinedActionVideoPrompt({
+            product: { title, description, features, category },
+            scenes: normalizedScenes,
+            visualTheme,
+            aspectRatio,
+            durationSec: estimatedDurationSec,
+          });
 
     const plan: CommercialVideoPlan = {
       scenes: normalizedScenes,
@@ -8092,7 +8116,8 @@ Product Details: ${rawDescriptionInput}`;
       visualTheme,
       aspectRatio,
       voiceTone,
-      musicMood,
+      musicMood: recommendedMusicMood,
+      recommendedMusicMood,
       mandatoryStyleModifiers: MANDATORY_STYLE_MODIFIERS,
       negativePrompt: ENFORCED_NEGATIVE_PROMPT,
       modelUsed,
@@ -8540,7 +8565,22 @@ app.get('/api/video-ad/generate-video', async (req, res) => {
     }
 
     const arrayBuf = await videoRes.arrayBuffer();
-    res.setHeader('Content-Type', videoRes.headers.get('content-type') || mimeType);
+    if (!arrayBuf || arrayBuf.byteLength < 1024) {
+      res.status(502).json({
+        success: false,
+        error: 'Downloaded Google Veo video stream was empty or truncated.',
+      });
+      return;
+    }
+    const respType = videoRes.headers.get('content-type') || mimeType;
+    if (respType.includes('application/json') || respType.includes('text/')) {
+      res.status(502).json({
+        success: false,
+        error: `Google Veo download returned unexpected content type (${respType}).`,
+      });
+      return;
+    }
+    res.setHeader('Content-Type', respType);
     res.setHeader('Cache-Control', 'no-store');
     res.send(Buffer.from(arrayBuf));
   } catch (err: any) {
@@ -8998,6 +9038,113 @@ Analyze the product and return a structured JSON commercial plan:
   } catch (err: any) {
     console.error('[YOUTUBE-STUDIO-PLAN] Error:', err);
     res.status(500).json({ success: false, error: err?.message || 'Failed to generate YouTube video plan' });
+  }
+});
+
+// YouTube Shorts / Cover Thumbnail Hook Planner (gemini-2.5-pro with gemini-2.5-flash fallback)
+app.post('/api/youtube-video/thumbnail-plan', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const product = body.product || {};
+    const title = String(product.title || 'Product').trim().slice(0, 200);
+    const price = Number(product.price || 0);
+    const origPrice = Number(product.origPrice || 0);
+    const defaultBadge =
+      origPrice > price && price > 0
+        ? `-${Math.round(((origPrice - price) / origPrice) * 100)}% OFF`
+        : '-35% OFF';
+
+    const apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
+    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+      res.json({
+        success: true,
+        headline: 'GAME CHANGER!',
+        subheadline: title.slice(0, 35),
+        badge: defaultBadge,
+        modelUsed: 'deterministic-fallback',
+      });
+      return;
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+
+    const promptText = `You are a viral YouTube thumbnail director. For the product "${title}" (Price: $${price || '159'}, Original: $${origPrice || '250'}), generate:
+1. headline: A punchy 2-3 word curiosity-gap hook headline for a high-CTR YouTube cover (e.g., "GAME CHANGER!", "NEXT-LEVEL TECH!", "ABSOLUTE BEAST!", "MUST-HAVE GEAR!"). Max 3 words, strictly uppercase, no quotes.
+2. subheadline: A 2-4 word supporting benefit (e.g., "ULTRA PRECISION", "UNCOMPROMISING POWER").
+3. badge: Discount badge text (use "${defaultBadge}").
+
+Return JSON with keys: headline, subheadline, badge.`;
+
+    let resultJson: any = null;
+    let modelUsed = 'gemini-2.5-pro';
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-2.5-pro',
+        contents: promptText,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              headline: { type: Type.STRING },
+              subheadline: { type: Type.STRING },
+              badge: { type: Type.STRING },
+            },
+            required: ['headline', 'subheadline', 'badge'],
+          },
+        },
+      });
+      if (response.text) {
+        resultJson = JSON.parse(response.text);
+      }
+    } catch (proErr: any) {
+      console.warn('[THUMBNAIL-PLAN] Pro failed, falling back to gemini-2.5-flash:', proErr?.message || proErr);
+      modelUsed = 'gemini-2.5-flash';
+      try {
+        const fallbackRes = await ai.models.generateContent({
+          model: 'gemini-2.5-flash',
+          contents: promptText,
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                headline: { type: Type.STRING },
+                subheadline: { type: Type.STRING },
+                badge: { type: Type.STRING },
+              },
+              required: ['headline', 'subheadline', 'badge'],
+            },
+          },
+        });
+        if (fallbackRes.text) {
+          resultJson = JSON.parse(fallbackRes.text);
+        }
+      } catch (flashErr: any) {
+        console.warn('[THUMBNAIL-PLAN] Flash fallback failed:', flashErr?.message || flashErr);
+      }
+    }
+
+    res.json({
+      success: true,
+      headline: String(resultJson?.headline || 'GAME CHANGER!').toUpperCase().slice(0, 32),
+      subheadline: String(resultJson?.subheadline || title.slice(0, 30)),
+      badge: String(resultJson?.badge || defaultBadge),
+      modelUsed: resultJson ? modelUsed : 'deterministic-fallback',
+    });
+  } catch (err: any) {
+    res.status(500).json({
+      success: false,
+      error: err?.message || 'Failed to generate thumbnail plan',
+    });
   }
 });
 

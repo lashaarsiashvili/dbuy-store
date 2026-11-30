@@ -48,10 +48,9 @@ async function generatePlanWithRetry(
   schema: Record<string, any>
 ): Promise<{ response: any; modelUsed: string }> {
   const modelsToTry = [
+    'gemini-2.5-pro',
     'gemini-2.5-flash',
     'gemini-3.1-flash-lite',
-    'gemini-4-hydrogen',
-    'gemini-3.8-flash',
   ];
   let lastError: any = null;
 
@@ -206,7 +205,11 @@ ${
   * "voiceoverLine": The exact synced spoken phrase for this beat (displayed as bold word-by-word highlighted subtitles).
   * "visualPrompt": Brief visual direction note for studio backdrop & lighting.
 
-# PART 3: ACCENT COLOR ("accentColorHex")
+# PART 3: CINEMATIC IMAGE-TO-VIDEO PROMPT ("veoPrompt") & MUSIC MOOD ("recommendedMusicMood")
+- "veoPrompt": Write a vivid, cinematic Image-to-Video prompt for Google Veo (${aspectRatio} vertical commercial) animating the exact hero product from the input photo: smooth 3D camera orbit, dramatic studio rim lighting, subtle light rays and physical motion showcasing the real product cleanly without distorted text or watermarks.
+- "recommendedMusicMood": Choose the single best matching background music mood from ONLY ["upbeat_tech", "modern_corporate", "chill_lofi", "luxury_ambient"].
+
+# PART 4: ACCENT COLOR ("accentColorHex")
 - Pick one clean vibrant hex color (e.g., "#0D92FF", "#38BDF8", "#F97316", "#10B981", "#A855F7") that harmonizes with the product photos for ambient glow and kinetic badges.
 
 # STRICT NEGATIVE CONSTRAINTS
@@ -226,10 +229,18 @@ Product Details: ${rawDescriptionInput}`;
           type: Type.STRING,
           description: 'Vibrant hex accent color matching the product palette (e.g. #0D92FF).',
         },
+        recommendedMusicMood: {
+          type: Type.STRING,
+          description: 'One of: upbeat_tech, modern_corporate, chill_lofi, luxury_ambient',
+        },
+        veoPrompt: {
+          type: Type.STRING,
+          description: 'Cinematic Google Veo Image-to-Video prompt with smooth camera orbit, studio rim lighting, and real-product motion.',
+        },
         fullVoiceoverScript: {
           type: Type.STRING,
           description:
-            'Punchy 12-second (22-34 word) Hook -> Key Benefit -> Urgency CTA commercial script.',
+            'Punchy 12-15 second (22-36 word) Hook -> Key Benefit -> Urgency CTA commercial script.',
         },
         scenes: {
           type: Type.ARRAY,
@@ -268,7 +279,7 @@ Product Details: ${rawDescriptionInput}`;
           },
         },
       },
-      required: ['accentColorHex', 'fullVoiceoverScript', 'scenes'],
+      required: ['accentColorHex', 'recommendedMusicMood', 'veoPrompt', 'fullVoiceoverScript', 'scenes'],
     };
 
     const parts: Array<Record<string, any>> = [
@@ -354,13 +365,26 @@ Product Details: ${rawDescriptionInput}`;
     const rawHex = String(parsed?.accentColorHex || '').trim();
     const accentColorHex = /^#[0-9a-fA-F]{6}$/.test(rawHex) ? rawHex : '#0D92FF';
 
-    const combinedActionPrompt = buildCombinedActionVideoPrompt({
-      product: { title, description, features, category },
-      scenes: normalizedScenes,
-      visualTheme,
-      aspectRatio,
-      durationSec: estimatedDurationSec,
-    });
+    const rawMood = String(parsed?.recommendedMusicMood || '').trim();
+    const recommendedMusicMood: CommercialMusicMood =
+      rawMood === 'modern_corporate' ||
+      rawMood === 'chill_lofi' ||
+      rawMood === 'luxury_ambient' ||
+      rawMood === 'upbeat_tech'
+        ? rawMood
+        : musicMood;
+
+    const rawVeoPrompt = sanitizeCommercialCopy(String(parsed?.veoPrompt || '')).slice(0, 1200);
+    const combinedActionPrompt =
+      rawVeoPrompt.length > 35
+        ? optimizeCommercialVisualPrompt(rawVeoPrompt, visualTheme, title)
+        : buildCombinedActionVideoPrompt({
+            product: { title, description, features, category },
+            scenes: normalizedScenes,
+            visualTheme,
+            aspectRatio,
+            durationSec: estimatedDurationSec,
+          });
 
     const plan: CommercialVideoPlan = {
       scenes: normalizedScenes,
@@ -371,7 +395,8 @@ Product Details: ${rawDescriptionInput}`;
       visualTheme,
       aspectRatio,
       voiceTone,
-      musicMood,
+      musicMood: recommendedMusicMood,
+      recommendedMusicMood,
       mandatoryStyleModifiers: MANDATORY_STYLE_MODIFIERS,
       negativePrompt: ENFORCED_NEGATIVE_PROMPT,
       modelUsed,

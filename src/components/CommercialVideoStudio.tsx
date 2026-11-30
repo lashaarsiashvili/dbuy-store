@@ -5,7 +5,6 @@ import {
   ChevronDown,
   ChevronUp,
   Clapperboard,
-  Clock,
   Film,
   Layers,
   Loader2,
@@ -55,14 +54,6 @@ import {
   normalizeMotionStyle,
   sanitizeSpokenVoiceoverScript,
 } from '../utils/videoPromptOptimizer';
-import {
-  consumeDailyAiVideoQuota,
-  DailyAiVideoQuotaState,
-  getDailyAiVideoQuota,
-  getQuotaResetCountdownText,
-  MAX_DAILY_AI_VIDEOS,
-  refundDailyAiVideoQuota,
-} from '../utils/aiVideoQuota';
 import {
   DBUY_OUTRO_DURATION_SEC,
   prepareProductImagesForAi,
@@ -118,9 +109,6 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
   const [priceBanner, setPriceBanner] = useState<string>('');
   const [includeWebLink, setIncludeWebLink] = useState<boolean>(true);
 
-  // Daily Free-Tier AI Director Quota (UTC-keyed localStorage counter — zero D1 writes)
-  const [quota, setQuota] = useState<DailyAiVideoQuotaState>(() => getDailyAiVideoQuota());
-
   // Step A: Multimodal Gemini AI Director Plan (12s Script + Kinetic Callouts + Camera Motion Choreography)
   const [plan, setPlan] = useState<CommercialVideoPlan | null>(null);
   const [scenes, setScenes] = useState<CommercialScenePlan[]>([]);
@@ -129,7 +117,7 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
   const [showSceneInspector, setShowSceneInspector] = useState<boolean>(false);
   const planRequestIdRef = useRef<number>(0);
 
-  // Step C Audio Preview Cache (Gemini Free-Tier TTS + Browser SpeechSynthesis fallback)
+  // Step C Audio Preview Cache (Gemini TTS + Browser SpeechSynthesis fallback)
   const [voiceoverCache, setVoiceoverCache] = useState<{
     key: string;
     result: CommercialVoiceoverResult;
@@ -156,19 +144,7 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
   });
   latestPrefsRef.current = { visualTheme, aspectRatio, voiceTone, musicMood };
 
-  // Keep daily UTC quota synchronized across tabs & midnight UTC resets
-  useEffect(() => {
-    const syncQuota = () => setQuota(getDailyAiVideoQuota());
-    syncQuota();
-    const interval = window.setInterval(syncQuota, 60_000);
-    window.addEventListener('storage', syncQuota);
-    return () => {
-      window.clearInterval(interval);
-      window.removeEventListener('storage', syncQuota);
-    };
-  }, []);
-
-  // Initialize product context & auto-run Free-Tier Gemini AI Director when product changes
+  // Initialize product context & auto-run Gemini AI Director when product changes
   useEffect(() => {
     const initialSelected = images.slice(0, 6);
     setSelectedImages(initialSelected);
@@ -176,7 +152,6 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
     setPlan(null);
     setLocalError(null);
     setRenderProgress(null);
-    setQuota(getDailyAiVideoQuota());
 
     const formattedPrice =
       Number(product.price) > 0
@@ -264,12 +239,6 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
     if (wordCount === 0) return 0;
     return Math.round((wordCount / 2.65) * 10) / 10;
   }, [wordCount]);
-
-  const isQuotaExhausted = quota.remaining <= 0;
-  const resetCountdownText = useMemo(
-    () => getQuotaResetCountdownText(),
-    [quota.usedToday, quota.dateUtc]
-  );
 
   const outputDimensionsLabel = useMemo(() => {
     if (aspectRatio === '16:9') {
@@ -453,16 +422,6 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
   const handleRenderCommercial = async () => {
     if (isRendering || isPlanning) return;
 
-    const latestQuota = getDailyAiVideoQuota();
-    setQuota(latestQuota);
-    if (latestQuota.remaining <= 0) {
-      const limitMsg = `Daily AI Director quota reached (0/${MAX_DAILY_AI_VIDEOS} remaining). ${getQuotaResetCountdownText()}.`;
-      setLocalError(limitMsg);
-      onError?.(limitMsg);
-      onToast?.(limitMsg, 'warning');
-      return;
-    }
-
     const chosenImages = selectedImages.length > 0 ? selectedImages : images.slice(0, 6);
     if (chosenImages.length === 0) {
       const msg = 'Select at least 1 product photo to render your commercial video.';
@@ -471,22 +430,10 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
       return;
     }
 
-    const consumed = consumeDailyAiVideoQuota();
-    setQuota(consumed.state);
-    if (!consumed.allowed) {
-      const limitMsg = `Daily AI Director quota reached (0/${MAX_DAILY_AI_VIDEOS} remaining). ${getQuotaResetCountdownText()}.`;
-      setLocalError(limitMsg);
-      onError?.(limitMsg);
-      onToast?.(limitMsg, 'warning');
-      return;
-    }
-
     stopBrowserSpeechSynthesis();
     setIsSpeakingBrowserVoice(false);
     setIsRendering(true);
     setLocalError(null);
-
-    let quotaConsumedForRun = true;
 
     try {
       let activePlan = plan;
@@ -571,23 +518,21 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
           scenes: activeScenes,
           voiceoverScript: sanitizeSpokenVoiceoverScript(activeScript),
           voiceoverAudioBase64: voiceResult?.audioBase64,
+          enableVoiceover,
+          voiceTone,
+          voiceAccent,
           priceBanner,
           includeWebLinkOverlay: includeWebLink,
           accentColorHex: activePlan?.accentColorHex,
-          modelUsed: activePlan?.modelUsed || 'gemini-2.5-flash',
+          modelUsed: activePlan?.modelUsed || 'gemini-2.5-pro',
         },
         (progress) => {
           setRenderProgress(progress);
         }
       );
 
-      quotaConsumedForRun = false; // Success — keep quota deducted
       onVideoGenerated(result);
     } catch (err: any) {
-      if (quotaConsumedForRun) {
-        const refunded = refundDailyAiVideoQuota();
-        setQuota(refunded);
-      }
       const msg =
         err?.message ||
         '60fps Commercial rendering failed. Please try switching to 720p HD or retrying.';
@@ -619,17 +564,11 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
     ? 'bg-gradient-to-r from-[#FF0000] via-[#F97316] to-[#F59E0B]'
     : 'bg-gradient-to-r from-[#25F4EE] via-[#19B5FE] to-[#F97316]';
 
-  const quotaBadgeClasses = isQuotaExhausted
-    ? 'bg-rose-500/20 border-rose-400/50 text-rose-200'
-    : quota.remaining <= 1
-    ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
-    : 'bg-emerald-500/15 border-emerald-400/40 text-emerald-200';
-
   return (
     <div
       className={`p-4 rounded-2xl bg-slate-950 border ${borderTone} text-slate-100 space-y-4 shadow-lg`}
     >
-      {/* Header + Daily AI Director Quota Badge */}
+      {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
           <div
@@ -643,24 +582,15 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
           </div>
           <div className="min-w-0">
             <h4 className="text-xs sm:text-sm font-black text-white">
-              AI Commercial Motion Director
+              Standard Short · 60fps Motion Director
             </h4>
             <p className="text-[11px] text-slate-400">
-              Gemini AI Director + 60fps 2.5D/3D Motion Engine · Voiceover &amp;{' '}
+              Zoomed-out 9:16 Safe Zones · Zero-lag audio-synced captions &amp;{' '}
               {DBUY_OUTRO_DURATION_SEC}s DBuy Outro
             </p>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
-          <span
-            title={`${resetCountdownText} · Daily limit: ${MAX_DAILY_AI_VIDEOS} AI Director renders/UTC day`}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[10px] font-extrabold tabular-nums ${quotaBadgeClasses}`}
-          >
-            <Clock className="w-3 h-3 shrink-0" />
-            <span>
-              Daily AI Director Quota: {quota.remaining}/{quota.maxDaily} remaining
-            </span>
-          </span>
           <span className={`px-2.5 py-1 rounded-lg border text-[10px] font-bold ${badgeTone}`}>
             {aspectRatio} · {outputDimensionsLabel} · 60fps
           </span>
@@ -1209,33 +1139,18 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
         </div>
       </div>
 
-      {/* Quota Exhausted Banner */}
-      {isQuotaExhausted && (
-        <div className="p-3 rounded-xl bg-amber-950/60 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2.5">
-          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-          <div className="space-y-0.5">
-            <div className="font-bold">
-              Daily AI Director Quota reached (0/{quota.maxDaily} remaining today).
-            </div>
-            <div className="text-[11px] text-amber-300/90">
-              {resetCountdownText}. You can still upload a custom MP4 video in the &ldquo;Upload
-              Custom MP4 Video&rdquo; tab at any time.
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Inline Error Alert */}
       {localError && (
-        <div className="p-3 rounded-xl bg-red-950/60 border border-red-500/40 text-red-200 text-xs leading-relaxed">
-          {localError}
+        <div className="p-3 rounded-xl bg-red-950/60 border border-red-500/40 text-red-200 text-xs leading-relaxed flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+          <span>{localError}</span>
         </div>
       )}
 
       {/* Primary Generate 60fps AI Commercial CTA */}
       <button
         type="button"
-        disabled={isRendering || isPlanning || selectedImages.length === 0 || isQuotaExhausted}
+        disabled={isRendering || isPlanning || selectedImages.length === 0}
         onClick={handleRenderCommercial}
         className={`w-full py-3 px-4 rounded-xl font-black text-xs sm:text-sm ${primaryBtnGradient} hover:brightness-110 active:scale-[0.99] transition-all flex items-center justify-center gap-2 shadow-lg cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed`}
       >
@@ -1246,19 +1161,11 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
               {renderProgress?.message || `Rendering ${aspectRatio} 60fps AI Commercial...`}
             </span>
           </>
-        ) : isQuotaExhausted ? (
-          <>
-            <Clock className="w-4 h-4" />
-            <span>
-              Daily AI Director Quota reached (0/{quota.maxDaily} left · Resets 00:00 UTC)
-            </span>
-          </>
         ) : (
           <>
             <Sparkles className="w-4 h-4" />
             <span>
-              Generate {aspectRatio} 60fps AI Commercial ({resolution} · {quota.remaining}/
-              {quota.maxDaily} left)
+              Generate {aspectRatio} 60fps Standard Short ({resolution})
             </span>
           </>
         )}

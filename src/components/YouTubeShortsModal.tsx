@@ -17,9 +17,17 @@ import {
   Copy,
   Tag,
   Info,
+  Film,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { YouTubeShortsLogo } from './YouTubeLogo';
 import { CommercialVideoStudio } from './CommercialVideoStudio';
+import { ProVeoCommercialTab } from './ProVeoCommercialTab';
+import {
+  GeneratedCoverResult,
+  renderHighCtrProductCover,
+  YouTubeThumbnailGenerator,
+} from './YouTubeThumbnailGenerator';
 import {
   buildYouTubeShortDescription,
   buildYouTubeShortTags,
@@ -35,6 +43,8 @@ import {
   YouTubeUploadProgress,
 } from '../utils/youtubeApi';
 import { PromoVideoGenerationResult } from '../utils/tiktokVideoGenerator';
+
+type ShortsStudioTab = 'standard' | 'pro_veo' | 'cover';
 
 interface YouTubeShortsModalProps {
   isOpen: boolean;
@@ -84,10 +94,12 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
   const [isDisconnecting, setIsDisconnecting] = useState(false);
   const [showRedirectHelper, setShowRedirectHelper] = useState(false);
 
-  const [videoSourceMode, setVideoSourceMode] = useState<'file' | 'generator'>('generator');
+  const [studioTab, setStudioTab] = useState<ShortsStudioTab>('standard');
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoPreviewUrl, setVideoPreviewUrl] = useState<string>('');
   const [generatedByStudio, setGeneratedByStudio] = useState(false);
+  const [generatedCover, setGeneratedCover] = useState<GeneratedCoverResult | null>(null);
+  const [isGeneratingOneClickCover, setIsGeneratingOneClickCover] = useState(false);
   const [generatedMeta, setGeneratedMeta] = useState<{
     aspectRatio: '9:16' | '16:9';
     hasVoiceover: boolean;
@@ -188,9 +200,10 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
       new Set([product.image, ...(product.images || [])].filter(Boolean))
     );
     setImages(allImgs);
-    setVideoSourceMode('generator');
+    setStudioTab('standard');
     setVideoFile(null);
     setGeneratedByStudio(false);
+    setGeneratedCover(null);
     setGeneratedMeta(null);
     setUploadProgress(null);
     setStatusAlert(null);
@@ -307,9 +320,25 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
     setVideoFile(file);
     setGeneratedByStudio(false);
     setGeneratedMeta(null);
-    setVideoSourceMode('file');
     setStatusAlert(null);
     setUploadProgress(null);
+  };
+
+  const handleOneClickCover = async (ratio: '9:16' | '16:9' = generatedMeta?.aspectRatio || '9:16') => {
+    if (!product || isGeneratingOneClickCover) return;
+    setIsGeneratingOneClickCover(true);
+    try {
+      const cover = await renderHighCtrProductCover({
+        product,
+        aspectRatio: ratio,
+      });
+      setGeneratedCover(cover);
+      addToast('✅ High-CTR Cover generated! Ready for HD PNG download.', 'success');
+    } catch (err: any) {
+      addToast(err?.message || 'Failed to generate cover.', 'error');
+    } finally {
+      setIsGeneratingOneClickCover(false);
+    }
   };
 
   const handleStudioVideoGenerated = (result: PromoVideoGenerationResult) => {
@@ -444,8 +473,8 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
   const channelAvatar = ytConnection?.avatarUrl || '';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
-      <div className="relative w-full max-w-3xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl flex flex-col max-h-[92vh] border border-slate-200 dark:border-slate-800">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs">
+      <div className="relative w-full max-w-4xl bg-white dark:bg-slate-900 rounded-3xl shadow-2xl flex flex-col max-h-[92vh] border border-slate-200 dark:border-slate-800">
         {/* Modal Header */}
         <div className="p-5 border-b border-slate-100 dark:border-slate-800 flex justify-between items-center gap-4">
           <div className="flex items-center gap-3 min-w-0">
@@ -631,46 +660,68 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
             </div>
           </div>
 
-          {/* Video Source Switcher */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 p-1 bg-slate-100 dark:bg-slate-800 rounded-2xl gap-1">
+          {/* Unified 3-Mode Studio Switcher */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 p-1.5 bg-slate-100 dark:bg-slate-800/90 rounded-2xl gap-1.5 border border-slate-200 dark:border-slate-700/70">
             <button
               type="button"
               onClick={() => {
-                setVideoSourceMode('generator');
+                setStudioTab('standard');
                 setStatusAlert(null);
               }}
-              className={`py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                videoSourceMode === 'generator'
+              className={`py-2.5 px-3 rounded-xl font-bold text-xs flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
+                studioTab === 'standard'
                   ? 'bg-gradient-to-r from-[#FF0000] via-[#F97316] to-[#EF4444] text-white shadow-md font-extrabold'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
               }`}
             >
-              <Sparkles className="w-4 h-4 shrink-0" />
-              <span className="truncate">
-                {isKa ? '✨ AI პრომო ვიდეო (9:16)' : '✨ AI Promo Video Generator'}
+              <span className="flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span>Mode 1: Standard Short</span>
               </span>
+              <span className="text-[10px] opacity-85 font-medium">Fast 9:16 Slideshow + Synced Captions</span>
             </button>
+
             <button
               type="button"
               onClick={() => {
-                setVideoSourceMode('file');
+                setStudioTab('pro_veo');
                 setStatusAlert(null);
               }}
-              className={`py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer ${
-                videoSourceMode === 'file'
-                  ? 'bg-white dark:bg-slate-700 text-red-600 dark:text-red-400 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              className={`py-2.5 px-3 rounded-xl font-bold text-xs flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
+                studioTab === 'pro_veo'
+                  ? 'bg-gradient-to-r from-rose-600 via-red-600 to-amber-600 text-white shadow-md font-extrabold'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
               }`}
             >
-              <Upload className="w-4 h-4 shrink-0" />
-              <span className="truncate">
-                {isKa ? 'MP4 ფაილის ატვირთვა' : 'Upload Custom MP4 Video'}
+              <span className="flex items-center gap-1.5">
+                <Film className="w-3.5 h-3.5 shrink-0" />
+                <span>Mode 2: Pro AI Commercial</span>
               </span>
+              <span className="text-[10px] opacity-85 font-medium">Real Veo Video + AI Voice + Music (≤15s)</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setStudioTab('cover');
+                setStatusAlert(null);
+              }}
+              className={`py-2.5 px-3 rounded-xl font-bold text-xs flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
+                studioTab === 'cover'
+                  ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md font-extrabold'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-1.5">
+                <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+                <span>Mode 3: Cover / Thumbnail</span>
+              </span>
+              <span className="text-[10px] opacity-85 font-medium">High-CTR 9:16 Shorts & 16:9 YouTube</span>
             </button>
           </div>
 
-          {/* Upgraded 4-Stage Commercial Video Studio */}
-          {videoSourceMode === 'generator' && (
+          {/* Mode 1: Upgraded Standard Short */}
+          {studioTab === 'standard' && (
             <CommercialVideoStudio
               product={product}
               images={images}
@@ -683,7 +734,27 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
             />
           )}
 
-          {/* MP4 Video Picker & Preview */}
+          {/* Mode 2: Real Pro AI Commercial (Google Veo + AI Voiceover + Auto-Ducking Music) */}
+          {studioTab === 'pro_veo' && (
+            <ProVeoCommercialTab
+              product={product}
+              images={images}
+              isKa={isKa}
+              onVideoGenerated={handleStudioVideoGenerated}
+              onError={(msg) => setStatusAlert({ type: 'error', message: msg })}
+              onToast={addToast}
+            />
+          )}
+
+          {/* Mode 3: High-CTR Cover / Thumbnail Generator */}
+          {studioTab === 'cover' && (
+            <YouTubeThumbnailGenerator
+              embeddedProduct={product}
+              onCoverGenerated={(res) => setGeneratedCover(res)}
+            />
+          )}
+
+          {/* MP4 Video Picker, Verified Preview & One-Click Cover */}
           <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
             <input
               ref={fileInputRef}
@@ -697,25 +768,25 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="w-full py-7 px-4 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-600 hover:border-red-500 dark:hover:border-red-400 bg-white/60 dark:bg-slate-900/50 flex flex-col items-center justify-center gap-2 text-center transition-colors cursor-pointer"
+                className="w-full py-5 px-4 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-600 hover:border-red-500 dark:hover:border-red-400 bg-white/60 dark:bg-slate-900/50 flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer"
               >
-                <div className="w-11 h-11 rounded-2xl bg-red-500/10 text-red-500 flex items-center justify-center">
-                  <Video className="w-6 h-6" />
+                <div className="w-10 h-10 rounded-2xl bg-red-500/10 text-red-500 flex items-center justify-center">
+                  <Upload className="w-5 h-5" />
                 </div>
                 <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                  {isKa ? 'აირჩიეთ MP4 ვიდეო YouTube Shorts-ისთვის' : 'Click to select a custom MP4 video file'}
+                  {isKa ? 'ან აირჩიეთ MP4 ვიდეო ფაილი' : 'Or click to upload a custom MP4 video file'}
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
                   {isKa
-                    ? 'რეკომენდებულია ვერტიკალური 9:16 MP4 (60 წამამდე)'
-                    : '9:16 vertical MP4 recommended (<= 60s) · Or use ✨ AI Promo Video Generator above'}
+                    ? '9:16 ვერტიკალური MP4 (60 წამამდე)'
+                    : '9:16 vertical MP4 recommended (<= 60s) · Or generate above with Mode 1 / Mode 2'}
                 </div>
               </button>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
                 <div
                   className={`sm:col-span-5 rounded-xl overflow-hidden bg-black ${
-                    generatedMeta?.aspectRatio === '16:9' ? 'aspect-video' : 'aspect-[9/16] max-h-60'
+                    generatedMeta?.aspectRatio === '16:9' ? 'aspect-video' : 'aspect-[9/16] max-h-64'
                   } mx-auto w-full flex items-center justify-center border border-slate-700`}
                 >
                   {videoPreviewUrl ? (
@@ -724,6 +795,21 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
                       src={videoPreviewUrl}
                       controls
                       playsInline
+                      onLoadedMetadata={(e) => {
+                        if (e.currentTarget.videoWidth === 0) {
+                          setStatusAlert({
+                            type: 'error',
+                            message:
+                              'Generated video reported 0×0 frames. Please regenerate or try uploading a standard H.264 MP4.',
+                          });
+                        }
+                      }}
+                      onError={() => {
+                        setStatusAlert({
+                          type: 'error',
+                          message: 'Unable to decode video preview in browser. Try regenerating or downloading the MP4.',
+                        });
+                      }}
                       className="w-full h-full object-contain"
                     />
                   ) : (
@@ -736,12 +822,12 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
                       <Sparkles className="w-3 h-3" />
                       <span>
                         {generatedMeta?.engineUsed === 'gemini-director-motion'
-                          ? `Gemini AI Director · ${generatedMeta.fps || 60}fps`
+                          ? `Standard Short · ${generatedMeta.fps || 60}fps`
                           : generatedMeta?.engineUsed === 'google-veo'
-                          ? 'Google Veo AI Commercial'
+                          ? 'Pro AI Commercial (Google Veo)'
                           : 'AI Commercial'}{' '}
                         {generatedMeta?.aspectRatio || '9:16'}
-                        {generatedMeta?.hasVoiceover ? ' · Voiceover (17% Duck)' : ''}
+                        {generatedMeta?.hasVoiceover ? ' · Voiceover + Auto-Duck Beat' : ''}
                         {generatedMeta?.hasBrandedOutro ? ' + 2.5s DBuy Outro' : ''}
                       </span>
                     </span>
@@ -772,6 +858,19 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
                     )}
                     <button
                       type="button"
+                      disabled={isGeneratingOneClickCover}
+                      onClick={() => handleOneClickCover(generatedMeta?.aspectRatio || '9:16')}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                    >
+                      {isGeneratingOneClickCover ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <ImageIcon className="w-3.5 h-3.5" />
+                      )}
+                      <span>{generatedCover ? 'Regenerate Cover' : 'Generate Cover (HD PNG)'}</span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => {
                         setVideoFile(null);
                         setGeneratedByStudio(false);
@@ -782,6 +881,32 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
                       {isKa ? 'წაშლა' : 'Remove'}
                     </button>
                   </div>
+
+                  {generatedCover && (
+                    <div className="mt-2 p-2.5 rounded-xl bg-slate-900 border border-slate-700 flex items-center gap-3">
+                      <img
+                        src={generatedCover.dataUrl}
+                        alt="Generated Cover"
+                        className="w-12 h-16 object-contain rounded-lg bg-black border border-slate-700 shrink-0"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[11px] font-black text-white truncate">
+                          Cover: {generatedCover.headline}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          {generatedCover.aspectRatio} Safe Zones · {generatedCover.modelUsed}
+                        </div>
+                      </div>
+                      <a
+                        href={generatedCover.dataUrl}
+                        download={`dbuy-cover-${product.id}-${generatedCover.aspectRatio.replace(':', 'x')}.png`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shrink-0"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>PNG</span>
+                      </a>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

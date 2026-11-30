@@ -68,10 +68,12 @@ async function loadImageElement(url: string): Promise<HTMLImageElement | null> {
   const safeUrl = resolveCanvasSafeUrl(url);
   if (!safeUrl) return null;
 
-  const tryLoad = (src: string): Promise<HTMLImageElement | null> =>
+  const tryLoad = (src: string, withCrossOrigin = true): Promise<HTMLImageElement | null> =>
     new Promise((resolve) => {
       const img = new Image();
-      img.crossOrigin = 'anonymous';
+      if (withCrossOrigin) {
+        img.crossOrigin = 'anonymous';
+      }
       const timer = window.setTimeout(() => resolve(null), 10000);
       img.onload = () => {
         window.clearTimeout(timer);
@@ -84,12 +86,91 @@ async function loadImageElement(url: string): Promise<HTMLImageElement | null> {
       img.src = src;
     });
 
-  const primary = await tryLoad(safeUrl);
+  // Fetch -> Blob -> DataURL ensures zero CORS errors when compositing R2 images
+  if (!safeUrl.startsWith('data:') && !safeUrl.startsWith('blob:')) {
+    try {
+      const res = await fetch(safeUrl, { mode: 'cors' });
+      if (res.ok) {
+        const blob = await res.blob();
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('FileReader error'));
+          reader.readAsDataURL(blob);
+        });
+        if (dataUrl) {
+          const fromBlob = await tryLoad(dataUrl, false);
+          if (fromBlob) return fromBlob;
+        }
+      }
+    } catch {
+      // Fallback to direct Image
+    }
+  }
+
+  const primary = await tryLoad(safeUrl, true);
   if (primary) return primary;
+  if (safeUrl.startsWith('/')) {
+    const localFallback = await tryLoad(safeUrl, false);
+    if (localFallback) return localFallback;
+  }
   if (safeUrl !== url && /^https?:\/\//i.test(url)) {
-    return tryLoad(url);
+    return tryLoad(url, true);
   }
   return null;
+}
+
+/**
+ * Verifies a video Blob decodes real non-zero video frames (videoWidth > 0 && videoHeight > 0)
+ * so a black screen is never rendered in <video>.
+ */
+export async function verifyPlayableVideoBlob(
+  blob: Blob,
+  label = 'Video'
+): Promise<{ width: number; height: number; durationSec: number }> {
+  if (!blob || blob.size < 1024) {
+    throw new Error(`${label} file is empty or corrupted.`);
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  const video = document.createElement('video');
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = 'auto';
+  video.src = objectUrl;
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setTimeout(
+        () => reject(new Error(`${label} timed out while verifying video frames.`)),
+        15000
+      );
+      const done = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      video.onloadeddata = done;
+      video.oncanplay = done;
+      video.onerror = () => {
+        window.clearTimeout(timer);
+        reject(new Error(`${label} stream could not be decoded by the browser.`));
+      };
+      video.load();
+    });
+
+    if (video.videoWidth === 0 || video.videoHeight === 0) {
+      await seekVideoToTime(video, 0.08);
+    }
+
+    if (video.videoWidth <= 0 || video.videoHeight <= 0) {
+      throw new Error(`${label} decoded with 0×0 video frames (black screen prevented).`);
+    }
+
+    const durationSec =
+      Number.isFinite(video.duration) && video.duration > 0.2 ? video.duration : 0;
+    return { width: video.videoWidth, height: video.videoHeight, durationSec };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 /**
@@ -308,10 +389,19 @@ export async function generateVeoVideoClip(
     );
   }
 
+  const contentType = (downloadRes.headers.get('content-type') || '').toLowerCase();
+  if (contentType.includes('application/json') || contentType.startsWith('text/')) {
+    const errText = await downloadRes.text().catch(() => '');
+    throw new Error(errText || 'Veo download endpoint returned an unexpected error payload.');
+  }
+
   const blob = await downloadRes.blob();
   if (!blob || blob.size < 1024) {
     throw new Error('Downloaded Google Veo video file was empty.');
   }
+
+  // Decode & verify real frames before proceeding so black screens never happen
+  await verifyPlayableVideoBlob(blob, 'Google Veo AI clip');
 
   return {
     blob,
@@ -715,26 +805,30 @@ function renderVeoFrameOverlays(
   includeWebLinkOverlay: boolean
 ) {
   const isLandscape = width > height;
-  const padX = isLandscape ? 48 : 36;
+  const padX = isLandscape ? 48 : 32;
+  // Strictly respect 9:16 Shorts Safe Zones: keep bottom 25% (y >= 0.75*h) & right 18% (x >= 0.82*w) free of HUD
+  const safeRightX = isLandscape ? width - padX : width * 0.80;
+  const safeCenterX = isLandscape ? width / 2 : (padX + safeRightX) / 2;
+  const safeMaxW = safeRightX - padX;
 
-  // Subtle top & bottom readability scrims (never obscuring the center hero product!)
-  const topScrimH = isLandscape ? 92 : 136;
+  // Subtle top & bottom readability scrims (never obscuring center product!)
+  const topScrimH = isLandscape ? 92 : 128;
   const topScrim = ctx.createLinearGradient(0, 0, 0, topScrimH);
   topScrim.addColorStop(0, 'rgba(4, 8, 18, 0.56)');
   topScrim.addColorStop(1, 'rgba(4, 8, 18, 0)');
   ctx.fillStyle = topScrim;
   ctx.fillRect(0, 0, width, topScrimH);
 
-  const bottomScrimH = isLandscape ? 200 : 340;
+  const bottomScrimH = isLandscape ? 200 : Math.round(height * 0.36);
   const bottomScrim = ctx.createLinearGradient(0, height - bottomScrimH, 0, height);
   bottomScrim.addColorStop(0, 'rgba(4, 8, 18, 0)');
-  bottomScrim.addColorStop(0.5, 'rgba(4, 8, 18, 0.55)');
-  bottomScrim.addColorStop(1, 'rgba(4, 8, 18, 0.85)');
+  bottomScrim.addColorStop(0.45, 'rgba(4, 8, 18, 0.5)');
+  bottomScrim.addColorStop(1, 'rgba(4, 8, 18, 0.82)');
   ctx.fillStyle = bottomScrim;
   ctx.fillRect(0, height - bottomScrimH, width, bottomScrimH);
 
   // Subtle Top-Left Official DBuy Mini Brand Mark
-  const topY = isLandscape ? 38 : 54;
+  const topY = isLandscape ? 38 : 52;
   ctx.save();
   drawOfficialDBuyBagLogo(ctx, padX + 16, topY, 32);
   ctx.font = `800 ${isLandscape ? 18 : 20}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
@@ -744,7 +838,7 @@ function renderVeoFrameOverlays(
   ctx.fillText('DBuy', padX + 38, topY + 1);
   ctx.restore();
 
-  // Active Synced English Subtitle Caption Pill
+  // Active Synced English Subtitle Caption Pill (strictly above bottom 25% & left of right 18% in 9:16)
   const activeCaption = captions.find((c) => t >= c.startSec && t < c.endSec);
   if (activeCaption) {
     const enter = easeOutCubic(clamp((t - activeCaption.startSec) / 0.24, 0, 1));
@@ -755,22 +849,23 @@ function renderVeoFrameOverlays(
     ctx.save();
     ctx.globalAlpha = clamp(alpha, 0, 1);
 
-    const fontSize = isLandscape ? 24 : 26;
+    const fontSize = isLandscape ? 24 : 24;
     ctx.font = `800 ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    const maxW = width - padX * 2 - 44;
+    const maxW = safeMaxW - 36;
     const lines = wrapTextLines(ctx, activeCaption.text, maxW, 3);
     if (lines.length > 0) {
       const lineH = fontSize * 1.32;
       const maxLineW = Math.max(...lines.map((l) => ctx.measureText(l).width));
-      const boxW = Math.min(width - padX * 2, maxLineW + 40);
+      const boxW = Math.min(safeMaxW, maxLineW + 38);
       const boxH = lines.length * lineH + 22;
-      const boxX = (width - boxW) / 2;
-      const boxY = height - (isLandscape ? 92 : 148) - boxH + slideY;
+      const boxX = Math.max(padX, safeCenterX - boxW / 2);
+      const maxSafeBottomY = isLandscape ? height - 88 : height * 0.70;
+      const boxY = maxSafeBottomY - boxH + slideY;
 
-      ctx.fillStyle = 'rgba(5, 11, 24, 0.8)';
+      ctx.fillStyle = 'rgba(5, 11, 24, 0.82)';
       drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 16);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.32)';
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
@@ -779,27 +874,28 @@ function renderVeoFrameOverlays(
       ctx.textBaseline = 'top';
       let ly = boxY + 11;
       for (const line of lines) {
-        ctx.fillText(line, width / 2, ly);
+        ctx.fillText(line, boxX + boxW / 2, ly);
         ly += lineH;
       }
     }
     ctx.restore();
   }
 
-  // Subtle URL watermark & progress bar
+  // Subtle URL watermark & progress bar strictly above bottom 25% & left of right 18% in 9:16
   if (includeWebLinkOverlay) {
     ctx.save();
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.font = `700 ${isLandscape ? 14 : 16}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.88)';
-    ctx.fillText('www.dbuystore.com', width / 2, height - (isLandscape ? 36 : 56));
+    ctx.font = `700 ${isLandscape ? 14 : 15}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.9)';
+    const urlY = isLandscape ? height - 36 : height * 0.722;
+    ctx.fillText('www.dbuystore.com', safeCenterX, urlY);
     ctx.restore();
   }
 
   // Thin playback progress bar
-  const barY = height - (isLandscape ? 14 : 22);
-  const barW = width - padX * 2;
+  const barY = isLandscape ? height - 14 : height * 0.738;
+  const barW = safeMaxW;
   ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
   drawRoundedRect(ctx, padX, barY, barW, 4, 2);
   ctx.fill();
@@ -835,6 +931,14 @@ async function loadVideoElementFromBlob(blob: Blob): Promise<{
     };
     video.load();
   });
+
+  if (video.videoWidth === 0 || video.videoHeight === 0) {
+    await seekVideoToTime(video, 0.08);
+  }
+  if (video.videoWidth <= 0 || video.videoHeight <= 0) {
+    URL.revokeObjectURL(objectUrl);
+    throw new Error('Google Veo clip decoded with 0×0 dimensions (black screen prevented).');
+  }
 
   const durationSec =
     Number.isFinite(video.duration) && video.duration > 0.5 ? video.duration : 8.0;
@@ -1157,16 +1261,18 @@ export async function composeVeoCommercialVideo(
       outroDurationSec: DBUY_OUTRO_DURATION_SEC,
     });
 
-    // Main commercial video spans at least the Veo clip (typically 8s) and extends smoothly up to ~12.5s if voiceover runs longer
+    // Main commercial video spans at least the Veo clip (typically 8s) and caps at 12.5s so total with 2.5s DBuy Outro is <= 15.0s max
     const targetMainDurationSec = initialAudio.hasVoiceover
       ? Math.max(
-          veoRawDurationSec,
-          Math.min(12.5, Math.ceil((0.4 + initialAudio.voiceDurationSec + 0.35) * 10) / 10)
+          Math.min(12.5, veoRawDurationSec),
+          Math.min(12.5, Math.ceil((0.4 + initialAudio.voiceDurationSec + 0.3) * 10) / 10)
         )
-      : Math.max(7.5, Math.min(10.5, veoRawDurationSec));
+      : Math.max(7.5, Math.min(12.5, veoRawDurationSec));
 
-    const totalDurationSec =
-      Math.round((targetMainDurationSec + DBUY_OUTRO_DURATION_SEC) * 10) / 10;
+    const totalDurationSec = Math.min(
+      15.0,
+      Math.round((targetMainDurationSec + DBUY_OUTRO_DURATION_SEC) * 10) / 10
+    );
 
     // Re-render audio if exact total duration changed by > 0.15s
     const finalAudio =
@@ -1180,10 +1286,13 @@ export async function composeVeoCommercialVideo(
           })
         : initialAudio;
 
+    const captionSpanSec = finalAudio.hasVoiceover
+      ? Math.min(targetMainDurationSec, 0.4 + Math.max(2, finalAudio.voiceDurationSec) + 0.35)
+      : targetMainDurationSec;
     const captions = buildSyncedCaptionTimeline(
       params.voiceoverScript,
       params.scenes,
-      targetMainDurationSec
+      captionSpanSec
     );
 
     const formattedDefaultPrice =
@@ -1300,6 +1409,9 @@ export async function composeVeoCommercialVideo(
         }
       );
     }
+
+    // Verify the final exported video Blob decodes real non-zero frames (prevents black screen!)
+    await verifyPlayableVideoBlob(blob, 'Final Pro Commercial MP4');
 
     const safeSlug =
       sanitizeCommercialCopy(params.product.title || 'product')
