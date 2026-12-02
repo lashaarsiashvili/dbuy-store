@@ -1616,8 +1616,10 @@ export const AdminDashboard: React.FC = () => {
         }
         addToast(
           isKa 
-            ? `პროდუქტი "${data.title.substring(0, 30)}..." წარმატებით დაემატა!` 
-            : `Product "${data.title.substring(0, 35)}..." saved & published directly${importedReviews.length > 0 ? ` with ${importedReviews.length} customer reviews` : ''}!`, 
+            ? `პროდუქტი "${data.title.substring(0, 30)}..." წარმატებით დაემატა!${importedReviews.length > 0 ? ` (Imported ${importedReviews.length} customer reviews)` : ''}` 
+            : importedReviews.length > 0
+            ? `Product "${data.title.substring(0, 32)}..." saved! Imported ${importedReviews.length} customer review${importedReviews.length === 1 ? '' : 's'}.`
+            : `Product "${data.title.substring(0, 35)}..." saved & published directly!`, 
           'success'
         );
         return true;
@@ -1873,6 +1875,10 @@ export const AdminDashboard: React.FC = () => {
         success = await addProduct(productPayload);
         if (success && pendingReviews.length > 0) {
           await reviewService.saveImportedReviews(generatedNewId, pendingReviews, productPayload.title);
+          addToast(
+            `Imported ${pendingReviews.length} customer review${pendingReviews.length === 1 ? '' : 's'} for "${productPayload.title.substring(0, 30)}..."`,
+            'success'
+          );
         }
       }
       console.log('[PRODUCT SAVE RESULT]: success =', success);

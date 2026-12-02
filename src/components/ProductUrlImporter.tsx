@@ -372,7 +372,9 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
         void runAutoColorVariantDetection(cleanImgs, item.title, parsedVars, true);
         addToast(
           isKa
-            ? `პროდუქტი "${item.title.substring(0, 30)}..." წარმატებით ამოღებულია!`
+            ? `პროდუქტი "${item.title.substring(0, 30)}..." წარმატებით ამოღებულია!${cleanRevs.length > 0 ? ` (Imported ${cleanRevs.length} customer reviews)` : ''}`
+            : cleanRevs.length > 0
+            ? `Imported ${cleanRevs.length} customer review${cleanRevs.length === 1 ? '' : 's'} & ${cleanImgs.length} high-res images for "${item.title.substring(0, 32)}..."`
             : `Extracted "${item.title.substring(0, 35)}..." with ${cleanImgs.length} high-res images!`,
           'success'
         );
@@ -492,8 +494,10 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
           preParsed: {
             ...preParsed,
             compactContext: undefined,
+            reviewSectionHtml: preParsed.reviewSectionHtml,
           },
           compactContext: preParsed.compactContext,
+          reviewSectionHtml: preParsed.reviewSectionHtml,
         }),
       });
 
@@ -510,13 +514,22 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
           sourceUrl: refUrl || resData.data.sourceUrl,
         };
         applyExtractedItem(finalItem);
+        const revCount = Array.isArray(finalItem.reviews) ? finalItem.reviews.length : 0;
         addToast(
-          `Extracted "${finalItem.title.substring(0, 35)}..." from ${activePlatformMeta.name} with ${finalItem.images.length} original high-res photos!`,
+          revCount > 0
+            ? `Imported ${revCount} customer review${revCount === 1 ? '' : 's'} & ${finalItem.images.length} photos from ${activePlatformMeta.name}!`
+            : `Extracted "${finalItem.title.substring(0, 35)}..." from ${activePlatformMeta.name} with ${finalItem.images.length} original high-res photos!`,
           'success'
         );
       } else if (preParsed.title && (preParsed.title !== 'Imported Product' || preParsed.images.length > 0)) {
         applyExtractedItem(preParsed);
-        addToast(`Extracted ${activePlatformMeta.name} product directly via client pre-parser!`, 'success');
+        const revCount = Array.isArray(preParsed.reviews) ? preParsed.reviews.length : 0;
+        addToast(
+          revCount > 0
+            ? `Imported ${revCount} customer review${revCount === 1 ? '' : 's'} from ${activePlatformMeta.name}!`
+            : `Extracted ${activePlatformMeta.name} product directly via client pre-parser!`,
+          'success'
+        );
       } else {
         const msg =
           resData.error ||
@@ -1323,10 +1336,12 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
               onClick={() => setIsReviewsExpanded((prev) => !prev)}
               className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-slate-800/60 transition-colors cursor-pointer"
             >
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <MessageSquare className="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 <span className="text-[11px] font-bold text-slate-200 uppercase tracking-wider">
-                  Extracted Customer Reviews ({extractedReviews.length})
+                  {extractedReviews.length > 0
+                    ? `Imported ${extractedReviews.length} customer review${extractedReviews.length === 1 ? '' : 's'}`
+                    : 'Extracted Customer Reviews (0)'}
                 </span>
                 {extractedReviews.length > 0 && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">

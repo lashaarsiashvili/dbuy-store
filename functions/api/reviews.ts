@@ -126,14 +126,14 @@ export const onRequest: PagesFunction<any> = async (context) => {
 
       if (productId) {
         const res = await env.DB.prepare(
-          'SELECT id, product_id, author_name, rating, title, comment, verified, review_date, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC'
+          'SELECT id, product_id, author_name, rating, title, comment, verified, review_date, review_images, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC'
         )
           .bind(productId)
           .all();
         rows = Array.isArray(res?.results) ? res.results : [];
       } else {
         const res = await env.DB.prepare(
-          'SELECT id, product_id, author_name, rating, title, comment, verified, review_date, created_at FROM product_reviews ORDER BY created_at DESC LIMIT 300'
+          'SELECT id, product_id, author_name, rating, title, comment, verified, review_date, review_images, created_at FROM product_reviews ORDER BY created_at DESC LIMIT 300'
         ).all();
         rows = Array.isArray(res?.results) ? res.results : [];
       }
@@ -237,7 +237,7 @@ export const onRequest: PagesFunction<any> = async (context) => {
         .run();
 
       const res = await env.DB.prepare(
-        'SELECT id, product_id, author_name, rating, title, comment, verified, review_date, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC'
+        'SELECT id, product_id, author_name, rating, title, comment, verified, review_date, review_images, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC'
       )
         .bind(productId)
         .all();

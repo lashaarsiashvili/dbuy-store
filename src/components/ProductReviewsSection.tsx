@@ -201,6 +201,7 @@ export const reviewService = {
       comment: r.comment,
       verified: Boolean(r.verified),
       reviewDate: r.review_date || '',
+      reviewImages: Array.isArray(r.review_images) && r.review_images.length > 0 ? r.review_images : undefined,
       createdAt: new Date(Date.now() - idx * 1000).toISOString(),
     }));
     writeCachedReviewsForProduct(pid, localRows);

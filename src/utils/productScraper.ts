@@ -23,6 +23,7 @@ export interface ScrapedProductData {
   specs?: string[];
   rawAttributes?: Record<string, string>;
   compactContext?: string;
+  reviewSectionHtml?: string;
   sourceUrl?: string;
   marketplace: ImporterPlatform | 'unknown';
   reviews?: ExtractedProductReview[];
@@ -363,6 +364,7 @@ export function parseAmazonProductHtml(html: string, sourceUrl: string = ''): Sc
     ...extractJsonLdReviews(html),
   ]);
 
+  const reviewSectionHtml = amazonReviews.length === 0 ? extractReviewSectionHtmlForAi(html) : undefined;
   const variants = parseAmazonVariantsFromHtml(html);
 
   return {
@@ -376,6 +378,7 @@ export function parseAmazonProductHtml(html: string, sourceUrl: string = ''): Sc
     sourceUrl,
     marketplace: 'amazon',
     reviews: amazonReviews,
+    ...(reviewSectionHtml ? { reviewSectionHtml } : {}),
     variants,
   };
 }
@@ -1120,7 +1123,7 @@ function cleanReviewComment(raw: string): { comment: string; detectedVerified: b
   return { comment: text.slice(0, 1200), detectedVerified };
 }
 
-function finalizeExtractedReviews(candidates: ExtractedProductReview[]): ExtractedProductReview[] {
+export function finalizeExtractedReviews(candidates: ExtractedProductReview[]): ExtractedProductReview[] {
   const seen = new Set<string>();
   const cleanList: ExtractedProductReview[] = [];
 
@@ -1140,6 +1143,15 @@ function finalizeExtractedReviews(candidates: ExtractedProductReview[]): Extract
           .slice(0, 140)
       : '';
 
+    const rawImgs = Array.isArray(item.review_images) ? item.review_images : [];
+    const cleanReviewImages = Array.from(
+      new Set(
+        rawImgs
+          .map((u) => (typeof u === 'string' ? u.trim() : ''))
+          .filter((u) => /^https?:\/\//i.test(u))
+      )
+    ).slice(0, 6);
+
     cleanList.push({
       author_name: cleanReviewAuthor(item.author_name),
       rating: parseStarRating(item.rating, 5),
@@ -1147,13 +1159,22 @@ function finalizeExtractedReviews(candidates: ExtractedProductReview[]): Extract
       comment,
       verified: Boolean(item.verified || detectedVerified),
       review_date: item.review_date ? formatReviewDate(item.review_date) : '',
+      ...(cleanReviewImages.length > 0 ? { review_images: cleanReviewImages } : {}),
     });
   }
 
-  // Prioritize verified, titled, and detailed helpful reviews (up to top 15)
+  // Prioritize reviews with customer photos, verified status, title, and detailed comments (up to top 15)
   cleanList.sort((a, b) => {
-    const scoreA = (a.verified ? 40 : 0) + (a.title ? 20 : 0) + Math.min(a.comment.length, 320);
-    const scoreB = (b.verified ? 40 : 0) + (b.title ? 20 : 0) + Math.min(b.comment.length, 320);
+    const scoreA =
+      ((a.review_images?.length || 0) > 0 ? 50 : 0) +
+      (a.verified ? 40 : 0) +
+      (a.title ? 20 : 0) +
+      Math.min(a.comment.length, 320);
+    const scoreB =
+      ((b.review_images?.length || 0) > 0 ? 50 : 0) +
+      (b.verified ? 40 : 0) +
+      (b.title ? 20 : 0) +
+      Math.min(b.comment.length, 320);
     return scoreB - scoreA;
   });
 
@@ -1222,57 +1243,173 @@ function extractJsonLdReviews(html: string): ExtractedProductReview[] {
   return extracted;
 }
 
-function extractAmazonReviews(html: string): ExtractedProductReview[] {
+/**
+ * Normalizes Amazon customer-uploaded review photo thumbnails (e.g. ._SY88.jpg, ._SS40_.jpg, ._CR0,0,100,100_SX88_.jpg)
+ * to full-resolution Amazon media URLs.
+ */
+export function normalizeAmazonReviewImageUrl(rawUrl: string): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  let clean = rawUrl.trim().replace(/&amp;/g, '&');
+  if (clean.startsWith('//')) clean = 'https:' + clean;
+  if (!/^https?:\/\//i.test(clean)) return '';
+  const lower = clean.toLowerCase();
+  if (
+    lower.includes('transparent-pixel') ||
+    lower.includes('grey-pixel') ||
+    lower.includes('avatar') ||
+    lower.includes('default-avatar') ||
+    lower.includes('amazon-avatars') ||
+    lower.includes('badge') ||
+    lower.includes('sprite') ||
+    lower.endsWith('.gif') ||
+    lower.endsWith('.svg')
+  ) {
+    return '';
+  }
+  // Convert thumbnail modifiers like ._SY88.jpg, ._SY88_.jpg, ._UC100,100_.jpg, ._CR0,0,150,150_SY88_.jpg to full resolution
+  clean = clean.replace(/\._[A-Z0-9_,]+_\.(jpg|jpeg|png|webp)/gi, '.$1');
+  clean = clean.replace(/\._[A-Z0-9_,]+\.(jpg|jpeg|png|webp)/gi, '.$1');
+  clean = clean.replace(/\._[A-Z0-9_,]+_$/gi, '');
+  return clean;
+}
+
+export function extractAmazonReviews(html: string): ExtractedProductReview[] {
   const results: ExtractedProductReview[] = [];
 
-  // Primary Amazon review containers: [data-hook="review"], #customer_review-*, or .review
+  // Primary Amazon review containers: [data-hook="review"] and .review
   const blocks = [
-    ...extractBalancedTagBlocks(html, /<(?:div|li)[^>]*(?:data-hook=["']review["']|id=["']customer_review-[^"']+["'])[^>]*>/gi, 25),
-    ...extractBalancedTagBlocks(html, /<div[^>]*class=["'][^"']*\breview\b[^"']*a-section[^"']*["'][^>]*>/gi, 25),
+    ...extractBalancedTagBlocks(
+      html,
+      /<(?:div|li)[^>]*(?:data-hook=["'](?:review|mobley-review-content)["']|id=["']customer_review-[^"']+["'])[^>]*>/gi,
+      30
+    ),
+    ...extractBalancedTagBlocks(
+      html,
+      /<(?:div|li)[^>]*class=["'][^"']*\breview\b[^"']*["'][^>]*>/gi,
+      30
+    ),
   ];
 
   for (const block of blocks) {
-    const bodyBlock =
+    // Review comment text ([data-hook="review-body"] span or [data-hook="review-body"])
+    const bodyOuter =
       extractBalancedTagBlocks(block, /<(?:span|div)[^>]*data-hook=["']review-body["'][^>]*>/gi, 1)[0] ||
-      extractBalancedTagBlocks(block, /<div[^>]*class=["'][^"']*review-text-content[^"']*["'][^>]*>/gi, 1)[0];
-    if (!bodyBlock) continue;
+      extractBalancedTagBlocks(block, /<div[^>]*class=["'][^"']*(?:review-text-content|review-text|a-expander-content)[^"']*["'][^>]*>/gi, 1)[0];
+    if (!bodyOuter) continue;
 
-    const { comment, detectedVerified } = cleanReviewComment(bodyBlock);
+    // Extract inner span inside [data-hook="review-body"] if present, otherwise use bodyOuter
+    const innerSpans = extractBalancedTagBlocks(bodyOuter, /<span\b[^>]*>/gi, 5);
+    const bodyTextCandidate =
+      innerSpans.find((sp) => cleanHtmlText(sp).length >= 8 && !/The media could not be loaded/i.test(sp)) ||
+      bodyOuter;
+
+    const { comment, detectedVerified } = cleanReviewComment(bodyTextCandidate);
     if (!comment) continue;
 
-    const authorMatch = block.match(/class=["'][^"']*a-profile-name[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+    // Author name (.a-profile-name)
+    const authorMatch =
+      block.match(/class=["'][^"']*\ba-profile-name\b[^"']*["'][^>]*>([\s\S]*?)<\/(?:span|div|a)>/i) ||
+      block.match(/data-hook=["']review-author["'][^>]*>([\s\S]*?)<\/(?:span|a|div)>/i);
     const authorName = cleanReviewAuthor(authorMatch?.[1]);
 
-    const ratingBlockMatch =
+    // Star rating (numeric 1–5 from [data-hook="review-star-rating"], [data-hook="cmps-review-star-rating"], or .a-icon-alt)
+    const starHookBlock =
+      extractBalancedTagBlocks(
+        block,
+        /<(?:i|span)[^>]*data-hook=["'](?:cmps-)?review-star-rating["'][^>]*>/gi,
+        1
+      )[0] || '';
+    const iconAltMatch =
+      starHookBlock.match(/class=["'][^"']*\ba-icon-alt\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i) ||
+      block.match(/data-hook=["'](?:cmps-)?review-star-rating["'][^>]*>[\s\S]*?class=["'][^"']*\ba-icon-alt\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i) ||
+      block.match(/class=["'][^"']*\ba-icon-alt\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i) ||
       block.match(/<i[^>]*data-hook=["'](?:cmps-)?review-star-rating["'][^>]*class=["']([^"']+)["'][^>]*>([\s\S]*?)<\/i>/i) ||
-      block.match(/<i[^>]*class=["']([^"']*a-star-(\d)[^"']*)["'][^>]*>([\s\S]*?)<\/i>/i);
-    const ratingSource = ratingBlockMatch
-      ? `${ratingBlockMatch[1] || ''} ${cleanHtmlText(ratingBlockMatch[2] || ratingBlockMatch[3] || '')}`
-      : '5';
+      block.match(/<i[^>]*class=["']([^"']*a-star(?:-small)?-(\d)[^"']*)["'][^>]*>([\s\S]*?)<\/i>/i);
+
+    let ratingSource = '5';
+    if (iconAltMatch) {
+      ratingSource = `${iconAltMatch[1] || ''} ${cleanHtmlText(iconAltMatch[2] || iconAltMatch[3] || '')}`.trim();
+    } else if (starHookBlock) {
+      ratingSource = cleanHtmlText(starHookBlock);
+    }
     const rating = parseStarRating(ratingSource, 5);
 
-    // Headline inside [data-hook="review-title"] (handling nested spans cleanly)
+    // Review title ([data-hook="review-title"] span:not(.a-icon-alt))
     let title = '';
-    const titleBlock = extractBalancedTagBlocks(
-      block,
-      /<(?:a|span|h\d)[^>]*data-hook=["']review-title["'][^>]*>/gi,
-      1
-    )[0];
+    const titleBlock =
+      extractBalancedTagBlocks(
+        block,
+        /<(?:a|span|h\d|div)[^>]*data-hook=["']review-title["'][^>]*>/gi,
+        1
+      )[0] ||
+      extractBalancedTagBlocks(
+        block,
+        /<(?:a|span|h\d)[^>]*class=["'][^"']*\breview-title(?:-content)?\b[^"']*["'][^>]*>/gi,
+        1
+      )[0];
     if (titleBlock) {
-      const withoutIcon = titleBlock.replace(/<i[^>]*>[\s\S]*?<\/i>/gi, ' ');
-      const cleanedTitle = cleanHtmlText(withoutIcon)
+      const withoutIconAlt = titleBlock
+        .replace(/<span[^>]*class=["'][^"']*\ba-icon-alt\b[^"']*["'][^>]*>[\s\S]*?<\/span>/gi, ' ')
+        .replace(/<i\b[^>]*>[\s\S]*?<\/i>/gi, ' ');
+
+      const nonIconSpanMatches = Array.from(
+        withoutIconAlt.matchAll(/<span(?![^>]*\ba-icon-alt\b)[^>]*>([\s\S]*?)<\/span>/gi)
+      )
+        .map((m) => cleanHtmlText(m[1]))
+        .filter((t) => t.length > 0 && !/^\d+(?:\.\d+)?\s+out\s+of\s+5\s+stars$/i.test(t));
+
+      const rawCleanedTitle =
+        nonIconSpanMatches.length > 0
+          ? nonIconSpanMatches[nonIconSpanMatches.length - 1]
+          : cleanHtmlText(withoutIconAlt);
+
+      title = rawCleanedTitle
         .replace(/^\d+(?:\.\d+)?\s+out\s+of\s+5\s+stars\s*/i, '')
         .trim();
-      title = cleanedTitle;
     }
 
-    const dateMatch = block.match(/<span[^>]*data-hook=["']review-date["'][^>]*>([\s\S]*?)<\/span>/i);
+    // Review date ([data-hook="review-date"])
+    const dateMatch =
+      block.match(/<span[^>]*data-hook=["']review-date["'][^>]*>([\s\S]*?)<\/span>/i) ||
+      block.match(/class=["'][^"']*\breview-date\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
     const reviewDate = formatReviewDate(dateMatch?.[1]);
 
+    // Verified Purchase status ([data-hook="avp-badge"])
     const verified =
       detectedVerified ||
-      /data-hook=["']avp-badge["']/i.test(block) ||
+      /data-hook=["']avp-badge(?:-linkless)?["']/i.test(block) ||
       /Verified\s+Purchase/i.test(block);
+
+    // Customer uploaded photos (.review-image-tile-section img or [data-hook="review-image-tile"] — convert thumbnail URLs like ._SY88 to full resolution)
+    const reviewImagesSet = new Set<string>();
+    const tileSections = [
+      ...extractBalancedTagBlocks(
+        block,
+        /<(?:div|span|ul)[^>]*class=["'][^"']*\breview-image-tile-section\b[^"']*["'][^>]*>/gi,
+        4
+      ),
+      ...extractBalancedTagBlocks(
+        block,
+        /<(?:div|span)[^>]*class=["'][^"']*\breview-image-container\b[^"']*["'][^>]*>/gi,
+        4
+      ),
+    ];
+
+    const imgSearchTarget = tileSections.length > 0 ? tileSections.join(' ') : block;
+    for (const imgTagMatch of imgSearchTarget.matchAll(/<img\b[^>]+>/gi)) {
+      const tag = imgTagMatch[0];
+      const isReviewTile =
+        tileSections.length > 0 ||
+        /review-image-tile|cr-lightbox-image-thumbnail|linkless-review-image-tile/i.test(tag);
+      if (!isReviewTile) continue;
+
+      const rawSrc =
+        tag.match(/data-src=["']([^"']+)["']/i)?.[1] ||
+        tag.match(/\bsrc=["']([^"']+)["']/i)?.[1] ||
+        '';
+      const fullRes = normalizeAmazonReviewImageUrl(rawSrc);
+      if (fullRes) reviewImagesSet.add(fullRes);
+    }
 
     results.push({
       author_name: authorName,
@@ -1281,6 +1418,7 @@ function extractAmazonReviews(html: string): ExtractedProductReview[] {
       comment,
       verified,
       review_date: reviewDate,
+      ...(reviewImagesSet.size > 0 ? { review_images: Array.from(reviewImagesSet).slice(0, 6) } : {}),
     });
   }
 
@@ -1307,12 +1445,250 @@ function extractAmazonReviews(html: string): ExtractedProductReview[] {
   return results;
 }
 
+/**
+ * Dedicated eBay Product Reviews & Seller/Item Feedback Extractor
+ * Locates both product reviews and seller/item feedback blocks:
+ * - .ebay-review-section
+ * - .reviews .review-item / .ebay-review-section .review-item
+ * - .fdbk-container__details__comment
+ * - [data-testid="fdbk-item"]
+ */
+export function extractEbayReviews(html: string): ExtractedProductReview[] {
+  const results: ExtractedProductReview[] = [];
+
+  // 1. Gather review / feedback containers
+  const ebaySectionBlocks = [
+    ...extractBalancedTagBlocks(
+      html,
+      /<(?:div|section|ul)[^>]*class=["'][^"']*\bebay-review-section\b[^"']*["'][^>]*>/gi,
+      10
+    ),
+    ...extractBalancedTagBlocks(
+      html,
+      /<(?:div|section|ul)[^>]*class=["'][^"']*\breviews\b[^"']*["'][^>]*>/gi,
+      10
+    ),
+  ];
+
+  const itemBlocks: string[] = [];
+  for (const sec of ebaySectionBlocks) {
+    const innerItems = extractBalancedTagBlocks(
+      sec,
+      /<(?:div|li|article)[^>]*class=["'][^"']*\b(?:review-item|ebay-review-item|fdbk-container)\b[^"']*["'][^>]*>/gi,
+      25
+    );
+    if (innerItems.length > 0) {
+      itemBlocks.push(...innerItems);
+    } else {
+      itemBlocks.push(sec);
+    }
+  }
+
+  itemBlocks.push(
+    ...extractBalancedTagBlocks(
+      html,
+      /<(?:div|li|article)[^>]*data-testid=["'](?:fdbk-item|ux-review-item|review-item|feedback-item|fdbk-detail-item)["'][^>]*>/gi,
+      30
+    ),
+    ...extractBalancedTagBlocks(
+      html,
+      /<(?:div|li|article|section)[^>]*class=["'][^"']*(?:\breview-item\b|\bebay-review-section\b|\bfdbk-container\b|\bfdbk-detail-list__tabbed-btn\b|\bfeedback-item\b|\bd-stores-info-categories__container__info__section__item\b)[^"']*["'][^>]*>/gi,
+      30
+    )
+  );
+
+  for (const block of itemBlocks) {
+    // Comment text (.fdbk-container__details__comment, .review-item-content, itemprop="reviewBody", etc.)
+    const commentBlock =
+      extractBalancedTagBlocks(
+        block,
+        /<(?:div|p|span)[^>]*class=["'][^"']*(?:fdbk-container__details__comment|review-item-content|review-content|review-text|comment-content|feedback-text|rvw-val)[^"']*["'][^>]*>/gi,
+        1
+      )[0] ||
+      extractBalancedTagBlocks(
+        block,
+        /<(?:div|p|span)[^>]*itemprop=["']reviewBody["'][^>]*>/gi,
+        1
+      )[0] ||
+      extractBalancedTagBlocks(
+        block,
+        /<(?:div|p|span)[^>]*data-testid=["'][^"']*(?:comment|review-body|fdbk-comment)[^"']*["'][^>]*>/gi,
+        1
+      )[0] ||
+      block.match(/<p[^>]*class=["'][^"']*review[^"']*["'][^>]*>([\s\S]*?)<\/p>/i)?.[1] ||
+      block.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i)?.[1];
+
+    const rawCandidate = commentBlock || block;
+    const { comment, detectedVerified } = cleanReviewComment(rawCandidate);
+    if (!comment || isEbayNoiseText(comment)) continue;
+
+    // Author / buyer name
+    const authorMatch =
+      block.match(
+        /<[^>]*class=["'][^"']*(?:fdbk-container__details__info__username|review-item-author|author-name|user-name|reviewer-name|buyer-name|fdbk-author)[^"']*["'][^>]*>([\s\S]*?)<\/(?:span|div|a|p)>/i
+      ) ||
+      block.match(/<[^>]*itemprop=["']author["'][^>]*>([\s\S]*?)<\/(?:span|div|a)>/i) ||
+      block.match(/<[^>]*data-testid=["'][^"']*(?:author|username|buyer)[^"']*["'][^>]*>([\s\S]*?)<\/(?:span|div|a)>/i);
+    const authorName = cleanReviewAuthor(authorMatch?.[1]);
+
+    // Star rating (1-5 stars, or 5 stars for positive item feedback)
+    let rating = 5;
+    const ratingAttrMatch =
+      block.match(/aria-label=["']([^"']*(?:\d+(?:\.\d+)?\s*(?:out\s*of\s*5|stars?)|positive|neutral|negative)[^"']*)["']/i) ||
+      block.match(/title=["']([^"']*(?:\d+(?:\.\d+)?\s*(?:out\s*of\s*5|stars?))[^"']*)["']/i) ||
+      block.match(/itemprop=["']ratingValue["'][^>]*content=["']([^"']+)["']/i) ||
+      block.match(/class=["'][^"']*(?:star-rating|ebay-star-rating|rating)[^"']*["'][^>]*>([\s\S]*?)<\/(?:span|div)>/i);
+    if (ratingAttrMatch?.[1]) {
+      rating = parseStarRating(cleanHtmlText(ratingAttrMatch[1]), 5);
+    } else if (/data-testid=["']fdbk-rating-negative["']|icon--feedback-negative/i.test(block)) {
+      rating = 1;
+    } else if (/data-testid=["']fdbk-rating-neutral["']|icon--feedback-neutral/i.test(block)) {
+      rating = 3;
+    } else {
+      const filledStars = (block.match(/class=["'][^"']*(?:star-full|icon--star-filled|fullStar)[^"']*["']/gi) || []).length;
+      if (filledStars >= 1 && filledStars <= 5) {
+        rating = filledStars;
+      }
+    }
+
+    // Review title
+    const titleMatch =
+      block.match(
+        /<[^>]*class=["'][^"']*(?:review-item-title|review-section-title|review-title|review-headline|feedback-title)[^"']*["'][^>]*>([\s\S]*?)<\/(?:h\d|span|div|p|a)>/i
+      ) ||
+      block.match(/<[^>]*itemprop=["'](?:name|headline)["'][^>]*>([\s\S]*?)<\/(?:h\d|span|div|p)>/i);
+    const title = titleMatch?.[1] ? cleanHtmlText(titleMatch[1]) : undefined;
+
+    // Review date
+    const dateMatch =
+      block.match(
+        /<[^>]*class=["'][^"']*(?:fdbk-container__details__info__divide__time|review-item-date|review-date|comment-date|feedback-date|time)[^"']*["'][^>]*>([\s\S]*?)<\/(?:span|div|time)>/i
+      ) ||
+      block.match(/<[^>]*itemprop=["']datePublished["'][^>]*content=["']([^"']+)["']/i) ||
+      block.match(/<[^>]*itemprop=["']datePublished["'][^>]*>([\s\S]*?)<\/(?:span|time|div)>/i) ||
+      block.match(/<time\b[^>]*>([\s\S]*?)<\/time>/i);
+    const reviewDate = formatReviewDate(dateMatch?.[1]);
+
+    // Customer review images on eBay if present
+    const reviewImagesSet = new Set<string>();
+    for (const imgM of block.matchAll(/<img\b[^>]+>/gi)) {
+      const rawSrc =
+        imgM[0].match(/data-src=["']([^"']+)["']/i)?.[1] ||
+        imgM[0].match(/\bsrc=["']([^"']+)["']/i)?.[1] ||
+        '';
+      if (rawSrc && /ebayimg\.com/i.test(rawSrc)) {
+        const norm = normalizeEbayImageUrl(rawSrc);
+        if (norm) reviewImagesSet.add(norm);
+      }
+    }
+
+    const verified =
+      detectedVerified ||
+      /Verified\s+(?:Purchase|Buyer|Order)|fdbk-container__details__verified|verified-purchase/i.test(block) ||
+      true;
+
+    results.push({
+      author_name: authorName,
+      rating,
+      title: title && title.toLowerCase() !== comment.toLowerCase() ? title : undefined,
+      comment,
+      verified,
+      review_date: reviewDate,
+      ...(reviewImagesSet.size > 0 ? { review_images: Array.from(reviewImagesSet).slice(0, 6) } : {}),
+    });
+  }
+
+  // 2. Direct standalone .fdbk-container__details__comment scan if container wrapper varied
+  if (results.length === 0) {
+    const standaloneComments = extractBalancedTagBlocks(
+      html,
+      /<(?:div|p|span)[^>]*class=["'][^"']*fdbk-container__details__comment[^"']*["'][^>]*>/gi,
+      25
+    );
+    for (const commentHtml of standaloneComments) {
+      const { comment } = cleanReviewComment(commentHtml);
+      if (!comment || isEbayNoiseText(comment)) continue;
+      results.push({
+        author_name: 'Verified Buyer',
+        rating: 5,
+        comment,
+        verified: true,
+        review_date: '',
+      });
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Extracts the HTML section containing "Customer reviews", "Top reviews", or "Feedback"
+ * so that the Gemini API fallback can parse real customer reviews into structured JSON
+ * when standard CSS selectors find 0 reviews.
+ */
+export function extractReviewSectionHtmlForAi(rawHtml: string): string {
+  if (!rawHtml || typeof rawHtml !== 'string') return '';
+
+  // 1. Look for dedicated Amazon & eBay review container elements first
+  const containerBlocks = [
+    ...extractBalancedTagBlocks(
+      rawHtml,
+      /<div[^>]*id=["'](?:cm-cr-dp-review-list|cm-cr-global-review-list|reviewsMedley|customerReviews|cr-medley-top-reviews-wrapper|fdbk-detail-list)["'][^>]*>/gi,
+      3
+    ),
+    ...extractBalancedTagBlocks(
+      rawHtml,
+      /<(?:div|section)[^>]*class=["'][^"']*(?:ebay-review-section|fdbk-detail-list|x-fdbk-detail-list|reviews-medley)[^"']*["'][^>]*>/gi,
+      3
+    ),
+  ];
+
+  if (containerBlocks.length > 0) {
+    const joined = containerBlocks
+      .join('\n')
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (joined.length > 80) {
+      return joined.slice(0, 14000);
+    }
+  }
+
+  // 2. Locate heading / section marker for "Customer reviews", "Top reviews", or "Feedback"
+  const cleaned = rawHtml
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, ' ');
+
+  const markerRegex = /\b(?:Customer\s+reviews|Top\s+reviews(?:\s+from\s+[^<]+)?|Seller\s+feedback|Item\s+feedback|Product\s+reviews|Buyer\s+feedback|Feedback)\b/gi;
+  const snippets: string[] = [];
+  let match: RegExpExecArray | null;
+  let count = 0;
+
+  while ((match = markerRegex.exec(cleaned)) !== null && count < 4) {
+    count++;
+    const start = Math.max(0, match.index - 250);
+    const end = Math.min(cleaned.length, match.index + 8000);
+    snippets.push(cleaned.slice(start, end));
+    markerRegex.lastIndex = end;
+  }
+
+  if (snippets.length === 0) return '';
+  return snippets.join('\n---\n').replace(/\s+/g, ' ').trim().slice(0, 14000);
+}
+
 function extractStateAndDomReviews(
   html: string,
   stateObjects: any[],
   platform: ImporterPlatform
 ): ExtractedProductReview[] {
   const results: ExtractedProductReview[] = [];
+
+  if (platform === 'ebay') {
+    results.push(...extractEbayReviews(html));
+  }
 
   // 1. Embedded JSON state arrays (AliExpress evaViewList/feedbackComponent, Temu reviewList/goodsReview, Alibaba evaluationList/rateList, eBay feedback)
   const reviewStateKeys = new Set([
@@ -1450,7 +1826,7 @@ function extractStateAndDomReviews(
     ),
     ...extractBalancedTagBlocks(
       html,
-      /<(?:div|li|article)[^>]*data-testid=["'][^"']*(?:review|feedback)[^"']*["'][^>]*>/gi,
+      /<(?:div|li|article)[^>]*data-testid=["'][^"']*(?:review|feedback|fdbk-item)[^"']*["'][^>]*>/gi,
       25
     ),
   ];
@@ -2060,6 +2436,8 @@ export function parseEbayProductHtml(rawHtml: string, sourceUrl: string = ''): S
     ...extractJsonLdReviews(html),
   ]);
 
+  const reviewSectionHtml = ebayReviews.length === 0 ? extractReviewSectionHtmlForAi(rawHtml || html) : undefined;
+
   return {
     title: title || 'Imported Product',
     category,
@@ -2072,6 +2450,7 @@ export function parseEbayProductHtml(rawHtml: string, sourceUrl: string = ''): S
     specs: itemSpecifics.slice(0, 20),
     rawAttributes,
     compactContext: buildCompactContext('ebay', title, `${currency} ${price}`, itemSpecifics, rawDesc, html),
+    ...(reviewSectionHtml ? { reviewSectionHtml } : {}),
     sourceUrl,
     marketplace: 'ebay',
     reviews: ebayReviews,

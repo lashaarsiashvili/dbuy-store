@@ -9,7 +9,97 @@ import {
   ScrapedProductData,
   ImporterPlatform,
   stripAlibabaSuffix,
+  extractReviewSectionHtmlForAi,
+  finalizeExtractedReviews,
+  normalizeAmazonReviewImageUrl,
+  normalizeEbayImageUrl,
 } from '../../src/utils/productScraper';
+import type { ExtractedProductReview } from '../../src/types';
+
+async function extractReviewsWithGeminiFallback(
+  ai: GoogleGenAI,
+  platform: 'amazon' | 'ebay',
+  reviewSectionHtml: string
+): Promise<ExtractedProductReview[]> {
+  const snippet = (reviewSectionHtml || '').trim();
+  if (!snippet || snippet.length < 60) return [];
+
+  try {
+    const prompt = `You are a strict customer review parser for ${platform.toUpperCase()} product pages.
+Below is an HTML section from an ${platform.toUpperCase()} product page containing "Customer reviews", "Top reviews", or "Feedback".
+Extract ONLY real customer reviews or buyer feedback comments that actually appear in this HTML snippet.
+
+CRITICAL RULES:
+- NEVER invent, fabricate, or hallucinate reviews. If no real customer reviews or feedback comments exist in the snippet, return an empty array [].
+- For each real review found, extract:
+  - author: Reviewer or buyer name (default to "Verified Buyer" if masked or missing)
+  - rating: Numeric star rating 1 to 5 (for eBay positive feedback, use 5)
+  - title: Review headline/title if present (empty string if none)
+  - comment: Full customer review or feedback comment text
+  - date: Review date string if present (empty string if none)
+  - verified: true if Verified Purchase / verified buyer, otherwise false
+  - images: Array of customer-uploaded review image URLs if present (empty array if none)
+
+HTML Snippet:
+${snippet.slice(0, 13000)}`;
+
+    const aiRes = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              author: { type: Type.STRING },
+              rating: { type: Type.NUMBER },
+              title: { type: Type.STRING },
+              comment: { type: Type.STRING },
+              date: { type: Type.STRING },
+              verified: { type: Type.BOOLEAN },
+              images: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+            },
+            required: ['author', 'rating', 'comment', 'verified'],
+          },
+        },
+      },
+    });
+
+    const parsed = JSON.parse((aiRes.text || '[]').trim());
+    if (!Array.isArray(parsed) || parsed.length === 0) return [];
+
+    const mapped: ExtractedProductReview[] = parsed.map((item: any) => {
+      const rawImgs = Array.isArray(item?.images) ? item.images : [];
+      const normImgs = rawImgs
+        .map((u: any) =>
+          platform === 'amazon'
+            ? normalizeAmazonReviewImageUrl(String(u || ''))
+            : normalizeEbayImageUrl(String(u || ''))
+        )
+        .filter(Boolean);
+
+      return {
+        author_name: String(item?.author || 'Verified Buyer'),
+        rating: Number(item?.rating) || 5,
+        title: item?.title ? String(item.title) : undefined,
+        comment: String(item?.comment || ''),
+        verified: Boolean(item?.verified ?? true),
+        review_date: item?.date ? String(item.date) : '',
+        ...(normImgs.length > 0 ? { review_images: normImgs } : {}),
+      };
+    });
+
+    return finalizeExtractedReviews(mapped);
+  } catch (err: any) {
+    console.warn(`[GEMINI-REVIEW-FALLBACK-${platform.toUpperCase()}] Skipped:`, err?.message || err);
+    return [];
+  }
+}
 
 const DESKTOP_HEADERS: Record<string, string> = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
@@ -110,7 +200,7 @@ export async function onRequestPost(context: any) {
     const req = context.request;
     const env = context.env || {};
     const body = await req.json().catch(() => ({}));
-    const { url, html: directHtml, marketplace, preParsed, compactContext } = body || {};
+    const { url, html: directHtml, marketplace, preParsed, compactContext, reviewSectionHtml } = body || {};
 
     let targetUrl = (url || '').trim();
     let htmlContent = (directHtml || '').trim();
@@ -142,6 +232,7 @@ export async function onRequestPost(context: any) {
             sourceUrl: targetUrl || preParsed.sourceUrl || '',
             marketplace: platform,
             reviews: Array.isArray(preParsed.reviews) ? preParsed.reviews : [],
+            reviewSectionHtml: typeof preParsed.reviewSectionHtml === 'string' ? preParsed.reviewSectionHtml : undefined,
           }
         : parsePlatformHtml(platform, htmlContent, targetUrl);
 
@@ -184,16 +275,16 @@ export async function onRequestPost(context: any) {
       const apiKey = env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY;
 
       if (apiKey && (baseData.title !== 'Imported Product' || contextText.length > 40)) {
-        try {
-          const ai = new GoogleGenAI({
-            apiKey,
-            httpOptions: {
-              headers: {
-                'User-Agent': 'aistudio-build',
-              },
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
             },
-          });
+          },
+        });
 
+        try {
           const ebayFeatureRules =
             platform === 'ebay'
               ? `\n7. EBAY FEATURE RULES (CRITICAL):
@@ -288,6 +379,19 @@ Context: ${contextText.slice(0, 4000)}`;
         } catch (aiErr: any) {
           console.warn(`[CF-IMPORT-${platform.toUpperCase()}] Gemini normalization fallback:`, aiErr?.message || aiErr);
         }
+
+        // AI Fallback for eBay Reviews when standard CSS selectors find 0 reviews
+        if (platform === 'ebay' && (!Array.isArray(baseData.reviews) || baseData.reviews.length === 0)) {
+          const sectionHtml =
+            String(reviewSectionHtml || baseData.reviewSectionHtml || '') ||
+            (htmlContent ? extractReviewSectionHtmlForAi(htmlContent) : '');
+          if (sectionHtml.length > 60) {
+            const aiReviews = await extractReviewsWithGeminiFallback(ai, 'ebay', sectionHtml);
+            if (aiReviews.length > 0) {
+              baseData.reviews = aiReviews;
+            }
+          }
+        }
       }
 
       if (!baseData.title || (baseData.title === 'Imported Product' && baseData.images.length === 0)) {
@@ -367,6 +471,36 @@ Context: ${contextText.slice(0, 4000)}`;
 
     const scraped = parseProductHtml(htmlContent, targetUrl);
     scraped.title = stripAlibabaSuffix(scraped.title);
+
+    // AI Fallback for Amazon & eBay when standard CSS selectors find 0 reviews
+    const apiKey = env.GEMINI_API_KEY || env.VITE_GEMINI_API_KEY;
+    if (
+      apiKey &&
+      (scraped.marketplace === 'amazon' || scraped.marketplace === 'ebay') &&
+      (!Array.isArray(scraped.reviews) || scraped.reviews.length === 0)
+    ) {
+      const sectionHtml =
+        scraped.reviewSectionHtml ||
+        (htmlContent ? extractReviewSectionHtmlForAi(htmlContent) : '');
+      if (sectionHtml && sectionHtml.length > 60) {
+        const ai = new GoogleGenAI({
+          apiKey,
+          httpOptions: {
+            headers: {
+              'User-Agent': 'aistudio-build',
+            },
+          },
+        });
+        const aiReviews = await extractReviewsWithGeminiFallback(
+          ai,
+          scraped.marketplace,
+          sectionHtml
+        );
+        if (aiReviews.length > 0) {
+          scraped.reviews = aiReviews;
+        }
+      }
+    }
 
     if (!scraped.title || scraped.title === 'Imported Product') {
       return new Response(
