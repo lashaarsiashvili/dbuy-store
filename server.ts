@@ -8276,8 +8276,7 @@ const VEO_GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 const VEO_EXPRESS_MODELS = [
   'veo-2.0-generate-001',
-  'veo-3.0-generate-preview',
-  'veo-3.0-fast-generate-001',
+  'veo-3.0-generate-001',
 ];
 
 interface ParsedVeoUpstreamError {
