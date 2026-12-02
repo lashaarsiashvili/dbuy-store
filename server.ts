@@ -8,7 +8,7 @@ import nodemailer from 'nodemailer';
 import dotenv from 'dotenv';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import { Redis } from '@upstash/redis';
-import { GoogleGenAI, Type, GenerateVideosOperation } from '@google/genai';
+import { GoogleGenAI, Type } from '@google/genai';
 import { initialProducts, DB_VERSION } from './src/data/initialProducts';
 import { initialBillboards } from './src/data/initialBillboards';
 import { INITIAL_HOMEPAGE_DATABASE_TABLES } from './src/data/initialHomepageConfig';
@@ -8272,51 +8272,138 @@ app.post('/api/video-ad/voiceover', async (req, res) => {
 });
 
 // Google Veo Image-to-Video Generation (POST start, GET poll / authenticated MP4 download)
+const VEO_GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+
 const VEO_EXPRESS_MODELS = [
   'veo-2.0-generate-001',
   'veo-3.0-generate-preview',
   'veo-3.0-fast-generate-001',
 ];
 
-function classifyVeoExpressError(err: any): {
+interface ParsedVeoUpstreamError {
   status: number;
   errorCode: string;
   message: string;
   requiresBilling: boolean;
-} {
-  const raw = String(err?.message || err || 'Google Veo video generation failed.');
-  if (/PERMISSION_DENIED|403|billing|paid|not\s+enabled/i.test(raw)) {
-    return {
-      status: 403,
-      errorCode: 'VEO_BILLING_OR_PERMISSION',
-      message:
-        'Google Veo requires a billing-enabled GEMINI_API_KEY with Veo access enabled. Check your API key in Settings > Secrets.',
-      requiresBilling: true,
-    };
+}
+
+function parseVeoUpstreamGoogleError(
+  httpStatus: number,
+  rawBody: string,
+  fallbackModel?: string
+): ParsedVeoUpstreamError {
+  let parsed: any = null;
+  try {
+    parsed = rawBody ? JSON.parse(rawBody) : null;
+  } catch {
+    parsed = null;
   }
-  if (/RESOURCE_EXHAUSTED|429|quota/i.test(raw)) {
-    return {
-      status: 429,
-      errorCode: 'VEO_QUOTA_EXHAUSTED',
-      message:
-        'Google Veo API quota limit reached (429). Please wait or check your Gemini API billing tier.',
-      requiresBilling: true,
-    };
+
+  const upstreamMsg =
+    parsed?.error?.message ||
+    parsed?.message ||
+    (rawBody ? rawBody.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '') ||
+    `Google Veo API returned HTTP ${httpStatus}`;
+  const upstreamStatusText = String(parsed?.error?.status || '');
+  const numericCode = Number(parsed?.error?.code) || httpStatus || 502;
+  const safeStatus =
+    numericCode >= 400 && numericCode < 600
+      ? numericCode
+      : httpStatus >= 400 && httpStatus < 600
+      ? httpStatus
+      : 502;
+
+  const requiresBilling =
+    safeStatus === 403 ||
+    safeStatus === 429 ||
+    /PERMISSION_DENIED|RESOURCE_EXHAUSTED|billing|paid|quota|not\s+enabled/i.test(
+      `${upstreamStatusText} ${upstreamMsg}`
+    );
+
+  let errorCode = upstreamStatusText || `HTTP_${safeStatus}`;
+  if (/API_KEY_INVALID|invalid api key/i.test(upstreamMsg)) {
+    errorCode = 'API_KEY_INVALID';
+  } else if (safeStatus === 403) {
+    errorCode = 'VEO_BILLING_OR_PERMISSION';
+  } else if (safeStatus === 429) {
+    errorCode = 'VEO_QUOTA_EXHAUSTED';
+  } else if (safeStatus === 404) {
+    errorCode = 'VEO_MODEL_NOT_FOUND';
   }
-  if (/API_KEY_INVALID|invalid api key|401/i.test(raw)) {
-    return {
-      status: 401,
-      errorCode: 'API_KEY_INVALID',
-      message: 'GEMINI_API_KEY is invalid. Please verify it in Settings > Secrets.',
-      requiresBilling: false,
-    };
-  }
+
+  const modelPrefix = fallbackModel ? `[${fallbackModel}] ` : '';
   return {
-    status: 502,
-    errorCode: 'VEO_GENERATION_ERROR',
-    message: raw.slice(0, 420),
-    requiresBilling: false,
+    status: safeStatus,
+    errorCode,
+    message: `${modelPrefix}${upstreamMsg}`.slice(0, 600),
+    requiresBilling,
   };
+}
+
+function extractExpressVeoVideoFromOperation(opData: any): {
+  uri?: string;
+  videoBytes?: string;
+  mimeType: string;
+} | null {
+  const sampleVideo =
+    opData?.response?.generateVideoResponse?.generatedSamples?.[0]?.video ||
+    opData?.response?.generatedVideos?.[0]?.video ||
+    opData?.response?.videos?.[0] ||
+    null;
+
+  if (!sampleVideo) return null;
+  const uri = sampleVideo.uri || sampleVideo.gcsUri || undefined;
+  const videoBytes =
+    sampleVideo.encodedVideo || sampleVideo.videoBytes || sampleVideo.bytesBase64Encoded || undefined;
+  const mimeType = sampleVideo.encoding || sampleVideo.mimeType || 'video/mp4';
+
+  if (!uri && !videoBytes) return null;
+  return { uri, videoBytes, mimeType };
+}
+
+async function startExpressVeoPredictLongRunning(params: {
+  apiKey: string;
+  model: string;
+  prompt: string;
+  image?: { imageBytes: string; mimeType: string };
+  parameters: Record<string, any>;
+}): Promise<{ ok: true; data: any } | { ok: false; httpStatus: number; rawText: string }> {
+  const endpoint = `${VEO_GEMINI_API_BASE}/models/${encodeURIComponent(params.model)}:predictLongRunning`;
+  const instance: Record<string, any> = { prompt: params.prompt };
+  if (params.image) {
+    instance.image = {
+      bytesBase64Encoded: params.image.imageBytes,
+      mimeType: params.image.mimeType,
+    };
+  }
+
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': params.apiKey,
+      'User-Agent': 'aistudio-build',
+    },
+    body: JSON.stringify({
+      instances: [instance],
+      parameters: params.parameters,
+    }),
+  });
+
+  const rawText = await res.text().catch(() => '');
+  if (!res.ok) {
+    return { ok: false, httpStatus: res.status, rawText };
+  }
+
+  try {
+    return { ok: true, data: rawText ? JSON.parse(rawText) : {} };
+  } catch {
+    return {
+      ok: false,
+      httpStatus: 502,
+      rawText: `Invalid JSON returned from Google Veo (${params.model}): ${rawText.slice(0, 220)}`,
+    };
+  }
 }
 
 app.post('/api/video-ad/generate-video', async (req, res) => {
@@ -8335,7 +8422,8 @@ app.post('/api/video-ad/generate-video', async (req, res) => {
     const prompt = String(body.prompt || '').trim().slice(0, 2200);
     const negativePrompt = String(body.negativePrompt || '').trim().slice(0, 600);
     const aspectRatio = body.aspectRatio === '16:9' ? '16:9' : '9:16';
-    const durationSeconds = Math.max(5, Math.min(8, Number(body.durationSeconds) || 8));
+    // Veo supports 6–8s per clip; strictly clamp to avoid invalid duration rejections
+    const durationSeconds = Math.max(6, Math.min(8, Math.round(Number(body.durationSeconds) || 8)));
 
     let image: { imageBytes: string; mimeType: string } | undefined;
     if (typeof body.imageBase64 === 'string' && body.imageBase64.trim()) {
@@ -8359,15 +8447,6 @@ app.post('/api/video-ad/generate-video', async (req, res) => {
       return;
     }
 
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-
     const preferredModel =
       typeof body.model === 'string' && /^veo-[\w.-]+$/i.test(body.model.trim())
         ? body.model.trim()
@@ -8376,61 +8455,107 @@ app.post('/api/video-ad/generate-video', async (req, res) => {
       ? [preferredModel, ...VEO_EXPRESS_MODELS.filter((m) => m !== preferredModel)]
       : VEO_EXPRESS_MODELS;
 
-    let operation: GenerateVideosOperation | null = null;
+    let opData: any = null;
     let modelUsed = '';
-    let lastError: any = null;
+    let lastFailure: ParsedVeoUpstreamError | null = null;
 
     for (const model of modelsToTry) {
-      const fullConfig: Record<string, any> = {
-        aspectRatio,
-        numberOfVideos: 1,
-        durationSeconds,
-      };
-      if (negativePrompt) {
-        fullConfig.negativePrompt = negativePrompt;
-      }
+      const paramCandidates: Array<Record<string, any>> = [
+        {
+          aspectRatio,
+          durationSeconds,
+          ...(negativePrompt ? { negativePrompt } : {}),
+        },
+        {
+          aspectRatio,
+          durationSeconds,
+        },
+        {
+          aspectRatio,
+        },
+      ];
 
-      const attempts = [fullConfig, { aspectRatio, numberOfVideos: 1 }];
-      for (const config of attempts) {
-        try {
-          operation = await ai.models.generateVideos({
-            model,
-            source: {
+      let stopAllRetries = false;
+
+      for (const parameters of paramCandidates) {
+        let result = await startExpressVeoPredictLongRunning({
+          apiKey,
+          model,
+          prompt,
+          image,
+          parameters,
+        });
+
+        // Retry once after 2 seconds on transient 502/503 gateway errors
+        if (result.ok === false) {
+          if (result.httpStatus === 502 || result.httpStatus === 503) {
+            await new Promise((r) => setTimeout(r, 2000));
+            result = await startExpressVeoPredictLongRunning({
+              apiKey,
+              model,
               prompt,
-              ...(image ? { image } : {}),
-            },
-            config,
-          });
-          modelUsed = model;
-          break;
-        } catch (err: any) {
-          lastError = err;
-          const msg = String(err?.message || err || '');
-          if (/404|NOT_FOUND|not found|not supported for generateVideos/i.test(msg)) {
-            break;
-          }
-          if (/PERMISSION_DENIED|403|API_KEY_INVALID|401|RESOURCE_EXHAUSTED|429/i.test(msg)) {
-            throw err;
+              image,
+              parameters,
+            });
           }
         }
+
+        if (result.ok && result.data?.name) {
+          opData = result.data;
+          modelUsed = model;
+          break;
+        }
+
+        if (result.ok === false) {
+          lastFailure = parseVeoUpstreamGoogleError(result.httpStatus, result.rawText, model);
+          if (
+            lastFailure.status === 401 ||
+            lastFailure.status === 403 ||
+            lastFailure.status === 429
+          ) {
+            stopAllRetries = true;
+            break;
+          }
+          if (
+            lastFailure.status === 404 ||
+            lastFailure.status === 502 ||
+            lastFailure.status === 503
+          ) {
+            break;
+          }
+        } else {
+          lastFailure = {
+            status: 502,
+            errorCode: 'MISSING_OPERATION_NAME',
+            message: `[${model}] Google Veo did not return an operation name.`,
+            requiresBilling: false,
+          };
+        }
       }
-      if (operation) break;
+
+      if (opData || stopAllRetries) break;
     }
 
-    if (!operation || !operation.name) {
-      const classified = classifyVeoExpressError(lastError);
-      res.status(classified.status).json({
+    if (!opData || !opData.name) {
+      const failure = lastFailure || {
+        status: 502,
+        errorCode: 'VEO_GENERATION_ERROR',
+        message: 'Google Veo failed to start video generation.',
+        requiresBilling: false,
+      };
+      res.status(failure.status).json({
         success: false,
-        errorCode: classified.errorCode,
-        requiresBilling: classified.requiresBilling,
-        error: classified.message,
+        errorCode: failure.errorCode,
+        upstreamStatus: failure.status,
+        requiresBilling: failure.requiresBilling,
+        error: failure.message,
       });
       return;
     }
 
-    const done = Boolean(operation.done);
-    const opName = operation.name;
-    const firstVideo = operation.response?.generatedVideos?.[0]?.video;
+    const done = Boolean(opData.done);
+    const opName = String(opData.name);
+    const firstVideo = extractExpressVeoVideoFromOperation(opData);
 
     res.status(done ? 200 : 202).json({
       success: true,
@@ -8445,12 +8570,11 @@ app.post('/api/video-ad/generate-video', async (req, res) => {
     });
   } catch (err: any) {
     console.error('[VEO-START] Error:', err);
-    const classified = classifyVeoExpressError(err);
-    res.status(classified.status).json({
+    res.status(500).json({
       success: false,
-      errorCode: classified.errorCode,
-      requiresBilling: classified.requiresBilling,
-      error: classified.message,
+      errorCode: 'VEO_INTERNAL_ERROR',
+      requiresBilling: false,
+      error: String(err?.message || err || 'Unexpected server error starting Google Veo.'),
     });
   }
 });
@@ -8469,7 +8593,11 @@ app.get('/api/video-ad/generate-video', async (req, res) => {
     const operationName = String(req.query.operationName || '').trim();
     const shouldDownload = String(req.query.download || '') === '1';
 
-    if (!operationName || !operationName.includes('/operations/')) {
+    if (
+      !operationName ||
+      operationName.includes('..') ||
+      (!operationName.includes('/operations/') && !operationName.startsWith('operations/'))
+    ) {
       res.status(400).json({
         success: false,
         error: 'Valid Veo operationName query parameter is required.',
@@ -8477,26 +8605,48 @@ app.get('/api/video-ad/generate-video', async (req, res) => {
       return;
     }
 
-    const ai = new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
+    const cleanOpPath = operationName.replace(/^\/+/, '');
+    const pollRes = await fetch(`${VEO_GEMINI_API_BASE}/${cleanOpPath}`, {
+      method: 'GET',
+      headers: {
+        'x-goog-api-key': apiKey,
+        'User-Agent': 'aistudio-build',
       },
     });
 
-    const opRef = new GenerateVideosOperation();
-    opRef.name = operationName;
+    const pollRaw = await pollRes.text().catch(() => '');
+    if (!pollRes.ok) {
+      const parsedErr = parseVeoUpstreamGoogleError(pollRes.status, pollRaw);
+      res.status(parsedErr.status).json({
+        success: false,
+        status: 'failed',
+        errorCode: parsedErr.errorCode,
+        requiresBilling: parsedErr.requiresBilling,
+        error: parsedErr.message,
+      });
+      return;
+    }
 
-    const operation = await ai.operations.getVideosOperation({ operation: opRef });
-
-    if (operation.error) {
-      const errMsg =
-        (operation.error as any)?.message ||
-        JSON.stringify(operation.error) ||
-        'Google Veo generation operation failed.';
+    let opData: any = {};
+    try {
+      opData = pollRaw ? JSON.parse(pollRaw) : {};
+    } catch {
       res.status(502).json({
+        success: false,
+        status: 'failed',
+        error: `Google Veo poll returned invalid JSON: ${pollRaw.slice(0, 220)}`,
+      });
+      return;
+    }
+
+    if (opData.error) {
+      const errCode = Number(opData.error?.code);
+      const safeStatus = errCode >= 400 && errCode < 600 ? errCode : 502;
+      const errMsg =
+        opData.error?.message ||
+        JSON.stringify(opData.error) ||
+        'Google Veo generation operation failed.';
+      res.status(safeStatus).json({
         success: false,
         status: 'failed',
         error: errMsg,
@@ -8504,21 +8654,25 @@ app.get('/api/video-ad/generate-video', async (req, res) => {
       return;
     }
 
-    if (!operation.done) {
+    if (!opData.done) {
       res.json({
         success: true,
         mode: 'google-veo',
         status: 'processing',
         operationName,
-        metadata: operation.metadata || null,
+        metadata: opData.metadata || null,
       });
       return;
     }
 
-    const firstVideo = operation.response?.generatedVideos?.[0]?.video;
-    if (!firstVideo || (!firstVideo.uri && !firstVideo.videoBytes)) {
-      const raiReasons = operation.response?.raiMediaFilteredReasons?.join('; ');
-      res.status(502).json({
+    const firstVideo = extractExpressVeoVideoFromOperation(opData);
+    if (!firstVideo) {
+      const raiReasons = (
+        opData?.response?.generateVideoResponse?.raiMediaFilteredReasons ||
+        opData?.response?.raiMediaFilteredReasons ||
+        []
+      ).join('; ');
+      res.status(422).json({
         success: false,
         status: 'failed',
         error: raiReasons
@@ -8557,9 +8711,11 @@ app.get('/api/video-ad/generate-video', async (req, res) => {
     });
 
     if (!videoRes.ok) {
-      res.status(502).json({
+      const dlErrRaw = await videoRes.text().catch(() => '');
+      const parsedDlErr = parseVeoUpstreamGoogleError(videoRes.status, dlErrRaw);
+      res.status(parsedDlErr.status).json({
         success: false,
-        error: `Failed to download generated Veo video clip (HTTP ${videoRes.status}).`,
+        error: `Failed to download generated Veo video clip: ${parsedDlErr.message}`,
       });
       return;
     }
@@ -8585,12 +8741,11 @@ app.get('/api/video-ad/generate-video', async (req, res) => {
     res.send(Buffer.from(arrayBuf));
   } catch (err: any) {
     console.error('[VEO-POLL] Error:', err);
-    const classified = classifyVeoExpressError(err);
-    res.status(classified.status).json({
+    res.status(500).json({
       success: false,
-      errorCode: classified.errorCode,
-      requiresBilling: classified.requiresBilling,
-      error: classified.message,
+      errorCode: 'VEO_POLL_ERROR',
+      requiresBilling: false,
+      error: String(err?.message || err || 'Unexpected server error polling Google Veo.'),
     });
   }
 });

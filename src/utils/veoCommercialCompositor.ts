@@ -181,14 +181,16 @@ export async function prepareProductImagesForAi(
   urls: string[],
   options?: {
     maxDim?: number;
+    maxWidth?: number;
     maxCount?: number;
     quality?: number;
     targetAspectRatio?: CommercialAspectRatio;
   }
 ): Promise<InlineAiImagePayload[]> {
-  const maxDim = options?.maxDim ?? 768;
+  const maxDim = options?.maxDim ?? 720;
+  const maxWidth = options?.maxWidth ?? 720;
   const maxCount = options?.maxCount ?? 4;
-  const quality = options?.quality ?? 0.88;
+  const quality = options?.quality ?? 0.85;
   const uniqueUrls = Array.from(new Set(urls.filter(Boolean))).slice(0, maxCount);
 
   const loaded = await Promise.all(uniqueUrls.map((u) => loadImageElement(u)));
@@ -202,13 +204,13 @@ export async function prepareProductImagesForAi(
       let targetH = img.naturalHeight;
 
       if (options?.targetAspectRatio) {
-        // Fit hero image onto clean studio frame matching target Veo aspect ratio
+        // Fit hero image onto clean studio frame matching target Veo aspect ratio (capped at max 720px width)
         if (options.targetAspectRatio === '9:16') {
-          targetW = 720;
-          targetH = 1280;
+          targetW = Math.min(maxWidth, 540);
+          targetH = Math.round((targetW * 16) / 9);
         } else {
-          targetW = 1280;
-          targetH = 720;
+          targetW = Math.min(maxWidth, 720);
+          targetH = Math.round((targetW * 9) / 16);
         }
         canvas.width = targetW;
         canvas.height = targetH;
@@ -229,7 +231,7 @@ export async function prepareProductImagesForAi(
         const ch = img.naturalHeight * coverScale;
         ctx.save();
         ctx.globalAlpha = 0.35;
-        ctx.filter = 'blur(28px)';
+        ctx.filter = 'blur(24px)';
         ctx.drawImage(img, (targetW - cw) / 2, (targetH - ch) / 2, cw, ch);
         ctx.restore();
 
@@ -243,7 +245,9 @@ export async function prepareProductImagesForAi(
         ctx.imageSmoothingQuality = 'high';
         ctx.drawImage(img, (targetW - dw) / 2, (targetH - dh) / 2, dw, dh);
       } else {
-        const scale = Math.min(1, maxDim / Math.max(targetW, targetH));
+        const widthCapScale = targetW > maxWidth ? maxWidth / targetW : 1;
+        const dimCapScale = Math.min(1, maxDim / Math.max(targetW, targetH));
+        const scale = Math.min(1, widthCapScale, dimCapScale);
         targetW = Math.max(64, Math.round(targetW * scale));
         targetH = Math.max(64, Math.round(targetH * scale));
         canvas.width = targetW;
@@ -255,8 +259,15 @@ export async function prepareProductImagesForAi(
         ctx.drawImage(img, 0, 0, targetW, targetH);
       }
 
-      const dataUrl = canvas.toDataURL('image/jpeg', quality);
-      const base64 = dataUrl.split(',')[1] || '';
+      let activeQuality = quality;
+      let dataUrl = canvas.toDataURL('image/jpeg', activeQuality);
+      let base64 = dataUrl.split(',')[1] || '';
+      // Ensure base64 stays safely under proxy/Worker payload limits
+      while (base64.length > 650_000 && activeQuality > 0.6) {
+        activeQuality = Math.max(0.6, activeQuality - 0.1);
+        dataUrl = canvas.toDataURL('image/jpeg', activeQuality);
+        base64 = dataUrl.split(',')[1] || '';
+      }
       if (base64.length > 100) {
         payloads.push({ base64, mimeType: 'image/jpeg' });
       }
@@ -291,7 +302,8 @@ export async function generateVeoVideoClip(
 
   const preparedHero = await prepareProductImagesForAi([params.heroImageUrl], {
     maxCount: 1,
-    quality: 0.9,
+    maxWidth: 720,
+    quality: 0.85,
     targetAspectRatio: params.aspectRatio,
   });
 
@@ -299,30 +311,67 @@ export async function generateVeoVideoClip(
     throw new Error('Could not load the selected Hero product photo for Google Veo.');
   }
 
+  // Strictly enforce 6-8s per Veo clip (never send 15s directly to Veo API)
+  const safeDurationSeconds = Math.max(
+    6,
+    Math.min(8, Math.round(Number(params.durationSeconds) || 8))
+  );
+
   onProgress?.({
     stage: 'veo',
     progressPct: 22,
     message: 'Submitting Image-to-Video Job to Google Veo...',
-    detail: 'Sending Hero frame + Gemini Director cinematic motion prompt',
+    detail: 'Sending compressed Hero frame + Gemini Director cinematic motion prompt',
   });
 
-  const startRes = await fetch('/api/video-ad/generate-video', {
+  const requestBody = JSON.stringify({
+    prompt: params.prompt,
+    negativePrompt: params.negativePrompt || ENFORCED_NEGATIVE_PROMPT,
+    aspectRatio: params.aspectRatio,
+    durationSeconds: safeDurationSeconds,
+    imageBase64: preparedHero[0].base64,
+    imageMimeType: preparedHero[0].mimeType,
+  });
+
+  let startRes = await fetch('/api/video-ad/generate-video', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      prompt: params.prompt,
-      negativePrompt: params.negativePrompt || ENFORCED_NEGATIVE_PROMPT,
-      aspectRatio: params.aspectRatio,
-      durationSeconds: params.durationSeconds ?? 8,
-      imageBase64: preparedHero[0].base64,
-      imageMimeType: preparedHero[0].mimeType,
-    }),
+    body: requestBody,
   });
 
-  const startData = await startRes.json().catch(() => ({}));
+  // Retry once after 2 seconds on transient 502/503 proxy/gateway errors
+  if (startRes.status === 502 || startRes.status === 503) {
+    onProgress?.({
+      stage: 'veo',
+      progressPct: 23,
+      message: 'Retrying Google Veo connection after transient gateway error...',
+      detail: `Received HTTP ${startRes.status} — retrying automatically in 2s`,
+    });
+    await new Promise((r) => setTimeout(r, 2000));
+    startRes = await fetch('/api/video-ad/generate-video', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: requestBody,
+    });
+  }
+
+  const rawStartText = await startRes.text().catch(() => '');
+  let startData: any = {};
+  try {
+    startData = rawStartText ? JSON.parse(rawStartText) : {};
+  } catch {
+    startData = {};
+  }
+
   if (!startRes.ok || !startData?.success || !startData?.operationName) {
+    const cleanFallback = rawStartText
+      ? rawStartText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 280)
+      : '';
     const err: any = new Error(
-      startData?.error || `Google Veo failed to start generation (HTTP ${startRes.status}).`
+      startData?.error ||
+        (cleanFallback
+          ? `Google Veo failed (HTTP ${startRes.status}): ${cleanFallback}`
+          : `Google Veo failed to start generation (HTTP ${startRes.status}).`)
     );
     err.errorCode = startData?.errorCode;
     err.requiresBilling = Boolean(startData?.requiresBilling);
@@ -358,14 +407,33 @@ export async function generateVeoVideoClip(
     await new Promise((resolve) => setTimeout(resolve, pollAttempt < 2 ? 4000 : 5500));
     pollAttempt++;
 
-    const pollRes = await fetch(
+    let pollRes = await fetch(
       `/api/video-ad/generate-video?operationName=${encodeURIComponent(operationName)}`
     );
-    const pollData = await pollRes.json().catch(() => ({}));
+    if (pollRes.status === 502 || pollRes.status === 503) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      pollRes = await fetch(
+        `/api/video-ad/generate-video?operationName=${encodeURIComponent(operationName)}`
+      );
+    }
+
+    const rawPollText = await pollRes.text().catch(() => '');
+    let pollData: any = {};
+    try {
+      pollData = rawPollText ? JSON.parse(rawPollText) : {};
+    } catch {
+      pollData = {};
+    }
 
     if (!pollRes.ok || pollData?.success === false || pollData?.status === 'failed') {
+      const cleanPollFallback = rawPollText
+        ? rawPollText.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 280)
+        : '';
       throw new Error(
-        pollData?.error || `Google Veo generation failed during polling (HTTP ${pollRes.status}).`
+        pollData?.error ||
+          (cleanPollFallback
+            ? `Google Veo poll failed (HTTP ${pollRes.status}): ${cleanPollFallback}`
+            : `Google Veo generation failed during polling (HTTP ${pollRes.status}).`)
       );
     }
 
@@ -470,7 +538,9 @@ function drawCoverVideoFrame(
   ctx: CanvasRenderingContext2D,
   video: HTMLVideoElement,
   width: number,
-  height: number
+  height: number,
+  zoom = 1,
+  panOffsetX = 0
 ) {
   const vw = Math.max(1, video.videoWidth || width);
   const vh = Math.max(1, video.videoHeight || height);
@@ -487,7 +557,9 @@ function drawCoverVideoFrame(
     drawH = drawW / videoRatio;
   }
 
-  const drawX = (width - drawW) / 2;
+  drawW *= zoom;
+  drawH *= zoom;
+  const drawX = (width - drawW) / 2 + panOffsetX;
   const drawY = (height - drawH) / 2;
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
@@ -1318,10 +1390,33 @@ export async function composeVeoCommercialVideo(
       ctx.fillRect(0, 0, width, height);
 
       if (t < targetMainDurationSec) {
-        // Map playback smoothly across the full Veo video clip (gentle commercial slow-motion if voiceover is longer than 8s)
-        const sourceTime = (t / targetMainDurationSec) * Math.max(0.1, veoRawDurationSec - 0.04);
+        // Play the 8s Veo clip at natural 1.0x speed, and if commercial main beat > Veo clip length,
+        // extend smoothly into a dynamic close-up camera cut (1.12x zoom + subtle pan)
+        const maxSeek = Math.max(0.1, veoRawDurationSec - 0.04);
+        let sourceTime = t;
+        let zoom = 1;
+        let panX = 0;
+
+        if (t > maxSeek) {
+          const extraSec = t - maxSeek;
+          const cutStart = Math.min(maxSeek * 0.35, 0.8);
+          const loopSpan = Math.max(1.0, maxSeek - cutStart);
+          sourceTime = cutStart + (extraSec % loopSpan);
+          const cutProgress = clamp(extraSec / Math.max(0.5, targetMainDurationSec - maxSeek), 0, 1);
+          zoom = 1.12 + cutProgress * 0.06;
+          panX = Math.sin(cutProgress * Math.PI) * (width * 0.018);
+        }
+
         await seekVideoToTime(video, sourceTime);
-        drawCoverVideoFrame(ctx, video, width, height);
+        drawCoverVideoFrame(ctx, video, width, height, zoom, panX);
+
+        // Brief cinematic flash-dissolve on the dynamic camera cut transition
+        if (targetMainDurationSec > maxSeek + 0.3 && Math.abs(t - maxSeek) < 0.14) {
+          const flashAlpha = (1 - Math.abs(t - maxSeek) / 0.14) * 0.28;
+          ctx.fillStyle = `rgba(255, 255, 255, ${flashAlpha.toFixed(3)})`;
+          ctx.fillRect(0, 0, width, height);
+        }
+
         renderVeoFrameOverlays(
           ctx,
           width,
