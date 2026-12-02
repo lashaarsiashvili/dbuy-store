@@ -15,7 +15,15 @@ import { PayhipImportModal } from './PayhipImportModal';
 import { ThemeCustomizer } from './ThemeCustomizer';
 import { ProductUrlImporter } from './ProductUrlImporter';
 import { AdminHomepageManager } from './AdminHomepageManager';
-import { ScrapedProductData, stripAlibabaSuffix } from '../utils/productScraper';
+import {
+  ScrapedProductData,
+  stripAlibabaSuffix,
+  extractReviewsOnlyFromHtml,
+  resolveAmazonUrlOrAsinFromProduct,
+  normalizeAmazonUrlOrAsinInput,
+  rememberProductAmazonUrl,
+  extractReviewSectionHtmlForAi,
+} from '../utils/productScraper';
 import { ADMIN_PRODUCT_CATEGORIES, normalizeProductCategory, matchesCategory } from '../data/categoryNavigationData';
 
 import { ensurePersistentAbsoluteUrl, compressImageFile } from '../utils/imageUtils';
@@ -458,6 +466,291 @@ export const AdminDashboard: React.FC = () => {
   const handleOpenYouTubeShorts = (prod: Product) => {
     setYoutubeShortsProduct(prod);
     setIsYouTubeShortsOpen(true);
+  };
+
+  // Dedicated "Import Reviews" Flow & Compact Modal State (Strictly Reviews Only)
+  const [importReviewsProduct, setImportReviewsProduct] = useState<Product | null>(null);
+  const [isImportReviewsModalOpen, setIsImportReviewsModalOpen] = useState(false);
+  const [isAutoFetchingProductReviews, setIsAutoFetchingProductReviews] = useState(false);
+  const [isExtractingManualReviews, setIsExtractingManualReviews] = useState(false);
+  const [reviewImportUrlInput, setReviewImportUrlInput] = useState('');
+  const [reviewImportHtmlInput, setReviewImportHtmlInput] = useState('');
+  const [reviewImportNotice, setReviewImportNotice] = useState<string | null>(null);
+  const [reviewImportError, setReviewImportError] = useState<string | null>(null);
+  const [existingProductReviewsCount, setExistingProductReviewsCount] = useState<number>(0);
+  const [lastReviewsImportSummary, setLastReviewsImportSummary] = useState<{
+    addedCount: number;
+    duplicateCount: number;
+    totalCount: number;
+    averageRating: number;
+    reviews: ExtractedProductReview[];
+  } | null>(null);
+
+  const openCompactReviewImporterModal = async (
+    prod: Product,
+    prefillUrl: string = '',
+    initialNotice: string | null = null
+  ) => {
+    setImportReviewsProduct(prod);
+    setReviewImportUrlInput(prefillUrl);
+    setReviewImportHtmlInput('');
+    setReviewImportNotice(initialNotice);
+    setReviewImportError(null);
+    setLastReviewsImportSummary(null);
+    setIsImportReviewsModalOpen(true);
+
+    try {
+      const existing = await reviewService.fetchProductReviews(prod.id, prod.title || prod.name);
+      setExistingProductReviewsCount(existing.totalCount);
+    } catch {
+      const cached = reviewService.getProductReviews(prod.id);
+      setExistingProductReviewsCount(cached.length);
+    }
+  };
+
+  const handleImportReviewsButtonClick = async (prod: Product) => {
+    if (!prod || !prod.id) return;
+
+    // Step 1: Check if this product already has a saved Amazon URL or ASIN code in the database
+    const resolvedAmazon = resolveAmazonUrlOrAsinFromProduct(prod, prodForm.sourceUrl);
+
+    if (resolvedAmazon && resolvedAmazon.amazonUrl) {
+      setIsAutoFetchingProductReviews(true);
+      addToast(
+        isKa
+          ? `ნაპოვნია შენახული Amazon ბმული/ASIN (${resolvedAmazon.asin || 'Amazon'}). მიმდინარეობს შეფასებების ავტომატური წამოღება...`
+          : `Found saved Amazon ${resolvedAmazon.asin ? `ASIN (${resolvedAmazon.asin})` : 'URL'}. Automatically fetching reviews in background...`,
+        'info'
+      );
+
+      try {
+        const response = await smartApiFetch('/api/import-product', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: resolvedAmazon.amazonUrl,
+          }),
+        });
+
+        const resData: any = await response.json().catch(() => ({}));
+        const fetchedReviews: ExtractedProductReview[] =
+          response.ok && resData?.success && Array.isArray(resData?.data?.reviews)
+            ? resData.data.reviews
+            : [];
+
+        if (fetchedReviews.length > 0) {
+          rememberProductAmazonUrl(prod.id, resolvedAmazon.amazonUrl);
+          const stats = await reviewService.saveImportedReviewsWithStats(
+            prod.id,
+            fetchedReviews,
+            prod.title || prod.name
+          );
+
+          if (stats.addedCount > 0) {
+            addToast(
+              isKa
+                ? `წარმატებით დაემატა ${stats.addedCount} ახალი შეფასება პროდუქტს "${(prod.title || '').slice(0, 28)}..." (სულ: ${stats.totalCount})!`
+                : `Automatically imported ${stats.addedCount} new customer review${stats.addedCount === 1 ? '' : 's'} for "${(prod.title || '').slice(0, 28)}..."${stats.duplicateCount > 0 ? ` (${stats.duplicateCount} duplicate${stats.duplicateCount === 1 ? '' : 's'} skipped)` : ''}! Total: ${stats.totalCount}.`,
+              'success'
+            );
+            return;
+          } else {
+            // All auto-fetched reviews were already present; inform user and open compact modal in case they want to paste additional Ctrl+U HTML
+            await openCompactReviewImporterModal(
+              prod,
+              resolvedAmazon.amazonUrl,
+              isKa
+                ? `ავტომატურად ნაპოვნი ${fetchedReviews.length} შეფასება უკვე დამატებულია ამ პროდუქტზე (დუბლიკატების გარეშე). დამატებითი შეფასებებისთვის შეგიძლიათ ჩასვათ Amazon-ის გვერდის HTML კოდი (Ctrl+U) ან სხვა ბმული.`
+                : `All ${fetchedReviews.length} automatically fetched reviews are already saved on this product (no duplicates added). You can paste Amazon page HTML (Ctrl+U) or another Amazon link below to import more reviews.`
+            );
+            return;
+          }
+        }
+
+        // Automatic fetching returned 0 reviews or was bot-blocked -> open compact fallback modal
+        await openCompactReviewImporterModal(
+          prod,
+          resolvedAmazon.amazonUrl,
+          isKa
+            ? 'Amazon-იდან ავტომატურმა წამოღებამ შეფასებები ვერ დააბრუნა (ან ჩაირთო Captcha დაცვა). გთხოვთ ჩასვათ Amazon-ის გვერდის HTML კოდი (Ctrl+U) ან პირდაპირი Amazon ბმული ქვემოთ.'
+            : 'Automatic background fetch could not retrieve reviews directly (Amazon bot verification or 0 reviews in response). Paste the Amazon product page HTML source code (Ctrl+U) or direct Amazon URL below.'
+        );
+      } catch {
+        await openCompactReviewImporterModal(
+          prod,
+          resolvedAmazon.amazonUrl,
+          isKa
+            ? 'ავტომატური წამოღება ვერ მოხერხდა. გთხოვთ ჩასვათ Amazon-ის გვერდის HTML კოდი (Ctrl+U) ან Amazon-ის ბმული ქვემოთ.'
+            : 'Automatic background fetch failed. Please paste the Amazon product page HTML source code (Ctrl+U) or direct Amazon product URL below.'
+        );
+      } finally {
+        setIsAutoFetchingProductReviews(false);
+      }
+      return;
+    }
+
+    // Step 2: Product has no saved Amazon URL or ASIN -> immediately open compact modal
+    await openCompactReviewImporterModal(prod, '');
+  };
+
+  const handleManualExtractAndSaveReviews = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (!importReviewsProduct || !importReviewsProduct.id) return;
+
+    const rawUrlField = reviewImportUrlInput.trim();
+    const rawHtmlField = reviewImportHtmlInput.trim();
+
+    if (!rawUrlField && !rawHtmlField) {
+      setReviewImportError(
+        isKa
+          ? 'გთხოვთ ჩასვათ Amazon-ის პროდუქტის გვერდის HTML კოდი (Ctrl+U) ან პირდაპირი Amazon-ის ბმული.'
+          : 'Please paste either the Amazon product page HTML source code (Ctrl+U) or a direct Amazon product URL.'
+      );
+      return;
+    }
+
+    setIsExtractingManualReviews(true);
+    setReviewImportError(null);
+    setLastReviewsImportSummary(null);
+
+    try {
+      // Smartly detect if the user pasted HTML into the URL field or a URL into the HTML field
+      const urlFieldIsHtml = /<[a-z][\s\S]*>/i.test(rawUrlField) && rawUrlField.length > 200;
+      const htmlFieldIsOnlyUrlOrAsin =
+        rawHtmlField.length > 0 &&
+        rawHtmlField.length < 300 &&
+        !/<[a-z][\s\S]*>/i.test(rawHtmlField) &&
+        Boolean(normalizeAmazonUrlOrAsinInput(rawHtmlField));
+
+      const effectiveHtml = urlFieldIsHtml
+        ? rawUrlField
+        : htmlFieldIsOnlyUrlOrAsin
+        ? ''
+        : rawHtmlField;
+
+      const effectiveUrlCandidate = urlFieldIsHtml
+        ? ''
+        : htmlFieldIsOnlyUrlOrAsin
+        ? rawHtmlField
+        : rawUrlField;
+
+      const normalizedAmazonUrl = normalizeAmazonUrlOrAsinInput(effectiveUrlCandidate) || '';
+      if (normalizedAmazonUrl) {
+        rememberProductAmazonUrl(importReviewsProduct.id, normalizedAmazonUrl);
+      }
+
+      let extractedReviews: ExtractedProductReview[] = [];
+
+      // Case 1: HTML source code (Ctrl+U) was provided
+      if (effectiveHtml) {
+        // 1A: Client-side extraction using the exact same Amazon review parser
+        extractedReviews = extractReviewsOnlyFromHtml(effectiveHtml, normalizedAmazonUrl);
+
+        // 1B: If client-side CSS/JSON-LD selectors found 0 reviews, try server fallback with compact review section HTML
+        if (extractedReviews.length === 0) {
+          const compactReviewSection =
+            extractReviewSectionHtmlForAi(effectiveHtml) || effectiveHtml.slice(0, 14000);
+          if (compactReviewSection.length > 60) {
+            try {
+              const apiRes = await smartApiFetch('/api/import-product', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  url: normalizedAmazonUrl || 'https://www.amazon.com/dp/B000000000',
+                  html: compactReviewSection,
+                  reviewSectionHtml: compactReviewSection,
+                }),
+              });
+              const apiData: any = await apiRes.json().catch(() => ({}));
+              if (Array.isArray(apiData?.data?.reviews) && apiData.data.reviews.length > 0) {
+                extractedReviews = apiData.data.reviews;
+              }
+            } catch {
+              // Ignore server fallback failure if local already ran
+            }
+          }
+        }
+
+        if (extractedReviews.length === 0) {
+          setReviewImportError(
+            isKa
+              ? 'ჩასმულ HTML კოდში შეფასებები ვერ მოიძებნა. დარწმუნდით, რომ Amazon-ის პროდუქტის გვერდზე დააჭირეთ Ctrl+U-ს და სრულად დააკოპირეთ კოდი (Ctrl+A, Ctrl+C).'
+              : 'No customer reviews were found in the pasted HTML source. Make sure you opened the Amazon product page, pressed Ctrl+U, and copied the full page source (Ctrl+A, Ctrl+C).'
+          );
+          return;
+        }
+      } else {
+        // Case 2: Only a direct Amazon URL (or ASIN) was provided
+        if (!normalizedAmazonUrl) {
+          setReviewImportError(
+            isKa
+              ? 'გთხოვთ შეიყვანოთ სწორი Amazon-ის პროდუქტის ბმული (amazon.com/dp/..., amzn.to/...) ან ჩასვათ გვერდის HTML კოდი (Ctrl+U).'
+              : 'Please enter a valid Amazon product URL (e.g. https://www.amazon.com/dp/...) or paste the Amazon page HTML source code (Ctrl+U).'
+          );
+          return;
+        }
+
+        const response = await smartApiFetch('/api/import-product', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: normalizedAmazonUrl,
+          }),
+        });
+
+        const resData: any = await response.json().catch(() => ({}));
+        if (response.ok && resData?.success && Array.isArray(resData?.data?.reviews) && resData.data.reviews.length > 0) {
+          extractedReviews = resData.data.reviews;
+        } else {
+          setReviewImportError(
+            isKa
+              ? 'Amazon-ის ბოტებისგან დაცვამ დაბლოკა პირდაპირი ბმულიდან წამოღება. გახსენით ეს Amazon გვერდი ბრაუზერში, დააჭირეთ Ctrl+U-ს, დააკოპირეთ კოდი (Ctrl+A, Ctrl+C) და ჩასვით ქვედა HTML ველში 100%-იანი იმპორტისთვის.'
+              : 'Amazon bot protection blocked direct URL extraction (or returned 0 reviews). Open the Amazon product page in your browser, press Ctrl+U, copy all (Ctrl+A, Ctrl+C), and paste the HTML source code in the box below for instant 100% extraction.'
+          );
+          return;
+        }
+      }
+
+      // Strictly attach ONLY the extracted reviews to this specific product ID without modifying any other product fields
+      const stats = await reviewService.saveImportedReviewsWithStats(
+        importReviewsProduct.id,
+        extractedReviews,
+        importReviewsProduct.title || importReviewsProduct.name
+      );
+
+      setExistingProductReviewsCount(stats.totalCount);
+      setLastReviewsImportSummary({
+        addedCount: stats.addedCount,
+        duplicateCount: stats.duplicateCount,
+        totalCount: stats.totalCount,
+        averageRating: stats.averageRating,
+        reviews: extractedReviews,
+      });
+      setReviewImportHtmlInput('');
+
+      if (stats.addedCount > 0) {
+        addToast(
+          isKa
+            ? `წარმატებით დაემატა ${stats.addedCount} ახალი შეფასება პროდუქტს "${(importReviewsProduct.title || '').slice(0, 28)}..." (სულ: ${stats.totalCount})!`
+            : `Imported ${stats.addedCount} new customer review${stats.addedCount === 1 ? '' : 's'} for "${(importReviewsProduct.title || '').slice(0, 28)}..."${stats.duplicateCount > 0 ? ` (${stats.duplicateCount} duplicate${stats.duplicateCount === 1 ? '' : 's'} skipped)` : ''}! Total: ${stats.totalCount}.`,
+          'success'
+        );
+      } else {
+        addToast(
+          isKa
+            ? `ამოღებული ${extractedReviews.length} შეფასება უკვე არსებობს ამ პროდუქტზე (დუბლიკატები არ დამატებულა).`
+            : `Extracted ${extractedReviews.length} review${extractedReviews.length === 1 ? '' : 's'} — all are already saved on this product (no duplicates added).`,
+          'info'
+        );
+      }
+    } catch (err: any) {
+      setReviewImportError(
+        err?.message ||
+          (isKa ? 'შეფასებების ამოღება ვერ მოხერხდა.' : 'Failed to extract reviews from the provided source.')
+      );
+    } finally {
+      setIsExtractingManualReviews(false);
+    }
   };
 
   // Tracking Number Management Modal
@@ -5544,7 +5837,7 @@ export const AdminDashboard: React.FC = () => {
               <X className="w-5 h-5" />
             </button>
 
-            <div className="flex items-center justify-between mb-4 pr-10">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-4 pr-10">
               <h3 className="text-lg font-bold text-slate-900 dark:text-white">
                 {editingProduct
                   ? (isKa ? 'პროდუქტის რედაქტირება' : 'Edit Product')
@@ -5552,7 +5845,7 @@ export const AdminDashboard: React.FC = () => {
               </h3>
 
               {editingProduct && (
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() => handleOpenSocialShare(editingProduct)}
@@ -5570,6 +5863,20 @@ export const AdminDashboard: React.FC = () => {
                   >
                     <YouTubeShortsLogo size="xs" showHoverEffect={false} />
                     <span>YouTube Shorts</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleImportReviewsButtonClick(editingProduct)}
+                    disabled={isAutoFetchingProductReviews}
+                    className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:opacity-95 disabled:opacity-60 text-white text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-all cursor-pointer"
+                    title={isKa ? 'Amazon-ის შეფასებების იმპორტი (Import Reviews)' : 'Import Amazon Customer Reviews'}
+                  >
+                    {isAutoFetchingProductReviews ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
+                    ) : (
+                      <Star className="w-3.5 h-3.5 fill-amber-200 text-amber-100" />
+                    )}
+                    <span>Import Reviews</span>
                   </button>
                 </div>
               )}
@@ -6864,6 +7171,209 @@ export const AdminDashboard: React.FC = () => {
         }}
         isKa={isKa}
       />
+
+      {/* Compact "Import Reviews" Modal (Extracts ONLY Amazon Reviews & Attaches Strictly to Product ID) */}
+      {isImportReviewsModalOpen && importReviewsProduct && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-150">
+          <div
+            className="absolute inset-0"
+            onClick={() => {
+              if (!isExtractingManualReviews) {
+                setIsImportReviewsModalOpen(false);
+              }
+            }}
+          />
+
+          <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden z-10 p-5 sm:p-6 animate-in zoom-in-95 duration-150 max-h-[88vh] overflow-y-auto">
+            <button
+              type="button"
+              onClick={() => setIsImportReviewsModalOpen(false)}
+              disabled={isExtractingManualReviews}
+              className="absolute top-4 right-4 p-2 rounded-full text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              aria-label="Close Import Reviews Modal"
+            >
+              <X className="w-4 h-4" />
+            </button>
+
+            {/* Header */}
+            <div className="flex items-start gap-3 pr-8 mb-4">
+              <div className="w-10 h-10 rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 flex items-center justify-center text-white shadow-md shadow-amber-500/20 shrink-0">
+                <Star className="w-5 h-5 fill-amber-100 text-white" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h4 className="text-base font-black text-slate-900 dark:text-white">
+                    {isKa ? 'Amazon-ის შეფასებების იმპორტი' : 'Import Amazon Reviews'}
+                  </h4>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                    {isKa ? `არსებული: ${existingProductReviewsCount}` : `Saved Reviews: ${existingProductReviewsCount}`}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                  {importReviewsProduct.title || importReviewsProduct.name}
+                </p>
+                <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold mt-0.5">
+                  {isKa
+                    ? 'მხოლოდ შეფასებები დაემატება ამ პროდუქტს (დუბლიკატების გარეშე). სხვა ველები უცვლელი რჩება.'
+                    : 'Extracts ONLY reviews (stars, author, date, text) & appends without duplicates. Other fields remain untouched.'}
+                </p>
+              </div>
+            </div>
+
+            {reviewImportNotice && (
+              <div className="mb-3.5 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200 text-xs leading-relaxed">
+                {reviewImportNotice}
+              </div>
+            )}
+
+            <form onSubmit={handleManualExtractAndSaveReviews} className="space-y-3.5">
+              {/* Direct Amazon Product URL or ASIN */}
+              <div>
+                <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
+                  {isKa
+                    ? '1. პირდაპირი Amazon პროდუქტის ბმული (ან ASIN კოდი)'
+                    : '1. Direct Amazon Product URL (or ASIN Code)'}
+                </label>
+                <div className="relative">
+                  <LinkIcon className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={reviewImportUrlInput}
+                    onChange={(e) => {
+                      setReviewImportUrlInput(e.target.value);
+                      if (reviewImportError) setReviewImportError(null);
+                    }}
+                    placeholder="https://www.amazon.com/dp/B0... or ASIN (e.g. B08N5WRWNW)"
+                    className="w-full pl-9 pr-3 py-2 text-xs bg-slate-50 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-amber-500 font-mono"
+                  />
+                </div>
+              </div>
+
+              {/* Amazon Page HTML Source Code (Ctrl+U) */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
+                    {isKa
+                      ? '2. ან ჩასვით Amazon-ის გვერდის HTML კოდი (Ctrl+U)'
+                      : '2. Or Paste Amazon Product Page HTML Source Code (Ctrl+U)'}
+                  </label>
+                  {reviewImportHtmlInput.length > 0 && (
+                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                      {reviewImportHtmlInput.length >= 1024 * 1024
+                        ? `${(reviewImportHtmlInput.length / (1024 * 1024)).toFixed(2)} MB`
+                        : `${Math.max(1, Math.round(reviewImportHtmlInput.length / 1024))} KB`}{' '}
+                      HTML
+                    </span>
+                  )}
+                </div>
+                <textarea
+                  value={reviewImportHtmlInput}
+                  onChange={(e) => {
+                    setReviewImportHtmlInput(e.target.value);
+                    if (reviewImportError) setReviewImportError(null);
+                  }}
+                  rows={5}
+                  placeholder={
+                    isKa
+                      ? 'გახსენით Amazon-ის პროდუქტის გვერდი, დააჭირეთ Ctrl+U-ს, მონიშნეთ ყველაფერი (Ctrl+A), დააკოპირეთ (Ctrl+C) და ჩასვით აქ...'
+                      : 'Open the Amazon product page, press Ctrl+U, copy all (Ctrl+A, Ctrl+C), and paste the HTML source code here (100% bot/captcha bypass)...'
+                  }
+                  className="w-full p-3 text-xs bg-slate-50 dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-amber-500 font-mono"
+                />
+              </div>
+
+              {reviewImportError && (
+                <div className="p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800/60 text-rose-700 dark:text-rose-200 text-xs flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />
+                  <span>{reviewImportError}</span>
+                </div>
+              )}
+
+              {/* Extracted & Saved Reviews Summary Preview */}
+              {lastReviewsImportSummary && (
+                <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-200">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                      <span>
+                        {lastReviewsImportSummary.addedCount > 0
+                          ? isKa
+                            ? `დაემატა ${lastReviewsImportSummary.addedCount} ახალი შეფასება (სულ: ${lastReviewsImportSummary.totalCount})`
+                            : `Added ${lastReviewsImportSummary.addedCount} new review${lastReviewsImportSummary.addedCount === 1 ? '' : 's'} (Total on product: ${lastReviewsImportSummary.totalCount})`
+                          : isKa
+                          ? `ყველა (${lastReviewsImportSummary.duplicateCount}) შეფასება უკვე შენახულია (დუბლიკატების გარეშე)`
+                          : `All ${lastReviewsImportSummary.duplicateCount} extracted reviews were already saved (0 duplicates added)`}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-bold text-amber-600 dark:text-amber-300 shrink-0">
+                      ★ {lastReviewsImportSummary.averageRating.toFixed(1)}
+                    </span>
+                  </div>
+
+                  <div className="max-h-40 overflow-y-auto space-y-2 pr-1">
+                    {lastReviewsImportSummary.reviews.map((rev, idx) => (
+                      <div
+                        key={idx}
+                        className="p-2.5 rounded-xl bg-white/90 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800 text-[11px] space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900 dark:text-white truncate">
+                            {rev.author_name}
+                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="text-amber-500 font-bold">
+                              {'★'.repeat(Math.min(5, Math.max(1, Math.round(rev.rating || 5))))}
+                            </span>
+                            {rev.review_date && (
+                              <span className="text-[10px] text-slate-400">{rev.review_date}</span>
+                            )}
+                          </div>
+                        </div>
+                        {rev.title && (
+                          <p className="font-semibold text-slate-800 dark:text-slate-200">{rev.title}</p>
+                        )}
+                        <p className="text-slate-600 dark:text-slate-300 line-clamp-2">{rev.comment}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Actions */}
+              <div className="pt-2 flex items-center justify-end gap-2.5 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setIsImportReviewsModalOpen(false)}
+                  disabled={isExtractingManualReviews}
+                  className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold text-xs transition-colors cursor-pointer"
+                >
+                  {isKa ? 'დახურვა' : 'Close'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    isExtractingManualReviews ||
+                    (!reviewImportUrlInput.trim() && !reviewImportHtmlInput.trim())
+                  }
+                  className="px-5 py-2 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 disabled:opacity-50 text-white font-bold text-xs shadow-md shadow-amber-500/20 transition-all flex items-center gap-1.5 cursor-pointer"
+                >
+                  {isExtractingManualReviews ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>{isKa ? 'მიმდინარეობს ამოღება...' : 'Extracting Reviews...'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Star className="w-3.5 h-3.5 fill-amber-100 text-white" />
+                      <span>{isKa ? 'შეფასებების ამოღება და შენახვა' : 'Extract & Save Reviews'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
 
       <GeminiChat isOpen={isChatOpen} onClose={() => setIsChatOpen(false)} />
       <button 

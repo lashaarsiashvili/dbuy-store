@@ -85,14 +85,60 @@ function readCachedReviews(): Review[] {
   }
 }
 
+function getReviewDedupeKey(author: string | undefined, comment: string | undefined): string {
+  const cleanComment = String(comment || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\u10A0-\u10FF]/g, '')
+    .slice(0, 90);
+  return cleanComment;
+}
+
+function deduplicateReviewsList(list: Review[]): Review[] {
+  const seenIds = new Set<string>();
+  const seenKeys = new Set<string>();
+  const result: Review[] = [];
+
+  for (const r of list) {
+    if (!r || !r.comment) continue;
+    const idStr = String(r.id || '');
+    const key = getReviewDedupeKey(r.userName, r.comment);
+    if ((idStr && seenIds.has(idStr)) || (key && seenKeys.has(key))) {
+      continue;
+    }
+    if (idStr) seenIds.add(idStr);
+    if (key) seenKeys.add(key);
+    result.push(r);
+  }
+  return result;
+}
+
 function writeCachedReviewsForProduct(productId: string, productReviews: Review[]): void {
   try {
-    const existing = readCachedReviews().filter((r) => String(r.productId) !== String(productId));
-    const merged = [...productReviews, ...existing].slice(0, 500);
+    const existingOtherProducts = readCachedReviews().filter(
+      (r) => String(r.productId) !== String(productId)
+    );
+    const dedupedForProduct = deduplicateReviewsList(productReviews);
+    const merged = [...dedupedForProduct, ...existingOtherProducts].slice(0, 800);
     localStorage.setItem(REVIEWS_STORAGE_KEY, JSON.stringify(merged));
   } catch {
     // Ignore storage quota errors
   }
+}
+
+function notifyReviewsUpdated(productId: string): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('dbuy-reviews-updated', { detail: { productId: String(productId) } })
+    );
+  }
+}
+
+export interface SaveImportedReviewsResult {
+  reviews: Review[];
+  addedCount: number;
+  duplicateCount: number;
+  totalCount: number;
+  averageRating: number;
 }
 
 // ============================================================================
@@ -105,7 +151,9 @@ export const reviewService = {
 
   getProductReviews: (productId: string | number, _product?: any): Review[] => {
     const list = readCachedReviews();
-    return list.filter((r) => String(r.productId) === String(productId));
+    return deduplicateReviewsList(
+      list.filter((r) => String(r.productId) === String(productId))
+    );
   },
 
   fetchProductReviews: async (
@@ -113,60 +161,117 @@ export const reviewService = {
     productName?: string
   ): Promise<{ reviews: Review[]; totalCount: number; averageRating: number }> => {
     const pid = String(productId);
+    const localCached = reviewService.getProductReviews(pid);
+
     try {
       const res = await smartApiFetch(`/api/reviews?productId=${encodeURIComponent(pid)}`);
       if (res.ok) {
         const data: any = await res.json().catch(() => null);
         if (data?.success && Array.isArray(data.reviews)) {
-          const mapped = data.reviews.map((row: any) => mapApiRowToReview(row, productName || 'Product'));
-          writeCachedReviewsForProduct(pid, mapped);
-          const totalCount = mapped.length;
+          const remoteMapped = data.reviews.map((row: any) =>
+            mapApiRowToReview(row, productName || 'Product')
+          );
+          const merged = deduplicateReviewsList([...remoteMapped, ...localCached]);
+          writeCachedReviewsForProduct(pid, merged);
+          const totalCount = merged.length;
           const averageRating =
             totalCount > 0
-              ? Math.round((mapped.reduce((sum: number, r: Review) => sum + r.rating, 0) / totalCount) * 10) / 10
+              ? Math.round((merged.reduce((sum: number, r: Review) => sum + r.rating, 0) / totalCount) * 10) / 10
               : 5.0;
-          return { reviews: mapped, totalCount, averageRating };
+          return { reviews: merged, totalCount, averageRating };
         }
       }
     } catch (err) {
       console.warn('[REVIEWS] Failed to fetch remote product reviews:', err);
     }
 
-    const cached = reviewService.getProductReviews(pid);
-    const totalCount = cached.length;
+    const totalCount = localCached.length;
     const averageRating =
       totalCount > 0
-        ? Math.round((cached.reduce((sum, r) => sum + r.rating, 0) / totalCount) * 10) / 10
+        ? Math.round((localCached.reduce((sum, r) => sum + r.rating, 0) / totalCount) * 10) / 10
         : 5.0;
-    return { reviews: cached, totalCount, averageRating };
+    return { reviews: localCached, totalCount, averageRating };
   },
 
   fetchAllReviews: async (): Promise<Review[]> => {
+    const localAll = readCachedReviews();
     try {
       const res = await smartApiFetch('/api/reviews');
       if (res.ok) {
         const data: any = await res.json().catch(() => null);
         if (data?.success && Array.isArray(data.reviews)) {
-          const mapped = data.reviews.map((row: any) => mapApiRowToReview(row));
+          const remoteMapped = data.reviews.map((row: any) => mapApiRowToReview(row));
+          const seenProductKeys = new Set<string>();
+          const mergedAll: Review[] = [];
+          for (const r of [...remoteMapped, ...localAll]) {
+            const pk = `${r.productId}::${getReviewDedupeKey(r.userName, r.comment)}`;
+            if (!r.comment || seenProductKeys.has(pk)) continue;
+            seenProductKeys.add(pk);
+            mergedAll.push(r);
+          }
           try {
-            localStorage.setItem(REVIEWS_STORAGE_KEY, JSON.stringify(mapped));
+            localStorage.setItem(REVIEWS_STORAGE_KEY, JSON.stringify(mergedAll.slice(0, 800)));
           } catch {}
-          return mapped;
+          return mergedAll;
         }
       }
     } catch (err) {
       console.warn('[REVIEWS] Failed to fetch all remote reviews:', err);
     }
-    return readCachedReviews();
+    return localAll;
   },
 
-  saveImportedReviews: async (
+  saveImportedReviewsWithStats: async (
     productId: string | number,
     reviews: ExtractedProductReview[],
     productName?: string
-  ): Promise<Review[]> => {
+  ): Promise<SaveImportedReviewsResult> => {
     const pid = String(productId);
-    if (!Array.isArray(reviews) || reviews.length === 0) return [];
+    const existingResult = await reviewService.fetchProductReviews(pid, productName);
+    const existingReviews = existingResult.reviews;
+
+    if (!Array.isArray(reviews) || reviews.length === 0) {
+      return {
+        reviews: existingReviews,
+        addedCount: 0,
+        duplicateCount: 0,
+        totalCount: existingResult.totalCount,
+        averageRating: existingResult.averageRating,
+      };
+    }
+
+    // Build set of existing review keys so we NEVER overwrite or duplicate existing reviews
+    const existingKeys = new Set<string>(
+      existingReviews
+        .map((r) => getReviewDedupeKey(r.userName, r.comment))
+        .filter(Boolean)
+    );
+
+    const uniqueNewReviews: ExtractedProductReview[] = [];
+    let duplicateCount = 0;
+
+    for (const candidate of reviews) {
+      if (!candidate || !candidate.comment || !String(candidate.comment).trim()) continue;
+      const key = getReviewDedupeKey(candidate.author_name, candidate.comment);
+      if (!key || existingKeys.has(key)) {
+        duplicateCount++;
+        continue;
+      }
+      existingKeys.add(key);
+      uniqueNewReviews.push(candidate);
+    }
+
+    if (uniqueNewReviews.length === 0) {
+      return {
+        reviews: existingReviews,
+        addedCount: 0,
+        duplicateCount,
+        totalCount: existingReviews.length,
+        averageRating: existingResult.averageRating,
+      };
+    }
+
+    const batchToInsert = uniqueNewReviews.slice(0, 15);
 
     try {
       const res = await smartApiFetch('/api/reviews', {
@@ -174,23 +279,38 @@ export const reviewService = {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           productId: pid,
-          reviews: reviews.slice(0, 15),
+          reviews: batchToInsert,
         }),
       });
       if (res.ok) {
         const data: any = await res.json().catch(() => null);
         if (data?.success && Array.isArray(data.reviews)) {
-          const mapped = data.reviews.map((row: any) => mapApiRowToReview(row, productName || 'Product'));
-          writeCachedReviewsForProduct(pid, mapped);
-          return mapped;
+          const remoteMapped = data.reviews.map((row: any) =>
+            mapApiRowToReview(row, productName || 'Product')
+          );
+          const merged = deduplicateReviewsList([...remoteMapped, ...existingReviews]);
+          writeCachedReviewsForProduct(pid, merged);
+          notifyReviewsUpdated(pid);
+          const totalCount = merged.length;
+          const averageRating =
+            totalCount > 0
+              ? Math.round((merged.reduce((sum, r) => sum + r.rating, 0) / totalCount) * 10) / 10
+              : 5.0;
+          return {
+            reviews: merged,
+            addedCount: batchToInsert.length,
+            duplicateCount,
+            totalCount,
+            averageRating,
+          };
         }
       }
     } catch (err) {
       console.warn('[REVIEWS] Failed to persist imported reviews to /api/reviews:', err);
     }
 
-    // Fallback to local cache only if network request failed
-    const localRows: Review[] = reviews.slice(0, 15).map((r, idx) => ({
+    // Fallback to local cache appending (preserving all existing reviews on this product)
+    const localNewRows: Review[] = batchToInsert.map((r, idx) => ({
       id: `rev_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
       productId: pid,
       productName: productName || 'Product',
@@ -204,8 +324,32 @@ export const reviewService = {
       reviewImages: Array.isArray(r.review_images) && r.review_images.length > 0 ? r.review_images : undefined,
       createdAt: new Date(Date.now() - idx * 1000).toISOString(),
     }));
-    writeCachedReviewsForProduct(pid, localRows);
-    return localRows;
+
+    const merged = deduplicateReviewsList([...localNewRows, ...existingReviews]);
+    writeCachedReviewsForProduct(pid, merged);
+    notifyReviewsUpdated(pid);
+    const totalCount = merged.length;
+    const averageRating =
+      totalCount > 0
+        ? Math.round((merged.reduce((sum, r) => sum + r.rating, 0) / totalCount) * 10) / 10
+        : 5.0;
+
+    return {
+      reviews: merged,
+      addedCount: localNewRows.length,
+      duplicateCount,
+      totalCount,
+      averageRating,
+    };
+  },
+
+  saveImportedReviews: async (
+    productId: string | number,
+    reviews: ExtractedProductReview[],
+    productName?: string
+  ): Promise<Review[]> => {
+    const res = await reviewService.saveImportedReviewsWithStats(productId, reviews, productName);
+    return res.reviews;
   },
 
   submitProductReview: async ({
@@ -365,7 +509,17 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
 
   useEffect(() => {
     loadReviews();
-  }, [loadReviews]);
+    const handleReviewsUpdated = (e: Event) => {
+      const customEv = e as CustomEvent<{ productId?: string }>;
+      if (!customEv.detail?.productId || String(customEv.detail.productId) === String(product?.id)) {
+        loadReviews();
+      }
+    };
+    window.addEventListener('dbuy-reviews-updated', handleReviewsUpdated);
+    return () => {
+      window.removeEventListener('dbuy-reviews-updated', handleReviewsUpdated);
+    };
+  }, [loadReviews, product?.id]);
 
   const handleReviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();

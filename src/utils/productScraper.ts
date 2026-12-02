@@ -1276,11 +1276,11 @@ export function normalizeAmazonReviewImageUrl(rawUrl: string): string {
 export function extractAmazonReviews(html: string): ExtractedProductReview[] {
   const results: ExtractedProductReview[] = [];
 
-  // Primary Amazon review containers: [data-hook="review"] and .review
+  // Primary Amazon review containers: [data-hook="review"], customer_review-*, customer_review_foreign-*, and .review
   const blocks = [
     ...extractBalancedTagBlocks(
       html,
-      /<(?:div|li)[^>]*(?:data-hook=["'](?:review|mobley-review-content)["']|id=["']customer_review-[^"']+["'])[^>]*>/gi,
+      /<(?:div|li)[^>]*(?:data-hook=["'](?:review|mobley-review-content)["']|id=["']customer_review(?:_foreign)?-[^"']+["'])[^>]*>/gi,
       30
     ),
     ...extractBalancedTagBlocks(
@@ -1291,9 +1291,9 @@ export function extractAmazonReviews(html: string): ExtractedProductReview[] {
   ];
 
   for (const block of blocks) {
-    // Review comment text ([data-hook="review-body"] span or [data-hook="review-body"])
+    // Review comment text ([data-hook="review-body"] span or [data-hook="review-body"] / collapsed-review-text)
     const bodyOuter =
-      extractBalancedTagBlocks(block, /<(?:span|div)[^>]*data-hook=["']review-body["'][^>]*>/gi, 1)[0] ||
+      extractBalancedTagBlocks(block, /<(?:span|div)[^>]*data-hook=["'](?:review-body|collapsed-review-text)["'][^>]*>/gi, 1)[0] ||
       extractBalancedTagBlocks(block, /<div[^>]*class=["'][^"']*(?:review-text-content|review-text|a-expander-content)[^"']*["'][^>]*>/gi, 1)[0];
     if (!bodyOuter) continue;
 
@@ -3340,7 +3340,9 @@ export function parseProductHtml(html: string, url: string = ''): ScrapedProduct
   const isAmazon = /amazon\.(com|co\.uk|de|fr|ca|it|es|co\.jp|in)|amzn\.to/i.test(url) ||
                    html.includes('amazon.com') ||
                    html.includes('id="productTitle"') ||
-                   html.includes('id="corePrice_feature_div"');
+                   html.includes('id="corePrice_feature_div"') ||
+                   html.includes('data-hook="review') ||
+                   html.includes('customer_review-');
 
   if (isAmazon) {
     return parseAmazonProductHtml(html, url);
@@ -3404,3 +3406,182 @@ export function parseProductHtml(html: string, url: string = ''): ScrapedProduct
     reviews: fallbackReviews,
   };
 }
+
+const PRODUCT_AMAZON_URL_STORAGE_KEY = 'dbuy_product_amazon_urls';
+
+export function rememberProductAmazonUrl(productId: string | number, amazonUrlOrAsin: string): void {
+  if (!productId || !amazonUrlOrAsin || typeof window === 'undefined') return;
+  const normalized = normalizeAmazonUrlOrAsinInput(amazonUrlOrAsin);
+  if (!normalized) return;
+  try {
+    const raw = localStorage.getItem(PRODUCT_AMAZON_URL_STORAGE_KEY);
+    const map: Record<string, string> = raw ? JSON.parse(raw) : {};
+    map[String(productId)] = normalized;
+    localStorage.setItem(PRODUCT_AMAZON_URL_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export function getRememberedProductAmazonUrl(productId: string | number): string {
+  if (!productId || typeof window === 'undefined') return '';
+  try {
+    const raw = localStorage.getItem(PRODUCT_AMAZON_URL_STORAGE_KEY);
+    if (!raw) return '';
+    const map: Record<string, string> = JSON.parse(raw);
+    return map[String(productId)] || '';
+  } catch {
+    return '';
+  }
+}
+
+export function extractAsinFromTextOrUrl(input: string): string | null {
+  if (!input || typeof input !== 'string') return null;
+  const trimmed = input.trim();
+
+  // 1. Standalone 10-char Amazon ASIN (typically starts with B0, or 10 uppercase alphanumeric)
+  if (/^B[0-9A-Z]{9}$/i.test(trimmed)) {
+    return trimmed.toUpperCase();
+  }
+
+  // 2. ASIN inside an Amazon URL (/dp/B0..., /gp/product/B0..., /product-reviews/B0..., /ASIN/B0...)
+  const urlAsinMatch = trimmed.match(
+    /(?:\/dp\/|\/gp\/product\/|\/gp\/aw\/d\/|\/product-reviews\/|\/ASIN\/)([A-Z0-9]{10})(?:[/?&#]|$)/i
+  );
+  if (urlAsinMatch?.[1]) {
+    return urlAsinMatch[1].toUpperCase();
+  }
+
+  // 3. Explicit ASIN label in specs or description (e.g. "ASIN: B08N5WRWNW")
+  const labeledAsinMatch = trimmed.match(/\bASIN\s*[:=#-]\s*([A-Z0-9]{10})\b/i);
+  if (labeledAsinMatch?.[1]) {
+    return labeledAsinMatch[1].toUpperCase();
+  }
+
+  return null;
+}
+
+export function normalizeAmazonUrlOrAsinInput(input: string): string | null {
+  if (!input || typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+
+  // Direct Amazon URL
+  const urlMatch = trimmed.match(
+    /https?:\/\/(?:www\.)?(?:amazon\.[a-z.]+|amzn\.to|a\.co)\/[^\s"'<>)]+/i
+  );
+  if (urlMatch?.[0]) {
+    return urlMatch[0];
+  }
+
+  // Bare amazon.com/... without protocol
+  if (/^(?:www\.)?(?:amazon\.[a-z.]+|amzn\.to|a\.co)\/\S+/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+
+  // Standalone 10-character ASIN (e.g., B08N5WRWNW or 10-char alphanumeric)
+  if (/^[A-Z0-9]{10}$/i.test(trimmed) && /[0-9]/.test(trimmed)) {
+    return `https://www.amazon.com/dp/${trimmed.toUpperCase()}`;
+  }
+
+  // Labeled ASIN in snippet
+  const asin = extractAsinFromTextOrUrl(trimmed);
+  if (asin) {
+    return `https://www.amazon.com/dp/${asin}`;
+  }
+
+  return null;
+}
+
+/**
+ * Checks if a product already has a saved Amazon URL or ASIN code across all product fields
+ * (sourceUrl, metadata, asin/productCode fields, specs, description, or local mapping).
+ */
+export function resolveAmazonUrlOrAsinFromProduct(
+  product: Record<string, any> | null | undefined,
+  extraSourceUrl?: string
+): { amazonUrl: string; asin?: string } | null {
+  if (!product && !extraSourceUrl) return null;
+
+  const p = product || {};
+  const remembered = p.id ? getRememberedProductAmazonUrl(p.id) : '';
+
+  // 1. Direct URL or ASIN candidate fields
+  const directCandidates: string[] = [
+    extraSourceUrl,
+    p.sourceUrl,
+    p.source_url,
+    p.amazonUrl,
+    p.amazon_url,
+    p.url,
+    p.asin,
+    p.ASIN,
+    p.amazonAsin,
+    p.amazon_asin,
+    p.metadata?.sourceUrl,
+    p.metadata?.source_url,
+    p.metadata?.amazonUrl,
+    p.metadata?.url,
+    p.metadata?.asin,
+    p.metadata?.ASIN,
+    remembered,
+  ]
+    .filter((v) => typeof v === 'string' && v.trim().length > 0)
+    .map((v) => String(v).trim());
+
+  for (const candidate of directCandidates) {
+    const normalized = normalizeAmazonUrlOrAsinInput(candidate);
+    if (normalized) {
+      const asin = extractAsinFromTextOrUrl(candidate) || extractAsinFromTextOrUrl(normalized) || undefined;
+      return { amazonUrl: normalized, asin };
+    }
+  }
+
+  // 2. Inspect specs array and description for saved Amazon URLs or "ASIN: B0..."
+  const specsList = Array.isArray(p.specs) ? p.specs.map(String) : [];
+  const textBlocks = [
+    ...specsList,
+    typeof p.description === 'string' ? p.description : '',
+    typeof p.description_en === 'string' ? p.description_en : '',
+    p.metadata ? JSON.stringify(p.metadata) : '',
+  ].filter(Boolean);
+
+  for (const block of textBlocks) {
+    const urlMatch = block.match(
+      /https?:\/\/(?:www\.)?(?:amazon\.[a-z.]+|amzn\.to|a\.co)\/[^\s"'<>)]+/i
+    );
+    if (urlMatch?.[0]) {
+      const asin = extractAsinFromTextOrUrl(urlMatch[0]) || undefined;
+      return { amazonUrl: urlMatch[0], asin };
+    }
+
+    const asin = extractAsinFromTextOrUrl(block);
+    if (asin) {
+      return {
+        amazonUrl: `https://www.amazon.com/dp/${asin}`,
+        asin,
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Extracts ONLY customer reviews (ratings/stars, author names, dates, review text, verified status, images)
+ * from pasted Amazon product page HTML source code (Ctrl+U) using the exact same parsing logic as product import.
+ */
+export function extractReviewsOnlyFromHtml(html: string, sourceUrl: string = ''): ExtractedProductReview[] {
+  if (!html || typeof html !== 'string') return [];
+
+  const amazonDirect = extractAmazonReviews(html);
+  const jsonLd = extractJsonLdReviews(html);
+  const mergedAmazon = finalizeExtractedReviews([...amazonDirect, ...jsonLd]);
+  if (mergedAmazon.length > 0) {
+    return mergedAmazon;
+  }
+
+  const parsed = parseProductHtml(html, sourceUrl);
+  return Array.isArray(parsed.reviews) ? finalizeExtractedReviews(parsed.reviews) : [];
+}
+
