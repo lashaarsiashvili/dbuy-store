@@ -119,6 +119,7 @@ export interface ExtractedProductReview {
   comment: string;
   verified: boolean;
   review_date?: string;
+  review_images?: string[];
 }
 
 export interface ProductReview {
@@ -130,6 +131,7 @@ export interface ProductReview {
   comment: string;
   verified: boolean;
   review_date?: string;
+  review_images?: string[];
   created_at: string;
 }
 

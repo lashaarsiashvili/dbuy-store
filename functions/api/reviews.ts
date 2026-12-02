@@ -36,10 +36,15 @@ async function ensureProductReviewsTable(db: any): Promise<void> {
         comment TEXT NOT NULL,
         verified INTEGER NOT NULL DEFAULT 0,
         review_date TEXT DEFAULT '',
+        review_images TEXT DEFAULT '[]',
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
       )`
     )
     .run();
+
+  try {
+    await db.prepare('ALTER TABLE product_reviews ADD COLUMN review_images TEXT DEFAULT "[]"').run();
+  } catch {}
 
   try {
     await db
@@ -51,6 +56,16 @@ async function ensureProductReviewsTable(db: any): Promise<void> {
 }
 
 function normalizeRow(row: any) {
+  let reviewImages: string[] = [];
+  try {
+    const rawImg = row.review_images ?? row.reviewImages;
+    if (typeof rawImg === 'string') {
+      const parsed = JSON.parse(rawImg);
+      if (Array.isArray(parsed)) reviewImages = parsed.map(String);
+    } else if (Array.isArray(rawImg)) {
+      reviewImages = rawImg.map(String);
+    }
+  } catch {}
   return {
     id: String(row.id),
     product_id: String(row.product_id),
@@ -60,6 +75,7 @@ function normalizeRow(row: any) {
     comment: String(row.comment || ''),
     verified: Boolean(Number(row.verified) === 1 || row.verified === true),
     review_date: row.review_date ? String(row.review_date) : '',
+    review_images: reviewImages,
     created_at: row.created_at ? String(row.created_at) : new Date().toISOString(),
   };
 }
@@ -158,19 +174,25 @@ export const onRequest: PagesFunction<any> = async (context) => {
           const title = String(item?.title || '').trim().slice(0, 160);
           const verified = item?.verified ? 1 : 0;
           const reviewDate = String(item?.review_date || '').trim().slice(0, 40);
+          const reviewImagesArr = Array.isArray(item?.review_images)
+            ? item.review_images.map(String)
+            : Array.isArray(item?.reviewImages)
+            ? item.reviewImages.map(String)
+            : [];
+          const reviewImagesJson = JSON.stringify(reviewImagesArr);
           const createdAt = new Date(Date.now() - idx * 1000).toISOString();
 
           await env.DB.prepare(
-            `INSERT OR REPLACE INTO product_reviews (id, product_id, author_name, rating, title, comment, verified, review_date, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            `INSERT OR REPLACE INTO product_reviews (id, product_id, author_name, rating, title, comment, verified, review_date, review_images, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           )
-            .bind(id, productId, authorName, rating, title, comment, verified, reviewDate, createdAt)
+            .bind(id, productId, authorName, rating, title, comment, verified, reviewDate, reviewImagesJson, createdAt)
             .run();
           insertedCount++;
         }
 
         const res = await env.DB.prepare(
-          'SELECT id, product_id, author_name, rating, title, comment, verified, review_date, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC'
+          'SELECT id, product_id, author_name, rating, title, comment, verified, review_date, review_images, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC'
         )
           .bind(productId)
           .all();

@@ -30,6 +30,7 @@ export interface Review {
   comment: string;
   verified?: boolean;
   reviewDate?: string;
+  reviewImages?: string[];
   createdAt: string;
 }
 
@@ -47,6 +48,16 @@ export interface AddReviewPayload {
 }
 
 function mapApiRowToReview(row: any, productName = 'Product'): Review {
+  let reviewImages: string[] = [];
+  try {
+    const rawImg = row.review_images ?? row.reviewImages;
+    if (typeof rawImg === 'string') {
+      const parsed = JSON.parse(rawImg);
+      if (Array.isArray(parsed)) reviewImages = parsed.map(String);
+    } else if (Array.isArray(rawImg)) {
+      reviewImages = rawImg.map(String);
+    }
+  } catch {}
   return {
     id: String(row.id),
     productId: String(row.product_id ?? row.productId ?? ''),
@@ -58,6 +69,7 @@ function mapApiRowToReview(row: any, productName = 'Product'): Review {
     comment: String(row.comment || ''),
     verified: Boolean(Number(row.verified) === 1 || row.verified === true),
     reviewDate: row.review_date ? String(row.review_date) : row.reviewDate ? String(row.reviewDate) : '',
+    reviewImages: reviewImages.length > 0 ? reviewImages : undefined,
     createdAt: String(row.created_at || row.createdAt || new Date().toISOString()),
   };
 }
@@ -651,6 +663,32 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
                     <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-line">
                       {rev.comment}
                     </p>
+
+                    {Array.isArray(rev.reviewImages) && rev.reviewImages.length > 0 && (
+                      <div className="flex flex-wrap gap-2 pt-1.5">
+                        {rev.reviewImages.map((imgUrl, imgIdx) => (
+                          <a
+                            key={imgIdx}
+                            href={imgUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="w-14 h-14 rounded-xl border border-white/15 bg-slate-900 overflow-hidden block shrink-0 hover:scale-105 transition-transform"
+                          >
+                            <img
+                              src={imgUrl}
+                              alt={`Review photo ${imgIdx + 1}`}
+                              className="w-full h-full object-cover"
+                              loading="lazy"
+                              referrerPolicy="no-referrer"
+                              crossOrigin="anonymous"
+                              onError={(e) => {
+                                (e.currentTarget.parentElement as HTMLElement).style.display = 'none';
+                              }}
+                            />
+                          </a>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </article>
               );

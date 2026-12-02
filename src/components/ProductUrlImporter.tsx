@@ -190,6 +190,39 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
   const [isDetectingVariants, setIsDetectingVariants] = useState(false);
   const [extractedReviews, setExtractedReviews] = useState<ExtractedProductReview[]>([]);
   const [isReviewsExpanded, setIsReviewsExpanded] = useState<boolean>(false);
+  const [editingReviewIndex, setEditingReviewIndex] = useState<number | null>(null);
+  const [editReviewAuthor, setEditReviewAuthor] = useState('');
+  const [editReviewRating, setEditReviewRating] = useState(5);
+  const [editReviewTitle, setEditReviewTitle] = useState('');
+  const [editReviewComment, setEditReviewComment] = useState('');
+
+  const handleStartEditReview = (idx: number) => {
+    const rev = extractedReviews[idx];
+    if (!rev) return;
+    setEditingReviewIndex(idx);
+    setEditReviewAuthor(rev.author_name);
+    setEditReviewRating(rev.rating);
+    setEditReviewTitle(rev.title || '');
+    setEditReviewComment(rev.comment);
+  };
+
+  const handleSaveEditedReview = (idx: number) => {
+    setExtractedReviews((prev) =>
+      prev.map((r, i) =>
+        i === idx
+          ? {
+              ...r,
+              author_name: editReviewAuthor.trim() || r.author_name,
+              rating: Math.min(5, Math.max(1, Number(editReviewRating) || 5)),
+              title: editReviewTitle.trim() ? editReviewTitle.trim() : undefined,
+              comment: editReviewComment.trim() || r.comment,
+            }
+          : r
+      )
+    );
+    setEditingReviewIndex(null);
+    addToast('Review updated successfully', 'success');
+  };
 
   const detectRunIdRef = useRef(0);
   const pendingDetectionRef = useRef<Promise<ProductVariant[] | null> | null>(null);
@@ -1314,51 +1347,146 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
                     No customer reviews were found in the pasted HTML source. The product will be saved cleanly with 0 reviews.
                   </p>
                 ) : (
-                  <div className="space-y-2 max-h-72 overflow-y-auto pr-1 mt-2">
-                    {extractedReviews.map((rev, idx) => (
-                      <div
-                        key={`${rev.author_name}-${idx}`}
-                        className="p-3 rounded-xl bg-slate-950/90 border border-slate-800/90 flex items-start justify-between gap-3"
-                      >
-                        <div className="min-w-0 flex-1 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                            <span className="font-bold text-white">{rev.author_name}</span>
-                            <span className="flex items-center gap-0.5 text-amber-400 font-bold">
-                              {Array.from({ length: 5 }).map((_, starIdx) => (
-                                <Star
-                                  key={starIdx}
-                                  className={`w-3 h-3 ${
-                                    starIdx < rev.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-700'
-                                  }`}
-                                />
-                              ))}
-                            </span>
-                            {rev.verified && (
-                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">
-                                <BadgeCheck className="w-2.5 h-2.5" />
-                                Verified Buyer
-                              </span>
-                            )}
-                            {rev.review_date && (
-                              <span className="text-[10px] text-slate-400">{rev.review_date}</span>
-                            )}
-                          </div>
-                          {rev.title && (
-                            <p className="text-xs font-bold text-slate-100">{rev.title}</p>
-                          )}
-                          <p className="text-[11px] text-slate-300 leading-relaxed">{rev.comment}</p>
-                        </div>
-
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveReview(idx)}
-                          title="Remove this review before saving"
-                          className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 transition-colors cursor-pointer shrink-0"
+                  <div className="space-y-2 max-h-80 overflow-y-auto pr-1 mt-2">
+                    {extractedReviews.map((rev, idx) => {
+                      const isEditing = editingReviewIndex === idx;
+                      return (
+                        <div
+                          key={`${rev.author_name}-${idx}`}
+                          className="p-3.5 rounded-xl bg-slate-950/90 border border-slate-800/90 space-y-2"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
+                          {isEditing ? (
+                            <div className="space-y-2.5">
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div>
+                                  <label className="block text-[10px] text-slate-400 font-bold mb-0.5">Author Name</label>
+                                  <input
+                                    type="text"
+                                    value={editReviewAuthor}
+                                    onChange={(e) => setEditReviewAuthor(e.target.value)}
+                                    className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="block text-[10px] text-slate-400 font-bold mb-0.5">Rating (1-5)</label>
+                                  <select
+                                    value={editReviewRating}
+                                    onChange={(e) => setEditReviewRating(Number(e.target.value))}
+                                    className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-amber-400 font-bold"
+                                  >
+                                    <option value="5">★★★★★ (5 Stars)</option>
+                                    <option value="4">★★★★☆ (4 Stars)</option>
+                                    <option value="3">★★★☆☆ (3 Stars)</option>
+                                    <option value="2">★★☆☆☆ (2 Stars)</option>
+                                    <option value="1">★☆☆☆☆ (1 Star)</option>
+                                  </select>
+                                </div>
+                              </div>
+                              <div>
+                                <label className="block text-[10px] text-slate-400 font-bold mb-0.5">Review Headline (optional)</label>
+                                <input
+                                  type="text"
+                                  value={editReviewTitle}
+                                  onChange={(e) => setEditReviewTitle(e.target.value)}
+                                  className="w-full px-2.5 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-white"
+                                />
+                              </div>
+                              <div>
+                                <label className="block text-[10px] text-slate-400 font-bold mb-0.5">Review Comment</label>
+                                <textarea
+                                  value={editReviewComment}
+                                  onChange={(e) => setEditReviewComment(e.target.value)}
+                                  rows={3}
+                                  className="w-full p-2.5 bg-slate-900 border border-slate-700 rounded-lg text-xs text-slate-200"
+                                />
+                              </div>
+                              <div className="flex justify-end gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingReviewIndex(null)}
+                                  className="px-3 py-1.5 rounded-lg bg-slate-800 text-slate-300 text-xs font-semibold cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSaveEditedReview(idx)}
+                                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
+                                >
+                                  Save Changes
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                  <span className="font-bold text-white">{rev.author_name}</span>
+                                  <span className="flex items-center gap-0.5 text-amber-400 font-bold">
+                                    {Array.from({ length: 5 }).map((_, starIdx) => (
+                                      <Star
+                                        key={starIdx}
+                                        className={`w-3 h-3 ${
+                                          starIdx < rev.rating ? 'fill-amber-400 text-amber-400' : 'text-slate-700'
+                                        }`}
+                                      />
+                                    ))}
+                                  </span>
+                                  {rev.verified && (
+                                    <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">
+                                      <BadgeCheck className="w-2.5 h-2.5" />
+                                      Verified Buyer
+                                    </span>
+                                  )}
+                                  {rev.review_date && (
+                                    <span className="text-[10px] text-slate-400">{rev.review_date}</span>
+                                  )}
+                                </div>
+                                {rev.title && (
+                                  <p className="text-xs font-bold text-slate-100">{rev.title}</p>
+                                )}
+                                <p className="text-[11px] text-slate-300 leading-relaxed">{rev.comment}</p>
+
+                                {Array.isArray(rev.review_images) && rev.review_images.length > 0 && (
+                                  <div className="flex flex-wrap gap-1.5 pt-1">
+                                    {rev.review_images.map((imgUrl, imgIdx) => (
+                                      <a
+                                        key={imgIdx}
+                                        href={imgUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="w-10 h-10 rounded-lg border border-slate-700 overflow-hidden block shrink-0"
+                                      >
+                                        <img src={imgUrl} alt={`Review photo`} className="w-full h-full object-cover" />
+                                      </a>
+                                    ))}
+                                  </div>
+                                )}
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEditReview(idx)}
+                                  title="Edit this review"
+                                  className="p-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-600 text-indigo-300 hover:text-white border border-indigo-500/30 transition-colors cursor-pointer"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveReview(idx)}
+                                  title="Remove this review before saving"
+                                  className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
