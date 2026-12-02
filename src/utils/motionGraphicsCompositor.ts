@@ -1443,326 +1443,7 @@ function renderKineticCalloutsAndHud(
   ctx.fill();
 }
 
-/**
- * Bold TikTok / YouTube Shorts-style Word-by-Word Highlighted Subtitles.
- * Displays punchy 3-4 word phrases where the actively spoken word dynamically pops
- * inside a glowing accent pill!
- */
-// ============================================================================
-// Zero-Lag Pre-Calculated Subtitle Metrics (No ctx.measureText in 60 FPS loop!)
-// ============================================================================
-export interface PrecalcWordMetric {
-  word: string;
-  charStart: number;
-  charEnd: number;
-  width: number;
-  xOffsetInRow: number;
-  rowIdx: number;
-  chunkIdx: number;
-  localIdxInChunk: number;
-}
 
-export interface PrecalcRowMetric {
-  words: PrecalcWordMetric[];
-  rowWidth: number;
-  spaceW: number;
-}
-
-export interface PrecalcChunkMetric {
-  chunkIndex: number;
-  startWordIdx: number;
-  endWordIdx: number;
-  rows: PrecalcRowMetric[];
-  lineH: number;
-  totalBlockH: number;
-  anchorY: number;
-}
-
-export interface PrecalcSceneSubtitleLayout {
-  sceneIndex: number;
-  cleanText: string;
-  words: PrecalcWordMetric[];
-  chunks: PrecalcChunkMetric[];
-  fontSize: number;
-  scaleFactor: number;
-  isLandscape: boolean;
-}
-
-/**
- * Pre-calculates text wrapping and subtitle box metrics before recording starts
- * so the 60 FPS Canvas loop draws captions immediately without frame drops or stuttering.
- */
-export function precalculateSceneSubtitleLayout(
-  measureCtx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  text: string,
-  sceneIndex: number
-): PrecalcSceneSubtitleLayout {
-  const clean = sanitizeCommercialCopy(text || '');
-  const isLandscape = width > height;
-  const scaleFactor = Math.min(width, height) / 720;
-  const fontSize = Math.round((isLandscape ? 30 : 32) * scaleFactor);
-
-  measureCtx.save();
-  measureCtx.font = `900 ${fontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  const spaceW = measureCtx.measureText(' ').width * 1.22;
-  const padX = (isLandscape ? 56 : 36) * scaleFactor;
-  // Strictly respect Shorts Safe Zones: keep subtitles within [padX .. 0.80 * width] on 9:16
-  const maxRowW = isLandscape ? width - padX * 2 - 24 * scaleFactor : width * 0.72;
-
-  const regex = /\S+/g;
-  let match: RegExpExecArray | null;
-  const rawWords: Array<{ word: string; charStart: number; charEnd: number; width: number }> = [];
-
-  while ((match = regex.exec(clean)) !== null) {
-    const word = match[0];
-    const w = measureCtx.measureText(word).width;
-    rawWords.push({
-      word,
-      charStart: match.index,
-      charEnd: match.index + word.length,
-      width: w,
-    });
-  }
-  measureCtx.restore();
-
-  const chunkSize = isLandscape ? 6 : 4;
-  const chunks: PrecalcChunkMetric[] = [];
-  const allWordMetrics: PrecalcWordMetric[] = [];
-
-  const totalChunks = Math.max(1, Math.ceil(rawWords.length / chunkSize));
-  const lineH = fontSize * 1.42;
-
-  for (let cIdx = 0; cIdx < totalChunks; cIdx++) {
-    const chunkStart = cIdx * chunkSize;
-    const chunkRawWords = rawWords.slice(chunkStart, chunkStart + chunkSize);
-
-    const rows: PrecalcRowMetric[] = [];
-    let currentRowWords: PrecalcWordMetric[] = [];
-    let currentRowWidth = 0;
-
-    chunkRawWords.forEach((item, localIdx) => {
-      if (
-        currentRowWords.length > 0 &&
-        currentRowWidth + spaceW + item.width > maxRowW &&
-        rows.length < 1
-      ) {
-        rows.push({
-          words: currentRowWords,
-          rowWidth: currentRowWidth,
-          spaceW,
-        });
-        currentRowWords = [];
-        currentRowWidth = 0;
-      }
-
-      const xOffset = currentRowWords.length > 0 ? currentRowWidth + spaceW : 0;
-      currentRowWidth = xOffset + item.width;
-
-      const wordMetric: PrecalcWordMetric = {
-        word: item.word,
-        charStart: item.charStart,
-        charEnd: item.charEnd,
-        width: item.width,
-        xOffsetInRow: xOffset,
-        rowIdx: rows.length,
-        chunkIdx: cIdx,
-        localIdxInChunk: localIdx,
-      };
-
-      currentRowWords.push(wordMetric);
-      allWordMetrics.push(wordMetric);
-    });
-
-    if (currentRowWords.length > 0) {
-      rows.push({
-        words: currentRowWords,
-        rowWidth: currentRowWidth,
-        spaceW,
-      });
-    }
-
-    const totalBlockH = Math.max(1, rows.length) * lineH;
-    // Place subtitles strictly ABOVE the bottom 25% Shorts Safe Zone (y < 0.75 * height)
-    const anchorY = isLandscape
-      ? height - 110 * scaleFactor - totalBlockH / 2
-      : height * 0.675 - totalBlockH;
-
-    chunks.push({
-      chunkIndex: cIdx,
-      startWordIdx: chunkStart,
-      endWordIdx: chunkStart + chunkRawWords.length - 1,
-      rows,
-      lineH,
-      totalBlockH,
-      anchorY,
-    });
-  }
-
-  return {
-    sceneIndex,
-    cleanText: clean,
-    words: allWordMetrics,
-    chunks,
-    fontSize,
-    scaleFactor,
-    isLandscape,
-  };
-}
-
-/**
- * Ultra-Fast Zero-Lag Subtitle Renderer.
- * Consumes pre-calculated layout data with ZERO measuring, string allocations, or regex matching.
- */
-export function renderZeroLagWordByWordSubtitles(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  layout: PrecalcSceneSubtitleLayout | undefined,
-  activeWordIdx: number,
-  activeWordLocalProgress: number,
-  exitAlpha: number,
-  accentRgb: [number, number, number]
-) {
-  if (!layout || layout.words.length === 0 || layout.chunks.length === 0) return;
-
-  const boundedWordIdx = clamp(activeWordIdx, 0, layout.words.length - 1);
-  const activeWord = layout.words[boundedWordIdx];
-  const chunk = layout.chunks[activeWord.chunkIdx] || layout.chunks[0];
-  const localActiveIdx = activeWord.localIdxInChunk;
-
-  ctx.save();
-  ctx.font = `900 ${layout.fontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  ctx.textBaseline = 'middle';
-  ctx.globalAlpha = clamp(exitAlpha, 0, 1);
-
-  const scaleFactor = layout.scaleFactor;
-  const fontSize = layout.fontSize;
-  const lineH = chunk.lineH;
-  const safeCenterX = layout.isLandscape ? width / 2 : width * 0.44;
-
-  chunk.rows.forEach((row, rIdx) => {
-    const rowStartX = Math.max(24 * scaleFactor, safeCenterX - row.rowWidth / 2);
-    const y = chunk.anchorY + rIdx * lineH + lineH / 2;
-
-    for (const item of row.words) {
-      const isSpoken = item.localIdxInChunk === localActiveIdx;
-      const isAlreadySpoken = item.localIdxInChunk < localActiveIdx;
-      const wordCenterX = rowStartX + item.xOffsetInRow + item.width / 2;
-
-      ctx.save();
-      ctx.translate(wordCenterX, y);
-
-      if (isSpoken) {
-        const pop = 1 + Math.sin(Math.min(1, activeWordLocalProgress * 3.5) * Math.PI) * 0.11;
-        ctx.scale(pop, pop);
-
-        const pillPadX = 14 * scaleFactor;
-        const pillH = fontSize * 1.22;
-        const pillW = item.width + pillPadX * 2;
-        const pillGrad = ctx.createLinearGradient(-pillW / 2, -pillH / 2, pillW / 2, pillH / 2);
-        pillGrad.addColorStop(0, '#0066FF');
-        pillGrad.addColorStop(0.6, '#0D92FF');
-        pillGrad.addColorStop(1, rgbStr(accentRgb, 1));
-
-        ctx.shadowColor = 'rgba(13, 146, 255, 0.72)';
-        ctx.shadowBlur = 18 * scaleFactor;
-        ctx.fillStyle = pillGrad;
-        drawRoundedRect(ctx, -pillW / 2, -pillH / 2, pillW, pillH, 12 * scaleFactor);
-        ctx.fill();
-        ctx.shadowBlur = 0;
-
-        ctx.fillStyle = '#FFFFFF';
-        ctx.textAlign = 'center';
-        ctx.fillText(item.word, 0, 1 * scaleFactor);
-      } else {
-        ctx.textAlign = 'center';
-        ctx.lineWidth = 8 * scaleFactor;
-        ctx.lineJoin = 'round';
-        ctx.strokeStyle = 'rgba(4, 8, 18, 0.92)';
-        ctx.strokeText(item.word, 0, 1 * scaleFactor);
-
-        ctx.fillStyle = isAlreadySpoken ? '#F8FAFC' : 'rgba(226, 232, 240, 0.88)';
-        ctx.fillText(item.word, 0, 1 * scaleFactor);
-      }
-
-      ctx.restore();
-    }
-  });
-
-  ctx.restore();
-}
-
-// Global LRU metric cache for zero-lag fallback in legacy calls
-const subtitleLayoutCache = new Map<string, PrecalcSceneSubtitleLayout>();
-
-function getOrCreateSubtitleLayout(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  text: string
-): PrecalcSceneSubtitleLayout {
-  const cacheKey = `${width}x${height}:${text}`;
-  let layout = subtitleLayoutCache.get(cacheKey);
-  if (!layout) {
-    layout = precalculateSceneSubtitleLayout(ctx, width, height, text, 0);
-    if (subtitleLayoutCache.size > 80) subtitleLayoutCache.clear();
-    subtitleLayoutCache.set(cacheKey, layout);
-  }
-  return layout;
-}
-
-/**
- * Backward-compatible helper utilizing zero-lag pre-calculated metrics.
- */
-function renderWordByWordSubtitles(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  text: string,
-  sceneTimeSec: number,
-  sceneDurationSec: number,
-  accentRgb: [number, number, number]
-) {
-  const clean = sanitizeCommercialCopy(text);
-  if (!clean) return;
-
-  const layout = getOrCreateSubtitleLayout(ctx, width, height, clean);
-  if (!layout || layout.words.length === 0) return;
-
-  const weights = layout.words.map((w) => Math.max(2.5, w.word.length + 1));
-  const totalWeight = weights.reduce((a, b) => a + b, 0);
-  const speakStart = 0.08;
-  const speakEnd = Math.max(speakStart + 0.5, sceneDurationSec - 0.1);
-  const progress = clamp((sceneTimeSec - speakStart) / (speakEnd - speakStart), 0, 0.9999);
-
-  let activeWordIdx = 0;
-  let accum = 0;
-  let activeWordLocalProgress = 0;
-  for (let i = 0; i < layout.words.length; i++) {
-    const segStart = accum / totalWeight;
-    accum += weights[i];
-    const segEnd = accum / totalWeight;
-    if (progress >= segStart && progress <= segEnd) {
-      activeWordIdx = i;
-      activeWordLocalProgress = clamp((progress - segStart) / Math.max(0.01, segEnd - segStart), 0, 1);
-      break;
-    }
-  }
-
-  const exitFade = clamp((sceneDurationSec - sceneTimeSec) / 0.16, 0, 1);
-  renderZeroLagWordByWordSubtitles(
-    ctx,
-    width,
-    height,
-    layout,
-    activeWordIdx,
-    activeWordLocalProgress,
-    exitFade,
-    accentRgb
-  );
-}
 
 // ============================================================================
 // Branded 2.5-Second DBuy Outro Card (Official Bag Logo + Slogan + Glowing CTA)
@@ -1986,8 +1667,7 @@ function renderCinematicStudioScene(
   particles: StudioParticle[],
   ratingScore: number,
   ratingReviewCount: number,
-  priceBannerText: string,
-  layout: PrecalcSceneSubtitleLayout | undefined
+  priceBannerText: string
 ) {
   const isLandscape = width > height;
   const scaleFactor = Math.min(width, height) / 720;
@@ -2278,20 +1958,6 @@ function renderCinematicStudioScene(
   }
 
   ctx.restore();
-
-  // 8. Zero-Lag Word-by-Word Highlighted Subtitles
-  if (layout) {
-    renderZeroLagWordByWordSubtitles(
-      ctx,
-      width,
-      height,
-      layout,
-      activeWordIdx,
-      localWordProgress,
-      exitAlpha,
-      activeAccent
-    );
-  }
 }
 
 // ============================================================================
@@ -2579,7 +2245,6 @@ async function encodeAudioSynced60fpsWithMediaRecorder(
   canvas: HTMLCanvasElement,
   fps: number,
   scheduledScenes: ScheduledScene[],
-  precalculatedSubtitles: PrecalcSceneSubtitleLayout[],
   audioBuffer: AudioBuffer,
   drawSceneAt: (
     activeIdx: number,
@@ -2797,57 +2462,12 @@ async function encodeAudioSynced60fpsWithMediaRecorder(
 
         const activeIdx = Math.min(currentSceneIdx, scheduledScenes.length - 1);
         const sc = scheduledScenes[activeIdx];
-        const layout = precalculatedSubtitles[activeIdx];
-
         const sceneTimeSec = sceneSpeechStartMs > 0 ? Math.max(0, (now - sceneSpeechStartMs) / 1000) : 0;
         const sceneDurationSec = sceneVisualBufferUntilMs > 0 && sceneSpeechStartMs > 0
           ? Math.max(0.5, (sceneVisualBufferUntilMs - sceneSpeechStartMs) / 1000)
           : Math.max(3.0, sc.durationSec || 4.0);
 
-        let activeWordIdx = 0;
-        let localWordProgress = 0;
-        if (layout && layout.words.length > 0) {
-          if (!isSceneSpeaking && sceneSpeechStartMs === 0) {
-            activeWordIdx = 0;
-            localWordProgress = 0;
-          } else if (isSceneSpeechEnded) {
-            activeWordIdx = layout.words.length - 1;
-            localWordProgress = 1;
-          } else if (latestBoundaryChar > 0) {
-            for (let w = 0; w < layout.words.length; w++) {
-              if (latestBoundaryChar >= layout.words[w].charStart && latestBoundaryChar <= layout.words[w].charEnd) {
-                activeWordIdx = w;
-                const wordLen = Math.max(1, layout.words[w].charEnd - layout.words[w].charStart);
-                localWordProgress = clamp((latestBoundaryChar - layout.words[w].charStart) / wordLen, 0, 1);
-                break;
-              }
-              if (latestBoundaryChar > layout.words[w].charEnd) {
-                activeWordIdx = w;
-                localWordProgress = 1;
-              }
-            }
-          } else {
-            const rateMultiplier = voiceTone === 'energetic' ? 1.07 : voiceTone === 'calm_luxury' ? 0.93 : 1.0;
-            const charsPerSec = 15 * rateMultiplier;
-            const elapsedSec = Math.max(0, (now - sceneSpeechStartMs) / 1000);
-            const estChar = Math.min(layout.cleanText.length - 1, Math.floor(elapsedSec * charsPerSec));
-
-            for (let w = 0; w < layout.words.length; w++) {
-              if (estChar >= layout.words[w].charStart && estChar <= layout.words[w].charEnd) {
-                activeWordIdx = w;
-                const wordLen = Math.max(1, layout.words[w].charEnd - layout.words[w].charStart);
-                localWordProgress = clamp((estChar - layout.words[w].charStart) / wordLen, 0, 1);
-                break;
-              }
-              if (estChar > layout.words[w].charEnd) {
-                activeWordIdx = w;
-                localWordProgress = 1;
-              }
-            }
-          }
-        }
-
-        drawSceneAt(activeIdx, sceneTimeSec, sceneDurationSec, masterElapsedSec, activeWordIdx, localWordProgress);
+        drawSceneAt(activeIdx, sceneTimeSec, sceneDurationSec, masterElapsedSec, 0, 0);
 
         const approxTotalSec = scheduledScenes.length * 3.8 + DBUY_OUTRO_DURATION_SEC;
         const pct = Math.min(89, Math.round(35 + (masterElapsedSec / approxTotalSec) * 54));
@@ -2887,7 +2507,6 @@ interface ScheduledScene {
   startSec: number;
   endSec: number;
   durationSec: number;
-  precalculatedSubtitles?: PrecalcSceneSubtitleLayout;
 }
 
 export async function renderProMotionCommercialVideo(
@@ -3199,16 +2818,7 @@ export async function renderProMotionCommercialVideo(
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Failed to initialize 2D motion graphics canvas.');
 
-    // Pre-calculate subtitle metrics once for all scenes at this exact canvas resolution (0 ctx.measureText in 60fps loop!)
-    const precalculatedSubtitles: PrecalcSceneSubtitleLayout[] = scheduledScenes.map((sc, idx) => {
-      return precalculateSceneSubtitleLayout(
-        ctx,
-        w,
-        h,
-        sc.scene.voiceoverLine || sc.scene.headline,
-        idx
-      );
-    });
+
 
     const drawOutroAt = (outroT: number, outroBlend: number = 1) => {
       renderDBuyBrandedOutroCard(
@@ -3270,8 +2880,7 @@ export async function renderProMotionCommercialVideo(
           particles,
           params.ratingScore || 4.9,
           params.ratingReviewCount || 1280,
-          priceBannerText,
-          precalculatedSubtitles[activeIdx]
+          priceBannerText
         );
         return;
       }
@@ -3449,20 +3058,6 @@ export async function renderProMotionCommercialVideo(
           scaleFactor
         );
       }
-
-      // 5. Zero-Lag Pre-Calculated Word-by-Word Highlighted Subtitles
-      const layout = precalculatedSubtitles[activeIdx];
-      const exitAlpha = clamp((sceneDurationSec - sceneTimeSec) / 0.18, 0, 1);
-      renderZeroLagWordByWordSubtitles(
-        ctx,
-        w,
-        h,
-        layout,
-        activeWordIdx,
-        localWordProgress,
-        exitAlpha,
-        activeAccent
-      );
     };
 
     const outroCrossfadeSec = 0.38;
@@ -3484,49 +3079,13 @@ export async function renderProMotionCommercialVideo(
       }
 
       const sceneTimeSec = Math.max(0, t - current.startSec);
-      const layout = precalculatedSubtitles[current.index];
-      let wordIdx = 0;
-      let wordProgress = 0;
-
-      // Exact AudioBuffer speech-envelope lock when voiceoverAudioBase64 is present (0ms subtitle drift!)
-      const sceneSlots = audioAnchoredWordSlots.filter((slot) => slot.sceneIdx === current.index);
-      if (sceneSlots.length > 0 && layout && layout.words.length > 0) {
-        let matched = sceneSlots[0];
-        if (t >= sceneSlots[sceneSlots.length - 1].endSec) {
-          matched = sceneSlots[sceneSlots.length - 1];
-          wordIdx = Math.min(layout.words.length - 1, matched.wordIdxInScene);
-          wordProgress = 1;
-        } else {
-          for (const slot of sceneSlots) {
-            if (t >= slot.startSec && t <= slot.endSec) {
-              matched = slot;
-              break;
-            }
-            if (t > slot.endSec) {
-              matched = slot;
-            }
-          }
-          wordIdx = Math.min(layout.words.length - 1, matched.wordIdxInScene);
-          wordProgress = clamp(
-            (t - matched.startSec) / Math.max(0.03, matched.endSec - matched.startSec),
-            0,
-            1
-          );
-        }
-      } else if (layout && layout.words.length > 0) {
-        const prog = clamp(sceneTimeSec / Math.max(0.1, current.durationSec), 0, 1);
-        const rawIdx = prog * layout.words.length;
-        wordIdx = Math.min(layout.words.length - 1, Math.floor(rawIdx));
-        wordProgress = rawIdx - wordIdx;
-      }
-
       drawSceneAt(
         current.index,
         sceneTimeSec,
         current.durationSec,
         t,
-        wordIdx,
-        wordProgress
+        0,
+        0
       );
 
       // Smooth Crossfade into Branded 2.5-Second DBuy Outro
@@ -3537,7 +3096,7 @@ export async function renderProMotionCommercialVideo(
       }
     };
 
-    return { canvas, drawFrameAt, drawSceneAt, drawOutroAt, precalculatedSubtitles };
+    return { canvas, drawFrameAt, drawSceneAt, drawOutroAt };
   };
 
   onProgress?.({
@@ -3576,7 +3135,6 @@ export async function renderProMotionCommercialVideo(
         syncedRenderer.canvas,
         TARGET_FPS,
         scheduledScenes,
-        syncedRenderer.precalculatedSubtitles,
         finalAudio.audioBuffer,
         syncedRenderer.drawSceneAt,
         syncedRenderer.drawOutroAt,

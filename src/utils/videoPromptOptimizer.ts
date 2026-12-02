@@ -160,10 +160,10 @@ export function normalizeMotionStyle(
 }
 
 export const MANDATORY_STYLE_MODIFIERS =
-  'high-converting social ad motion graphics, cubic-bezier whip-pan and 3D perspective tilt choreography, volumetric studio light sweep, crisp product silhouette preserved faithfully, 60fps ultra-smooth commercial finish';
+  'high-converting social ad motion graphics, cubic-bezier whip-pan and 3D perspective tilt choreography, volumetric studio light sweep, crisp product silhouette preserved faithfully, 60fps ultra-smooth commercial finish, zero text, zero subtitles, zero watermarks';
 
 export const ENFORCED_NEGATIVE_PROMPT =
-  'static slideshow, slow linear zoom, frozen still frame, distorted product geometry, cluttered background, blurry, low quality';
+  'subtitles, captions, on-screen text, text overlays, letters, words, watermarks, logos, user interface, brand badges, digital stamps, static slideshow, slow linear zoom, frozen still frame, distorted product geometry, cluttered background, blurry, low quality';
 
 export const COMMERCIAL_ASPECT_RATIO_OPTIONS: Array<{
   value: CommercialAspectRatio;
@@ -595,7 +595,7 @@ export function buildCombinedActionVideoPrompt(params: {
     leadSceneMotion
       ? `Motion choreography: ${leadSceneMotion}. `
       : 'Begin with a fluid low-angle 3D gimbal reveal, sweep dramatic commercial studio key lights across the product finish and materials, and glide smoothly into a crisp hero showcase angle. '
-  }Preserve the product's exact shape, proportions, colors, and details faithfully. Real physical lighting shifts, subtle atmospheric depth, zero static slideshow zooming, zero on-screen text or watermarks.`;
+  }Preserve the product's exact shape, proportions, colors, and details faithfully. Real physical lighting shifts, subtle atmospheric depth, zero static slideshow zooming, zero on-screen text, zero subtitles, zero captions, zero watermarks whatsoever.`;
 }
 
 export function getVoiceStylePrompt(

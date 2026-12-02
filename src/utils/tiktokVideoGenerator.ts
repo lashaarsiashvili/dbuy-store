@@ -1683,13 +1683,6 @@ function renderMotionCommercialFrame(
     ctx.fillText(ctaPillText, nextX + ctaPillW / 2, badgeY + badgeH / 2 + 0.5);
   }
 
-  // Synced English Subtitle Pill (voiceoverLine)
-  const voiceCaption = sanitizeCommercialCopy(scene.voiceoverLine || '');
-  const captionFontSize = isLandscape ? 15 : 17;
-  ctx.font = `600 ${captionFontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  const captionLines = voiceCaption ? wrapTextLines(ctx, voiceCaption, contentW - 28, 2) : [];
-  const captionBlockH = captionLines.length > 0 ? captionLines.length * (captionFontSize * 1.35) + 22 : 0;
-
   // Subheadline + Headline metrics
   const subFontSize = isLandscape ? 18 : 21;
   ctx.font = `500 ${subFontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
@@ -1709,7 +1702,6 @@ function renderMotionCommercialFrame(
   let yCursor =
     baseBottomY -
     priceBlockH -
-    (captionBlockH > 0 ? captionBlockH + 12 : 0) -
     subBlockH -
     headBlockH -
     10 +
@@ -1731,31 +1723,6 @@ function renderMotionCommercialFrame(
   for (const line of subLines) {
     ctx.fillText(line, padX, yCursor);
     yCursor += subFontSize * 1.32;
-  }
-
-  // Synced English Subtitle Caption Pill
-  if (captionLines.length > 0) {
-    yCursor += 10;
-    ctx.font = `600 ${captionFontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    const maxLineW = Math.max(...captionLines.map((l) => ctx.measureText(l).width));
-    const pillW = Math.min(contentW, maxLineW + 28);
-    const pillH = captionLines.length * (captionFontSize * 1.35) + 14;
-
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
-    drawRoundedRect(ctx, padX, yCursor, pillW, pillH, 12);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    ctx.fillStyle = '#F8FAFC';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'top';
-    let capY = yCursor + 7;
-    for (const line of captionLines) {
-      ctx.fillText(line, padX + 14, capY);
-      capY += captionFontSize * 1.35;
-    }
   }
 
   ctx.restore();

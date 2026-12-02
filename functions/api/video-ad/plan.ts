@@ -188,7 +188,7 @@ ${
 - Target 22 to 34 words total (3 to 4 crisp, energetic sentences) tailored to a "${voiceTone}" voice delivery.
 - Sound like a viral high-converting social brand ad — natural, vivid, scroll-stopping, and benefit-led.
 - Close with a short urgency CTA mentioning DBuy Store (e.g., "Grab yours today at DBuy Store.").
-- Distribute the spoken lines cleanly across the 4 scenes' "voiceoverLine" fields so word-by-word subtitles stay perfectly synced.
+- Distribute the spoken lines cleanly across the 4 scenes' "voiceoverLine" fields for narration voiceover.
 
 # PART 2: SCENE-BY-SCENE KINETIC TYPOGRAPHY & MOTION CHOREOGRAPHY ("scenes")
 - Output exactly 4 scenes with roles: "hook", "showcase", "benefit", "cta" totaling ~9.6 seconds (followed by a 2.5s DBuy Branded Outro = ~12.1s total).
@@ -202,18 +202,19 @@ ${
     - "whip_pan" (Whip-Pan Snap directional slide with motion blur)
     - "tilt_3d" (3D Perspective Tilt floating showcase card)
     - "light_sweep" (Studio Light Sweep volumetric sheen across surface)
-  * "voiceoverLine": The exact synced spoken phrase for this beat (displayed as bold word-by-word highlighted subtitles).
-  * "visualPrompt": Brief visual direction note for studio backdrop & lighting.
+  * "voiceoverLine": The exact spoken narration phrase for this beat.
+  * "visualPrompt": Brief visual direction note for studio backdrop & lighting (producing pure visual video with ZERO embedded text, subtitles, captions, or watermarks).
 
 # PART 3: CINEMATIC IMAGE-TO-VIDEO PROMPT ("veoPrompt") & MUSIC MOOD ("recommendedMusicMood")
-- "veoPrompt": Write a vivid, cinematic Image-to-Video prompt for Google Veo (${aspectRatio} vertical commercial) animating the exact hero product from the input photo: smooth 3D camera orbit, dramatic studio rim lighting, subtle light rays and physical motion showcasing the real product cleanly without distorted text or watermarks.
+- "veoPrompt": Write a vivid, cinematic Image-to-Video prompt for Google Veo (${aspectRatio} vertical commercial) animating the exact hero product from the input photo: smooth 3D camera orbit, dramatic studio rim lighting, subtle light rays and physical motion showcasing the real product cleanly without any embedded text, subtitles, captions, watermarks, or on-screen text overlays whatsoever.
 - "recommendedMusicMood": Choose the single best matching background music mood from ONLY ["upbeat_tech", "modern_corporate", "chill_lofi", "luxury_ambient"].
 
 # PART 4: ACCENT COLOR ("accentColorHex")
 - Pick one clean vibrant hex color (e.g., "#0D92FF", "#38BDF8", "#F97316", "#10B981", "#A855F7") that harmonizes with the product photos for ambient glow and kinetic badges.
 
 # STRICT NEGATIVE CONSTRAINTS
-- NEVER include meta-instructions, prompt labels, voice/accent names, SKUs, dimensions, or shipping boilerplate inside "fullVoiceoverScript", "calloutBadge", or scene subtitles.
+- NEVER include meta-instructions, prompt labels, voice/accent names, SKUs, dimensions, or shipping boilerplate inside "fullVoiceoverScript", "calloutBadge", or scene descriptions.
+- NEVER include any embedded text, subtitles, captions, on-screen text, watermarks, logos, letters, or words in "veoPrompt" or scene visual prompts.
 - NEVER output words like "voiceover", "American English", "British English", "commercial", or "studio lighting" inside spoken copy.
 
 # PRODUCT INPUT DATA
