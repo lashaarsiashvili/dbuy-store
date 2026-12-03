@@ -5779,9 +5779,31 @@ app.post('/api/products', (req, res) => {
     storeDb.lastUpdated = new Date().toISOString();
     saveStoreDatabase();
     syncCatalogToInitialProducts(storeDb.products);
-    res.json({ success: true, product: body });
+    res.json({ success: true, product: idx >= 0 ? storeDb.products[idx] : body });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to save product' });
+  }
+});
+
+app.put('/api/products', (req, res) => {
+  try {
+    const body = req.body;
+    if (!body || !body.id) {
+      res.status(400).json({ success: false, error: 'Product ID is required' });
+      return;
+    }
+    const idx = storeDb.products.findIndex((p: any) => p.id === body.id);
+    if (idx >= 0) {
+      storeDb.products[idx] = { ...storeDb.products[idx], ...body };
+    } else {
+      storeDb.products.unshift(body);
+    }
+    storeDb.lastUpdated = new Date().toISOString();
+    saveStoreDatabase();
+    syncCatalogToInitialProducts(storeDb.products);
+    res.json({ success: true, product: idx >= 0 ? storeDb.products[idx] : body });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to update product' });
   }
 });
 
@@ -5820,6 +5842,26 @@ app.get('/api/products', (req, res) => {
       };
     });
 
+    const allReviews = readLocalProductReviews();
+    const reviewSummaries: Record<string, { count: number; averageRating: number }> = {};
+    const buckets: Record<string, { sum: number; count: number }> = {};
+    for (const r of allReviews) {
+      const pid = String(r?.product_id || '').trim();
+      const rating = Number(r?.rating) || 0;
+      if (!pid || rating <= 0) continue;
+      if (!buckets[pid]) buckets[pid] = { sum: 0, count: 0 };
+      buckets[pid].sum += rating;
+      buckets[pid].count += 1;
+    }
+    for (const [pid, { sum, count }] of Object.entries(buckets)) {
+      if (count > 0) {
+        reviewSummaries[pid] = {
+          count,
+          averageRating: Math.round((sum / count) * 10) / 10,
+        };
+      }
+    }
+
     res.json({
       success: true,
       count: mappedItems.length,
@@ -5827,6 +5869,7 @@ app.get('/api/products', (req, res) => {
       products: mappedItems,
       results: mappedItems,
       product_views: serverAnalytics.productViews || {},
+      review_summaries: reviewSummaries,
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to fetch products' });
@@ -7742,7 +7785,7 @@ function summarizeLocalReviews(list: StoredReviewRow[]) {
   const averageRating =
     totalCount > 0
       ? Math.round((list.reduce((s, r) => s + r.rating, 0) / totalCount) * 10) / 10
-      : 5.0;
+      : 0;
   return { totalCount, averageRating };
 }
 
@@ -7766,11 +7809,33 @@ app.get('/api/reviews', (req, res) => {
     (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
   );
   const { totalCount, averageRating } = summarizeLocalReviews(sorted);
+
+  const summaries: Record<string, { count: number; averageRating: number }> = {};
+  const buckets: Record<string, { sum: number; count: number }> = {};
+  const sourceForSummary = productId ? sorted : all;
+  for (const r of sourceForSummary) {
+    const pid = String(r?.product_id || '').trim();
+    const rating = Number(r?.rating) || 0;
+    if (!pid || rating <= 0) continue;
+    if (!buckets[pid]) buckets[pid] = { sum: 0, count: 0 };
+    buckets[pid].sum += rating;
+    buckets[pid].count += 1;
+  }
+  for (const [pid, { sum, count }] of Object.entries(buckets)) {
+    if (count > 0) {
+      summaries[pid] = {
+        count,
+        averageRating: Math.round((sum / count) * 10) / 10,
+      };
+    }
+  }
+
   res.json({
     success: true,
     reviews: sorted,
     totalCount,
     averageRating,
+    summaries,
   });
 });
 

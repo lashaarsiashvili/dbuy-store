@@ -6,19 +6,12 @@ import { getProductImage } from '../utils/imageResolver';
 import { CachedImage } from './CachedImage';
 import { getProductTitle } from '../utils/productLanguage';
 import { getEstimateForProduct } from '../utils/deliveryEstimate';
+import { resolveProductRating, formatReviewCountExact } from '../utils/productRating';
 
 interface ProductCardProps {
   product: Product;
   index?: number;
 }
-
-const formatReviewCount = (count?: number): string => {
-  if (!count || count <= 0) return '124';
-  if (count >= 1000) {
-    return `${(count / 1000).toFixed(1)}k`;
-  }
-  return String(count);
-};
 
 export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const {
@@ -31,6 +24,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
     toggleWishlist,
     visitorCountryCode,
     visitorCountryFlag,
+    reviewSummaries,
   } = useStore();
 
   const [justAdded, setJustAdded] = useState(false);
@@ -97,8 +91,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
     return null;
   };
 
-  const ratingValue = product.rating ?? 4.8;
-  const reviewsText = formatReviewCount(product.reviewsCount);
+  const resolvedRating = resolveProductRating(product, {
+    reviewSummary: reviewSummaries[String(product.id)],
+  });
 
   return (
     <div
@@ -170,22 +165,31 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           </h3>
 
           {/* Star Rating & Review Count */}
-          <div className="product-card-rating flex items-center gap-1.5 mt-1.5">
-            <div className="flex items-center gap-0.5">
-              {[1, 2, 3, 4, 5].map((starIdx) => (
-                <Star
-                  key={starIdx}
-                  className={`w-3.5 h-3.5 ${
-                    starIdx <= Math.round(ratingValue)
-                      ? 'fill-[#FBBF24] text-[#FBBF24]'
-                      : 'fill-slate-200 text-slate-200'
-                  }`}
-                />
-              ))}
-            </div>
-            <span className="text-[11.5px] font-medium text-[#64748B] dark:text-slate-400 tabular-nums">
-              {ratingValue.toFixed(1)} ({reviewsText})
-            </span>
+          <div className="product-card-rating flex items-center gap-1.5 mt-1.5 min-h-[18px]">
+            {resolvedRating.hasRating ? (
+              <>
+                <div className="flex items-center gap-0.5">
+                  {[1, 2, 3, 4, 5].map((starIdx) => (
+                    <Star
+                      key={starIdx}
+                      className={`w-3.5 h-3.5 ${
+                        starIdx <= Math.round(resolvedRating.rating)
+                          ? 'fill-[#FBBF24] text-[#FBBF24]'
+                          : 'fill-slate-200 dark:fill-slate-700 text-slate-200 dark:text-slate-700'
+                      }`}
+                    />
+                  ))}
+                </div>
+                <span className="text-[11.5px] font-medium text-[#64748B] dark:text-slate-400 tabular-nums">
+                  {resolvedRating.rating.toFixed(1)}
+                  {resolvedRating.count > 0 ? ` (${formatReviewCountExact(resolvedRating.count)})` : ''}
+                </span>
+              </>
+            ) : (
+              <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                {language === 'ka' ? 'ჯერ შეფასებები არ არის' : 'No reviews yet'}
+              </span>
+            )}
           </div>
 
           {/* Price Row */}

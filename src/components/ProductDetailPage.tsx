@@ -17,6 +17,8 @@ import {
   getEstimatedArrivalDateRange,
   getLocalizedCountryName,
 } from '../utils/deliveryEstimate';
+import { ProductCard } from './ProductCard';
+import { resolveProductRating, formatReviewCountExact } from '../utils/productRating';
 import { 
   Star, 
   ShoppingCart, 
@@ -82,6 +84,7 @@ export const ProductDetailPage: React.FC = () => {
     isAdmin,
     visitorCountryCode,
     visitorCountryFlag,
+    reviewSummaries,
   } = useStore();
 
   const [activeImageIndex, setActiveImageIndex] = useState(0);
@@ -118,7 +121,7 @@ export const ProductDetailPage: React.FC = () => {
   }, [deliveryEstimate.minDays, deliveryEstimate.maxDays, language]);
 
   // Synchronized reviews state matching the Customer Reviews section below
-  const [reviewsState, setReviewsState] = useState<{ count: number; avgRating: number }>({ count: 1, avgRating: 5.0 });
+  const [reviewsState, setReviewsState] = useState<{ count: number; avgRating: number }>({ count: 0, avgRating: 0 });
 
   // Strictly manual zoom & Lightbox state (Default state is static 1x)
   const [isLightboxOpen, setIsLightboxOpen] = useState(false);
@@ -155,17 +158,25 @@ export const ProductDetailPage: React.FC = () => {
       
       incrementProductViews(product.id);
 
-      // Synchronize reviews state with reviewService
+      // Synchronize reviews state with reviewService + saved product ratings
       try {
         const revs = reviewService.getProductReviews(product.id, product);
-        if (revs && revs.length > 0) {
-          const avg = revs.reduce((sum, r) => sum + r.rating, 0) / revs.length;
-          setReviewsState({ count: revs.length, avgRating: avg });
-        } else {
-          setReviewsState({ count: product.reviewsCount ?? 0, avgRating: product.rating ?? 5.0 });
-        }
-      } catch (e) {
-        setReviewsState({ count: product.reviewsCount ?? 0, avgRating: product.rating ?? 5.0 });
+        const resolved = resolveProductRating(product, {
+          reviews: revs,
+          reviewSummary: reviewSummaries[String(product.id)],
+        });
+        setReviewsState({
+          count: resolved.hasRating ? resolved.count : 0,
+          avgRating: resolved.hasRating ? resolved.rating : 0,
+        });
+      } catch {
+        const resolved = resolveProductRating(product, {
+          reviewSummary: reviewSummaries[String(product.id)],
+        });
+        setReviewsState({
+          count: resolved.hasRating ? resolved.count : 0,
+          avgRating: resolved.hasRating ? resolved.rating : 0,
+        });
       }
     }
     return () => {
@@ -828,28 +839,50 @@ export const ProductDetailPage: React.FC = () => {
         <div className="lg:col-span-6 xl:col-span-6 space-y-6">
           <div>
             {/* Category & Rating */}
-            <div className="flex items-center space-x-3 mb-2.5">
+            <div className="flex flex-wrap items-center gap-3 mb-2.5">
               <span className="px-3 py-1 text-xs font-black uppercase tracking-wider rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-100 dark:border-blue-900/60">
                 {product.category}
               </span>
-              <div className="flex items-center space-x-1.5 text-xs text-slate-700 dark:text-slate-300 font-bold">
-                <div className="flex items-center text-amber-400">
-                  {[...Array(5)].map((_, i) => (
-                    <Star
-                      key={i}
-                      className={`w-4 h-4 ${
-                        i < Math.floor(reviewsState.avgRating)
-                          ? 'fill-amber-400 text-amber-400'
-                          : 'fill-slate-200 dark:fill-slate-800 text-slate-200 dark:text-slate-800 dark:text-slate-100'
-                      }`}
-                    />
-                  ))}
-                </div>
-                <span>{reviewsState.avgRating.toFixed(1)}</span>
-                <span className="text-slate-400 font-normal">
-                  ({reviewsState.count} {language === 'ka' ? 'შეფასება' : 'reviews'})
-                </span>
-              </div>
+              {(() => {
+                const headerResolved =
+                  reviewsState.avgRating > 0
+                    ? { hasRating: true, rating: reviewsState.avgRating, count: reviewsState.count }
+                    : resolveProductRating(product, { reviewSummary: reviewSummaries[String(product.id)] });
+                if (!headerResolved.hasRating) {
+                  return (
+                    <span className="text-xs font-semibold text-slate-400 dark:text-slate-500">
+                      {language === 'ka' ? 'ჯერ შეფასებები არ არის' : 'No reviews yet'}
+                    </span>
+                  );
+                }
+                return (
+                  <div className="flex items-center space-x-1.5 text-xs text-slate-700 dark:text-slate-300 font-bold">
+                    <div className="flex items-center text-amber-400">
+                      {[...Array(5)].map((_, i) => (
+                        <Star
+                          key={i}
+                          className={`w-4 h-4 ${
+                            i < Math.round(headerResolved.rating)
+                              ? 'fill-amber-400 text-amber-400'
+                              : 'fill-slate-200 dark:fill-slate-800 text-slate-200 dark:text-slate-800'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <span>{headerResolved.rating.toFixed(1)}</span>
+                    {headerResolved.count > 0 && (
+                      <span className="text-slate-400 font-normal">
+                        ({formatReviewCountExact(headerResolved.count)}{' '}
+                        {language === 'ka'
+                          ? 'შეფასება'
+                          : headerResolved.count === 1
+                          ? 'review'
+                          : 'reviews'})
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Product Title */}
@@ -1169,36 +1202,9 @@ export const ProductDetailPage: React.FC = () => {
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
-            {relatedProducts.map(rel => {
-              const relTitle = (language === 'ka' && rel.titleKa) ? rel.titleKa : rel.title;
-              return (
-                <div
-                  key={rel.id}
-                  onClick={() => navigateToProduct(rel.id)}
-                  className="group bg-white dark:bg-slate-900 rounded-2xl border border-slate-200/80 dark:border-slate-800 p-3 flex flex-col justify-between hover:shadow-xl transition-all cursor-pointer"
-                >
-                  <div
-                    className="product-card-image-wrapper relative aspect-square rounded-xl bg-[#ffffff] dark:bg-[#ffffff] opacity-100 dark:opacity-100 brightness-100 dark:brightness-100 overflow-hidden mb-3 flex items-center justify-center"
-                    style={{ backgroundColor: '#ffffff' }}
-                  >
-                    <CachedImage
-                      src={getProductImage(rel)}
-                      alt={relTitle}
-                      referrerPolicy="no-referrer"
-                      className="product-card-img w-full h-full object-contain p-2 group-hover:scale-105 transition-transform duration-300 opacity-100 dark:opacity-100 brightness-100 dark:brightness-100 mix-blend-normal dark:mix-blend-normal"
-                    />
-                  </div>
-                  <div>
-                    <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors line-clamp-1">
-                      {relTitle}
-                    </h4>
-                    <p className="text-xs font-black text-slate-900 dark:text-slate-100 mt-1">
-                      {formatPrice(rel.price)}
-                    </p>
-                  </div>
-                </div>
-              );
-            })}
+            {relatedProducts.map(rel => (
+              <ProductCard key={rel.id} product={rel} />
+            ))}
           </div>
         </div>
       )}

@@ -9,6 +9,7 @@ import { parseImages, parseVariants } from '../utils/productParsing';
 import { StorefrontVariantSelector, VariantSelectionPayload } from './ProductVariants';
 import { getVariantDisplayImage } from '../utils/variantUtils';
 import { getEstimateForProduct, getLocalizedCountryName } from '../utils/deliveryEstimate';
+import { resolveProductRating, formatReviewCountExact } from '../utils/productRating';
 import { 
   X, 
   Star, 
@@ -44,6 +45,7 @@ export const QuickViewModal: React.FC = () => {
     isAdmin,
     visitorCountryCode,
     visitorCountryFlag,
+    reviewSummaries,
   } = useStore();
 
   const [quantity, setQuantity] = useState(1);
@@ -496,15 +498,33 @@ export const QuickViewModal: React.FC = () => {
           <div className="lg:col-span-6 p-6 sm:p-7 flex flex-col justify-between space-y-6 bg-white dark:bg-slate-900">
             <div className="space-y-4">
               {/* Category & Rating */}
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-extrabold uppercase tracking-wider text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/60 px-2.5 py-1 rounded-md border border-blue-100 dark:border-blue-900/60">
                   {quickViewProduct.category}
                 </span>
-                <div className="flex items-center space-x-1 text-xs font-bold text-slate-800 dark:text-slate-200 bg-amber-50 dark:bg-amber-950/60 px-2.5 py-1 rounded-md border border-amber-100 dark:border-amber-900/60">
-                  <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                  <span>{(quickViewProduct.rating ?? 5.0).toFixed(1)}</span>
-                  <span className="text-slate-400 font-normal">{t('quickView.reviewsCount', { count: quickViewProduct.reviewsCount ?? 1 })}</span>
-                </div>
+                {(() => {
+                  const quickRating = resolveProductRating(quickViewProduct, {
+                    reviewSummary: reviewSummaries[String(quickViewProduct.id)],
+                  });
+                  if (!quickRating.hasRating) {
+                    return (
+                      <span className="text-xs font-semibold text-slate-400 dark:text-slate-500">
+                        {language === 'ka' ? 'ჯერ შეფასებები არ არის' : 'No reviews yet'}
+                      </span>
+                    );
+                  }
+                  return (
+                    <div className="flex items-center space-x-1 text-xs font-bold text-slate-800 dark:text-slate-200 bg-amber-50 dark:bg-amber-950/60 px-2.5 py-1 rounded-md border border-amber-100 dark:border-amber-900/60">
+                      <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
+                      <span>{quickRating.rating.toFixed(1)}</span>
+                      {quickRating.count > 0 && (
+                        <span className="text-slate-400 font-normal">
+                          ({formatReviewCountExact(quickRating.count)})
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Title */}

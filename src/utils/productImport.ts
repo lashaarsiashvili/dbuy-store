@@ -203,8 +203,8 @@ export function convertPayhipRowsToProducts(rows: Record<string, string>[]): Pro
       images: additionalImages,
       description,
       features,
-      rating: 5.0,
-      reviewsCount: Math.floor(Math.random() * 20) + 5,
+      rating: Number(mapped['rating']) > 0 ? Number(mapped['rating']) : 0,
+      reviewsCount: Number(mapped['reviewscount'] || mapped['reviews_count']) > 0 ? Number(mapped['reviewscount'] || mapped['reviews_count']) : 0,
       badge: origPrice ? 'Sale' : undefined,
     };
   });

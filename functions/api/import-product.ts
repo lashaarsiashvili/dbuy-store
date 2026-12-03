@@ -232,6 +232,8 @@ export async function onRequestPost(context: any) {
             sourceUrl: targetUrl || preParsed.sourceUrl || '',
             marketplace: platform,
             reviews: Array.isArray(preParsed.reviews) ? preParsed.reviews : [],
+            ...(typeof preParsed.amazonRating === 'number' ? { amazonRating: preParsed.amazonRating } : {}),
+            ...(typeof preParsed.amazonReviewsCount === 'number' ? { amazonReviewsCount: preParsed.amazonReviewsCount } : {}),
             reviewSectionHtml: typeof preParsed.reviewSectionHtml === 'string' ? preParsed.reviewSectionHtml : undefined,
           }
         : parsePlatformHtml(platform, htmlContent, targetUrl);

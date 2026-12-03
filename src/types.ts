@@ -88,6 +88,8 @@ export interface Product {
   description_ka?: string;
   rating: number;
   reviewsCount: number;
+  amazonRating?: number;
+  amazonReviewsCount?: number;
   features?: string[] | null;
   features_en?: string[] | null;
   features_ka?: string[] | null;

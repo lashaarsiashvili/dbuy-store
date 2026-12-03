@@ -1,5 +1,6 @@
 import type { Product } from '../types';
 import { normalizeProductArrays } from '../utils/productParsing';
+import type { ProductReviewSummary } from '../utils/productRating';
 
 const API_BASE = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL)
   ? String(import.meta.env.VITE_API_URL).replace(/\/+$/, '')
@@ -8,7 +9,7 @@ const API_URL = `${API_BASE}/api/products`;
 
 export const ProductsManager = {
   // Fetch all products without pagination or artificial item limits (or pass limit/offset for pagination)
-  async getProducts(limit?: number, offset?: number): Promise<{ products: Product[]; total: number }> {
+  async getProducts(limit?: number, offset?: number): Promise<{ products: Product[]; total: number; reviewSummaries?: Record<string, ProductReviewSummary> }> {
     // 1. Primary: fetch product catalog with optional limit & offset from /api/products
     try {
       const queryParams = new URLSearchParams();
@@ -26,6 +27,10 @@ export const ProductsManager = {
         const total = typeof data?.total === 'number' ? data.total : (Array.isArray(list) ? list.length : 0);
         if (Array.isArray(list)) {
           const viewsMap: Record<string, number> = data?.product_views || {};
+          const reviewSummaries: Record<string, ProductReviewSummary> | undefined =
+            data?.review_summaries && typeof data.review_summaries === 'object'
+              ? data.review_summaries
+              : undefined;
           const normalized = list.map(p => {
             const parsed = normalizeProductArrays(p);
             const fromMap = viewsMap[String(parsed.id)] ?? (parsed.customSlug ? viewsMap[String(parsed.customSlug)] : undefined);
@@ -36,7 +41,8 @@ export const ProductsManager = {
           });
           return {
             products: normalized,
-            total
+            total,
+            ...(reviewSummaries ? { reviewSummaries } : {}),
           };
         }
       }

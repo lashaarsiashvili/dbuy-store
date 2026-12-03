@@ -362,6 +362,22 @@ export const onRequest: PagesFunction<any> = async (context) => {
           if (p.slug) viewsMap[String(p.slug)] = resolvedViews;
         }
 
+        let parsedMeta: Record<string, any> | undefined = undefined;
+        if (p.metadata && typeof p.metadata === 'string') {
+          try { parsedMeta = JSON.parse(p.metadata); } catch {}
+        } else if (p.metadata && typeof p.metadata === 'object') {
+          parsedMeta = p.metadata;
+        }
+
+        const savedAmazonRatingRaw = Number(
+          p.amazonRating ?? p.amazon_rating ?? parsedMeta?.amazonRating ?? parsedMeta?.amazon_rating ?? 0
+        );
+        const savedAmazonCountRaw = Number(
+          p.amazonReviewsCount ?? p.amazon_reviews_count ?? parsedMeta?.amazonReviewsCount ?? parsedMeta?.amazon_reviews_count ?? 0
+        );
+        const storedRatingRaw = Number(p.rating ?? 0);
+        const storedReviewsCountRaw = Number(p.reviewsCount ?? p.reviews_count ?? p.review_count ?? 0);
+
         return {
           ...p,
           id: String(p.id),
@@ -384,9 +400,60 @@ export const onRequest: PagesFunction<any> = async (context) => {
           image_path: primaryImg,
           images: imagesArr,
           variants: variantsArr,
+          ...(parsedMeta ? { metadata: parsedMeta } : {}),
+          rating: Number.isFinite(storedRatingRaw) ? storedRatingRaw : 0,
+          reviewsCount: Number.isFinite(storedReviewsCountRaw) ? storedReviewsCountRaw : 0,
+          ...(Number.isFinite(savedAmazonRatingRaw) && savedAmazonRatingRaw > 0 && savedAmazonRatingRaw <= 5
+            ? { amazonRating: Math.round(savedAmazonRatingRaw * 10) / 10 }
+            : {}),
+          ...(Number.isFinite(savedAmazonCountRaw) && savedAmazonCountRaw > 0
+            ? { amazonReviewsCount: Math.round(savedAmazonCountRaw) }
+            : {}),
           createdAt: p.createdAt || p.created_at || new Date().toISOString(),
         };
       });
+
+      // Read-only aggregation of product_reviews counts & average ratings
+      const reviewSummariesMap: Record<string, { count: number; averageRating: number }> = {};
+      try {
+        const revAgg = await env.DB.prepare(
+          'SELECT product_id, COUNT(*) AS review_count, AVG(rating) AS avg_rating FROM product_reviews GROUP BY product_id'
+        ).all();
+        if (Array.isArray(revAgg?.results)) {
+          for (const row of revAgg.results) {
+            const pid = String(row?.product_id || '').trim();
+            const cnt = Number(row?.review_count) || 0;
+            const avg = Number(row?.avg_rating) || 0;
+            if (pid && cnt > 0 && avg > 0) {
+              reviewSummariesMap[pid] = {
+                count: cnt,
+                averageRating: Math.round(avg * 10) / 10,
+              };
+            }
+          }
+        }
+      } catch {}
+
+      // Read-only merge of saved Amazon rating metadata from store_kv (if present)
+      try {
+        const ratingsKv = await env.DB.prepare("SELECT value FROM store_kv WHERE key = 'product_ratings'").first();
+        if (ratingsKv?.value) {
+          const ratingsMap = typeof ratingsKv.value === 'string' ? JSON.parse(ratingsKv.value) : ratingsKv.value;
+          if (ratingsMap && typeof ratingsMap === 'object') {
+            for (const prod of products) {
+              const savedMeta = ratingsMap[String(prod.id)];
+              if (savedMeta && typeof savedMeta === 'object') {
+                if (!prod.amazonRating && Number(savedMeta.amazonRating) > 0 && Number(savedMeta.amazonRating) <= 5) {
+                  prod.amazonRating = Math.round(Number(savedMeta.amazonRating) * 10) / 10;
+                }
+                if (!prod.amazonReviewsCount && Number(savedMeta.amazonReviewsCount) > 0) {
+                  prod.amazonReviewsCount = Math.round(Number(savedMeta.amazonReviewsCount));
+                }
+              }
+            }
+          }
+        }
+      } catch {}
 
       // Sort newest first
       products.sort((a: any, b: any) => {
@@ -402,6 +469,7 @@ export const onRequest: PagesFunction<any> = async (context) => {
         products,
         results: products,
         product_views: viewsMap,
+        review_summaries: reviewSummariesMap,
       }, 200, true);
     }
 
@@ -470,6 +538,27 @@ export const onRequest: PagesFunction<any> = async (context) => {
         const variantsJsonVal = JSON.stringify(variantsArr);
         const nowIso = new Date().toISOString();
 
+        const ratingValRaw = Number(product.rating ?? 0);
+        const ratingVal = Number.isFinite(ratingValRaw) && ratingValRaw > 0 && ratingValRaw <= 5
+          ? Math.round(ratingValRaw * 10) / 10
+          : 0;
+        const reviewsCountValRaw = Number(product.reviewsCount ?? product.reviews_count ?? product.review_count ?? 0);
+        const reviewsCountVal = Number.isFinite(reviewsCountValRaw) && reviewsCountValRaw > 0
+          ? Math.round(reviewsCountValRaw)
+          : 0;
+        const amazonRatingValRaw = Number(
+          product.amazonRating ?? product.amazon_rating ?? product.metadata?.amazonRating ?? 0
+        );
+        const amazonRatingVal = Number.isFinite(amazonRatingValRaw) && amazonRatingValRaw > 0 && amazonRatingValRaw <= 5
+          ? Math.round(amazonRatingValRaw * 10) / 10
+          : 0;
+        const amazonCountValRaw = Number(
+          product.amazonReviewsCount ?? product.amazon_reviews_count ?? product.metadata?.amazonReviewsCount ?? 0
+        );
+        const amazonCountVal = Number.isFinite(amazonCountValRaw) && amazonCountValRaw > 0
+          ? Math.round(amazonCountValRaw)
+          : 0;
+
         // Dictionary of all possible candidate values mapped to standard SQLite column names
         const candidateMap: Record<string, any> = {
           id: id,
@@ -487,6 +576,20 @@ export const onRequest: PagesFunction<any> = async (context) => {
           stock: stockVal,
           views: viewsVal,
           badge: badgeVal,
+          rating: ratingVal,
+          reviews_count: reviewsCountVal,
+          review_count: reviewsCountVal,
+          reviewscount: reviewsCountVal,
+          amazon_rating: amazonRatingVal,
+          amazonrating: amazonRatingVal,
+          amazon_reviews_count: amazonCountVal,
+          amazonreviewscount: amazonCountVal,
+          metadata: product.metadata
+            ? (typeof product.metadata === 'string' ? product.metadata : JSON.stringify(product.metadata))
+            : '',
+          specs: Array.isArray(product.specs)
+            ? JSON.stringify(product.specs)
+            : (typeof product.specs === 'string' ? product.specs : '[]'),
           image: primaryImg,
           imageurl: primaryImg,
           image_url: primaryImg,
@@ -582,6 +685,10 @@ export const onRequest: PagesFunction<any> = async (context) => {
           category: categoryVal,
           stock: stockVal,
           badge: badgeVal,
+          rating: ratingVal,
+          reviewsCount: reviewsCountVal,
+          ...(amazonRatingVal > 0 ? { amazonRating: amazonRatingVal } : {}),
+          ...(amazonCountVal > 0 ? { amazonReviewsCount: amazonCountVal } : {}),
           imageUrl: primaryImg,
           image: primaryImg,
           images: imagesArr,
@@ -594,6 +701,34 @@ export const onRequest: PagesFunction<any> = async (context) => {
           createdAt: nowIso,
         });
       }
+
+      // Persist authentic Amazon rating metadata for saved products into store_kv (if table exists)
+      // without touching any unrelated products
+      try {
+        const amazonRatedEntries = savedProducts.filter(
+          (sp: any) => (Number(sp.amazonRating) > 0) || (Number(sp.amazonReviewsCount) > 0)
+        );
+        if (amazonRatedEntries.length > 0) {
+          let existingRatingsMap: Record<string, any> = {};
+          const kvRow = await env.DB.prepare("SELECT value FROM store_kv WHERE key = 'product_ratings'").first().catch(() => null);
+          if (kvRow?.value) {
+            try {
+              const parsedKv = typeof kvRow.value === 'string' ? JSON.parse(kvRow.value) : kvRow.value;
+              if (parsedKv && typeof parsedKv === 'object') existingRatingsMap = parsedKv;
+            } catch {}
+          }
+          for (const sp of amazonRatedEntries) {
+            existingRatingsMap[String(sp.id)] = {
+              ...(Number(sp.amazonRating) > 0 ? { amazonRating: sp.amazonRating } : {}),
+              ...(Number(sp.amazonReviewsCount) > 0 ? { amazonReviewsCount: sp.amazonReviewsCount } : {}),
+            };
+          }
+          await env.DB.prepare(`
+            INSERT INTO store_kv (key, value) VALUES ('product_ratings', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+          `).bind(JSON.stringify(existingRatingsMap)).run().catch(() => {});
+        }
+      } catch {}
 
       // Also keep store_kv synced if table exists
       try {

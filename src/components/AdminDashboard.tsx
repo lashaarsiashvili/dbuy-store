@@ -19,6 +19,7 @@ import {
   ScrapedProductData,
   stripAlibabaSuffix,
   extractReviewsOnlyFromHtml,
+  extractAmazonRatingSummaryFromHtml,
   resolveAmazonUrlOrAsinFromProduct,
   normalizeAmazonUrlOrAsinInput,
   rememberProductAmazonUrl,
@@ -112,6 +113,7 @@ export const AdminDashboard: React.FC = () => {
     addProduct,
     bulkImportProducts,
     updateProduct,
+    patchProduct,
     publishProductGlobally,
     deleteProduct,
     orders,
@@ -483,8 +485,76 @@ export const AdminDashboard: React.FC = () => {
     duplicateCount: number;
     totalCount: number;
     averageRating: number;
+    amazonRating?: number;
+    amazonReviewsCount?: number;
     reviews: ExtractedProductReview[];
   } | null>(null);
+
+  const syncImportedRatingToProduct = async (
+    prod: Product,
+    ratingSummary: { amazonRating?: number; amazonReviewsCount?: number },
+    reviewStats: { totalCount: number; averageRating: number }
+  ) => {
+    const nextAmazonRating =
+      typeof ratingSummary.amazonRating === 'number' && ratingSummary.amazonRating > 0
+        ? Math.round(ratingSummary.amazonRating * 10) / 10
+        : typeof prod.amazonRating === 'number' && prod.amazonRating > 0
+        ? Math.round(prod.amazonRating * 10) / 10
+        : undefined;
+
+    const existingAmazonCount =
+      typeof prod.amazonReviewsCount === 'number' && prod.amazonReviewsCount > 0
+        ? prod.amazonReviewsCount
+        : 0;
+    const incomingAmazonCount =
+      typeof ratingSummary.amazonReviewsCount === 'number' && ratingSummary.amazonReviewsCount > 0
+        ? ratingSummary.amazonReviewsCount
+        : 0;
+    const nextAmazonCount = Math.max(incomingAmazonCount, existingAmazonCount, reviewStats.totalCount);
+
+    const nextRating =
+      typeof nextAmazonRating === 'number'
+        ? nextAmazonRating
+        : reviewStats.totalCount > 0 && reviewStats.averageRating > 0
+        ? Math.round(reviewStats.averageRating * 10) / 10
+        : Number(prod.rating) || 0;
+
+    const nextReviewsCount = Math.max(
+      nextAmazonCount,
+      reviewStats.totalCount,
+      Number(prod.reviewsCount) || 0
+    );
+
+    const metaPatch: Record<string, any> = {
+      ...(prod.metadata && typeof prod.metadata === 'object' ? prod.metadata : {}),
+    };
+    if (typeof nextAmazonRating === 'number') metaPatch.amazonRating = nextAmazonRating;
+    if (nextAmazonCount > 0) metaPatch.amazonReviewsCount = nextAmazonCount;
+
+    const patch: Partial<Product> = {
+      ...(typeof nextAmazonRating === 'number' ? { amazonRating: nextAmazonRating } : {}),
+      ...(nextAmazonCount > 0 ? { amazonReviewsCount: nextAmazonCount } : {}),
+      rating: nextRating,
+      reviewsCount: nextReviewsCount,
+      metadata: metaPatch,
+    };
+
+    await patchProduct(prod.id, patch);
+
+    setImportReviewsProduct((prev) =>
+      prev && prev.id === prod.id ? { ...prev, ...patch } : prev
+    );
+    setEditingProduct((prev) =>
+      prev && prev.id === prod.id ? { ...prev, ...patch } : prev
+    );
+    if (editingProduct && editingProduct.id === prod.id) {
+      setProdForm((prev) => ({
+        ...prev,
+        ...(typeof nextAmazonRating === 'number' ? { amazonRating: nextAmazonRating } : {}),
+        ...(nextAmazonCount > 0 ? { amazonReviewsCount: nextAmazonCount } : {}),
+      }));
+    }
+  };
 
   const openCompactReviewImporterModal = async (
     prod: Product,
@@ -537,6 +607,14 @@ export const AdminDashboard: React.FC = () => {
           response.ok && resData?.success && Array.isArray(resData?.data?.reviews)
             ? resData.data.reviews
             : [];
+        const fetchedAmazonRating =
+          typeof resData?.data?.amazonRating === 'number' && resData.data.amazonRating > 0
+            ? resData.data.amazonRating
+            : undefined;
+        const fetchedAmazonCount =
+          typeof resData?.data?.amazonReviewsCount === 'number' && resData.data.amazonReviewsCount > 0
+            ? resData.data.amazonReviewsCount
+            : undefined;
 
         if (fetchedReviews.length > 0) {
           rememberProductAmazonUrl(prod.id, resolvedAmazon.amazonUrl);
@@ -544,6 +622,11 @@ export const AdminDashboard: React.FC = () => {
             prod.id,
             fetchedReviews,
             prod.title || prod.name
+          );
+          await syncImportedRatingToProduct(
+            prod,
+            { amazonRating: fetchedAmazonRating, amazonReviewsCount: fetchedAmazonCount },
+            stats
           );
 
           if (stats.addedCount > 0) {
@@ -565,6 +648,15 @@ export const AdminDashboard: React.FC = () => {
             );
             return;
           }
+        }
+
+        if (fetchedAmazonRating) {
+          const existingStats = await reviewService.fetchProductReviews(prod.id, prod.title || prod.name);
+          await syncImportedRatingToProduct(
+            prod,
+            { amazonRating: fetchedAmazonRating, amazonReviewsCount: fetchedAmazonCount },
+            existingStats
+          );
         }
 
         // Automatic fetching returned 0 reviews or was bot-blocked -> open compact fallback modal
@@ -640,13 +732,17 @@ export const AdminDashboard: React.FC = () => {
       }
 
       let extractedReviews: ExtractedProductReview[] = [];
+      let extractedRatingSummary: { amazonRating?: number; amazonReviewsCount?: number } = {};
 
       // Case 1: HTML source code (Ctrl+U) was provided
       if (effectiveHtml) {
-        // 1A: Client-side extraction using the exact same Amazon review parser
+        // 1A: Extract overall Amazon star rating & total ratings count if present in HTML
+        extractedRatingSummary = extractAmazonRatingSummaryFromHtml(effectiveHtml);
+
+        // 1B: Client-side review extraction using the exact same Amazon review parser
         extractedReviews = extractReviewsOnlyFromHtml(effectiveHtml, normalizedAmazonUrl);
 
-        // 1B: If client-side CSS/JSON-LD selectors found 0 reviews, try server fallback with compact review section HTML
+        // 1C: If client-side CSS/JSON-LD selectors found 0 reviews, try server fallback with compact review section HTML
         if (extractedReviews.length === 0) {
           const compactReviewSection =
             extractReviewSectionHtmlForAi(effectiveHtml) || effectiveHtml.slice(0, 14000);
@@ -665,13 +761,19 @@ export const AdminDashboard: React.FC = () => {
               if (Array.isArray(apiData?.data?.reviews) && apiData.data.reviews.length > 0) {
                 extractedReviews = apiData.data.reviews;
               }
+              if (!extractedRatingSummary.amazonRating && typeof apiData?.data?.amazonRating === 'number') {
+                extractedRatingSummary.amazonRating = apiData.data.amazonRating;
+              }
+              if (!extractedRatingSummary.amazonReviewsCount && typeof apiData?.data?.amazonReviewsCount === 'number') {
+                extractedRatingSummary.amazonReviewsCount = apiData.data.amazonReviewsCount;
+              }
             } catch {
               // Ignore server fallback failure if local already ran
             }
           }
         }
 
-        if (extractedReviews.length === 0) {
+        if (extractedReviews.length === 0 && !extractedRatingSummary.amazonRating) {
           setReviewImportError(
             isKa
               ? 'ჩასმულ HTML კოდში შეფასებები ვერ მოიძებნა. დარწმუნდით, რომ Amazon-ის პროდუქტის გვერდზე დააჭირეთ Ctrl+U-ს და სრულად დააკოპირეთ კოდი (Ctrl+A, Ctrl+C).'
@@ -699,9 +801,17 @@ export const AdminDashboard: React.FC = () => {
         });
 
         const resData: any = await response.json().catch(() => ({}));
-        if (response.ok && resData?.success && Array.isArray(resData?.data?.reviews) && resData.data.reviews.length > 0) {
-          extractedReviews = resData.data.reviews;
-        } else {
+        if (response.ok && resData?.success && resData?.data) {
+          extractedReviews = Array.isArray(resData.data.reviews) ? resData.data.reviews : [];
+          if (typeof resData.data.amazonRating === 'number' && resData.data.amazonRating > 0) {
+            extractedRatingSummary.amazonRating = resData.data.amazonRating;
+          }
+          if (typeof resData.data.amazonReviewsCount === 'number' && resData.data.amazonReviewsCount > 0) {
+            extractedRatingSummary.amazonReviewsCount = resData.data.amazonReviewsCount;
+          }
+        }
+
+        if (extractedReviews.length === 0 && !extractedRatingSummary.amazonRating) {
           setReviewImportError(
             isKa
               ? 'Amazon-ის ბოტებისგან დაცვამ დაბლოკა პირდაპირი ბმულიდან წამოღება. გახსენით ეს Amazon გვერდი ბრაუზერში, დააჭირეთ Ctrl+U-ს, დააკოპირეთ კოდი (Ctrl+A, Ctrl+C) და ჩასვით ქვედა HTML ველში 100%-იანი იმპორტისთვის.'
@@ -711,19 +821,28 @@ export const AdminDashboard: React.FC = () => {
         }
       }
 
-      // Strictly attach ONLY the extracted reviews to this specific product ID without modifying any other product fields
+      // Persist extracted reviews and/or overall Amazon rating & count strictly to this specific product ID
       const stats = await reviewService.saveImportedReviewsWithStats(
         importReviewsProduct.id,
         extractedReviews,
         importReviewsProduct.title || importReviewsProduct.name
       );
 
+      await syncImportedRatingToProduct(importReviewsProduct, extractedRatingSummary, stats);
+
+      const displayAvgRating =
+        extractedRatingSummary.amazonRating && extractedRatingSummary.amazonRating > 0
+          ? extractedRatingSummary.amazonRating
+          : stats.averageRating;
+
       setExistingProductReviewsCount(stats.totalCount);
       setLastReviewsImportSummary({
         addedCount: stats.addedCount,
         duplicateCount: stats.duplicateCount,
         totalCount: stats.totalCount,
-        averageRating: stats.averageRating,
+        averageRating: displayAvgRating,
+        amazonRating: extractedRatingSummary.amazonRating,
+        amazonReviewsCount: extractedRatingSummary.amazonReviewsCount,
         reviews: extractedReviews,
       });
       setReviewImportHtmlInput('');
@@ -733,6 +852,13 @@ export const AdminDashboard: React.FC = () => {
           isKa
             ? `წარმატებით დაემატა ${stats.addedCount} ახალი შეფასება პროდუქტს "${(importReviewsProduct.title || '').slice(0, 28)}..." (სულ: ${stats.totalCount})!`
             : `Imported ${stats.addedCount} new customer review${stats.addedCount === 1 ? '' : 's'} for "${(importReviewsProduct.title || '').slice(0, 28)}..."${stats.duplicateCount > 0 ? ` (${stats.duplicateCount} duplicate${stats.duplicateCount === 1 ? '' : 's'} skipped)` : ''}! Total: ${stats.totalCount}.`,
+          'success'
+        );
+      } else if (extractedRatingSummary.amazonRating) {
+        addToast(
+          isKa
+            ? `განახლდა Amazon რეიტინგი: ★ ${extractedRatingSummary.amazonRating.toFixed(1)}${extractedRatingSummary.amazonReviewsCount ? ` (${extractedRatingSummary.amazonReviewsCount.toLocaleString()} შეფასება)` : ''}`
+            : `Synced Amazon rating ★ ${extractedRatingSummary.amazonRating.toFixed(1)}${extractedRatingSummary.amazonReviewsCount ? ` (${extractedRatingSummary.amazonReviewsCount.toLocaleString()} ratings)` : ''} to "${(importReviewsProduct.title || '').slice(0, 28)}..."!`,
           'success'
         );
       } else {
@@ -819,6 +945,8 @@ export const AdminDashboard: React.FC = () => {
     sourceUrl: '' as string,
     specs: [] as string[],
     pendingReviews: [] as ExtractedProductReview[],
+    amazonRating: undefined as number | undefined,
+    amazonReviewsCount: undefined as number | undefined,
   });
 
   // Global Product Videos Handlers
@@ -1730,6 +1858,8 @@ export const AdminDashboard: React.FC = () => {
       sourceUrl: '',
       specs: [],
       pendingReviews: [],
+      amazonRating: undefined,
+      amazonReviewsCount: undefined,
     });
     setFeaturesTab(isKa ? 'ka' : 'en');
     setIsProductModalOpen(true);
@@ -1795,6 +1925,8 @@ export const AdminDashboard: React.FC = () => {
       sourceUrl: data.sourceUrl || '',
       specs: Array.isArray(data.specs) ? data.specs : [],
       pendingReviews: Array.isArray(data.reviews) ? data.reviews : [],
+      amazonRating: typeof data.amazonRating === 'number' && data.amazonRating > 0 ? data.amazonRating : undefined,
+      amazonReviewsCount: typeof data.amazonReviewsCount === 'number' && data.amazonReviewsCount > 0 ? data.amazonReviewsCount : undefined,
     });
 
     setIsProductModalOpen(true);
@@ -1825,11 +1957,14 @@ export const AdminDashboard: React.FC = () => {
     );
 
     const importedReviews = Array.isArray(data.reviews) ? data.reviews : [];
-    const computedReviewsCount = importedReviews.length;
-    const computedRating =
-      computedReviewsCount > 0
-        ? Math.round((importedReviews.reduce((sum, r) => sum + (Number(r.rating) || 5), 0) / computedReviewsCount) * 10) / 10
-        : 5.0;
+    const hasAmazonRating = typeof data.amazonRating === 'number' && data.amazonRating > 0;
+    const hasAmazonCount = typeof data.amazonReviewsCount === 'number' && data.amazonReviewsCount > 0;
+    const computedReviewsCount = Math.max(hasAmazonCount ? data.amazonReviewsCount! : 0, importedReviews.length);
+    const computedRating = hasAmazonRating
+      ? Math.round(data.amazonRating! * 10) / 10
+      : importedReviews.length > 0
+      ? Math.round((importedReviews.reduce((sum, r) => sum + (Number(r.rating) || 5), 0) / importedReviews.length) * 10) / 10
+      : 0;
 
     const rawVariants = Array.isArray(data.variants)
       ? data.variants.map((v, i) => normalizeVariantItem(v, i))
@@ -1892,9 +2027,13 @@ export const AdminDashboard: React.FC = () => {
         sourcePlatform: detectedPlatform,
         productOrigin: detectedOrigin,
         ...(data.sourceUrl ? { sourceUrl: data.sourceUrl } : {}),
+        ...(hasAmazonRating ? { amazonRating: Math.round(data.amazonRating! * 10) / 10 } : {}),
+        ...(hasAmazonCount ? { amazonReviewsCount: data.amazonReviewsCount } : {}),
       },
       isPublishedGlobally: true,
       publishedAt: new Date().toISOString(),
+      ...(hasAmazonRating ? { amazonRating: Math.round(data.amazonRating! * 10) / 10 } : {}),
+      ...(hasAmazonCount ? { amazonReviewsCount: data.amazonReviewsCount } : {}),
       rating: computedRating,
       reviewsCount: computedReviewsCount,
       views: 0,
@@ -2005,6 +2144,18 @@ export const AdminDashboard: React.FC = () => {
       sourceUrl: prod.sourceUrl || '',
       specs: Array.isArray(prod.specs) ? prod.specs : [],
       pendingReviews: [],
+      amazonRating:
+        typeof prod.amazonRating === 'number' && prod.amazonRating > 0
+          ? prod.amazonRating
+          : typeof prod.metadata?.amazonRating === 'number' && prod.metadata.amazonRating > 0
+          ? prod.metadata.amazonRating
+          : undefined,
+      amazonReviewsCount:
+        typeof prod.amazonReviewsCount === 'number' && prod.amazonReviewsCount > 0
+          ? prod.amazonReviewsCount
+          : typeof prod.metadata?.amazonReviewsCount === 'number' && prod.metadata.amazonReviewsCount > 0
+          ? prod.metadata.amazonReviewsCount
+          : undefined,
     });
     setIsProductModalOpen(true);
   };
@@ -2101,13 +2252,42 @@ export const AdminDashboard: React.FC = () => {
     let success = false;
     const pendingReviews = Array.isArray(prodForm.pendingReviews) ? prodForm.pendingReviews : [];
     const generatedNewId = `prod-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-    const newReviewsCount = pendingReviews.length;
-    const newRating =
-      newReviewsCount > 0
-        ? Math.round((pendingReviews.reduce((sum, r) => sum + (Number(r.rating) || 5), 0) / newReviewsCount) * 10) / 10
-        : 5.0;
+    const hasFormAmazonRating = typeof prodForm.amazonRating === 'number' && prodForm.amazonRating > 0;
+    const hasFormAmazonCount = typeof prodForm.amazonReviewsCount === 'number' && prodForm.amazonReviewsCount > 0;
+    const newReviewsCount = Math.max(hasFormAmazonCount ? prodForm.amazonReviewsCount! : 0, pendingReviews.length);
+    const newRating = hasFormAmazonRating
+      ? Math.round(prodForm.amazonRating! * 10) / 10
+      : pendingReviews.length > 0
+      ? Math.round((pendingReviews.reduce((sum, r) => sum + (Number(r.rating) || 5), 0) / pendingReviews.length) * 10) / 10
+      : 0;
+
+    const existingAmazonRating =
+      typeof editingProduct?.amazonRating === 'number' && editingProduct.amazonRating > 0
+        ? editingProduct.amazonRating
+        : hasFormAmazonRating
+        ? prodForm.amazonRating
+        : undefined;
+    const existingAmazonCount =
+      typeof editingProduct?.amazonReviewsCount === 'number' && editingProduct.amazonReviewsCount > 0
+        ? editingProduct.amazonReviewsCount
+        : hasFormAmazonCount
+        ? prodForm.amazonReviewsCount
+        : undefined;
 
     try {
+      const mergedMetadata: Record<string, any> = {
+        ...(editingProduct?.metadata && typeof editingProduct.metadata === 'object' ? editingProduct.metadata : {}),
+        ...(prodForm.sourcePlatform || prodForm.productOrigin
+          ? {
+              sourcePlatform: prodForm.sourcePlatform || detectSourcePlatform({ badge: prodForm.badge, sourceUrl: prodForm.sourceUrl }),
+              productOrigin: prodForm.productOrigin || detectProductOrigin({ sourcePlatform: prodForm.sourcePlatform, badge: prodForm.badge, sourceUrl: prodForm.sourceUrl }),
+              ...(prodForm.sourceUrl ? { sourceUrl: prodForm.sourceUrl } : {}),
+            }
+          : {}),
+        ...(typeof existingAmazonRating === 'number' ? { amazonRating: existingAmazonRating } : {}),
+        ...(typeof existingAmazonCount === 'number' ? { amazonReviewsCount: existingAmazonCount } : {}),
+      };
+
       const productPayload = {
         id: editingProduct ? editingProduct.id : generatedNewId,
         title: prodForm.title || prodForm.titleKa || 'Product',
@@ -2135,19 +2315,13 @@ export const AdminDashboard: React.FC = () => {
         ...(prodForm.productOrigin ? { productOrigin: prodForm.productOrigin } : {}),
         ...(prodForm.sourceUrl ? { sourceUrl: prodForm.sourceUrl } : {}),
         ...(Array.isArray(prodForm.specs) && prodForm.specs.length > 0 ? { specs: prodForm.specs } : {}),
-        ...(prodForm.sourcePlatform || prodForm.productOrigin
-          ? {
-              metadata: {
-                sourcePlatform: prodForm.sourcePlatform || detectSourcePlatform({ badge: prodForm.badge, sourceUrl: prodForm.sourceUrl }),
-                productOrigin: prodForm.productOrigin || detectProductOrigin({ sourcePlatform: prodForm.sourcePlatform, badge: prodForm.badge, sourceUrl: prodForm.sourceUrl }),
-                ...(prodForm.sourceUrl ? { sourceUrl: prodForm.sourceUrl } : {}),
-              },
-            }
-          : {}),
+        ...(Object.keys(mergedMetadata).length > 0 ? { metadata: mergedMetadata } : {}),
         isPublishedGlobally: true,
         publishedAt: new Date().toISOString(),
-        rating: editingProduct ? (editingProduct.rating || 5.0) : newRating,
-        reviewsCount: editingProduct ? (editingProduct.reviewsCount ?? 0) : newReviewsCount,
+        ...(typeof existingAmazonRating === 'number' ? { amazonRating: existingAmazonRating } : {}),
+        ...(typeof existingAmazonCount === 'number' ? { amazonReviewsCount: existingAmazonCount } : {}),
+        rating: editingProduct ? (typeof editingProduct.rating === 'number' ? editingProduct.rating : 0) : newRating,
+        reviewsCount: editingProduct ? (typeof editingProduct.reviewsCount === 'number' ? editingProduct.reviewsCount : 0) : newReviewsCount,
         views: editingProduct ? (editingProduct.views || 0) : 0,
       };
 
@@ -2209,6 +2383,8 @@ export const AdminDashboard: React.FC = () => {
         sourceUrl: '',
         specs: [],
         pendingReviews: [],
+        amazonRating: undefined,
+        amazonReviewsCount: undefined,
       });
     }
   };
@@ -7300,13 +7476,20 @@ export const AdminDashboard: React.FC = () => {
                           ? isKa
                             ? `დაემატა ${lastReviewsImportSummary.addedCount} ახალი შეფასება (სულ: ${lastReviewsImportSummary.totalCount})`
                             : `Added ${lastReviewsImportSummary.addedCount} new review${lastReviewsImportSummary.addedCount === 1 ? '' : 's'} (Total on product: ${lastReviewsImportSummary.totalCount})`
+                          : lastReviewsImportSummary.duplicateCount > 0
+                          ? isKa
+                            ? `ყველა (${lastReviewsImportSummary.duplicateCount}) შეფასება უკვე შენახულია (დუბლიკატების გარეშე)`
+                            : `All ${lastReviewsImportSummary.duplicateCount} extracted reviews were already saved (0 duplicates added)`
                           : isKa
-                          ? `ყველა (${lastReviewsImportSummary.duplicateCount}) შეფასება უკვე შენახულია (დუბლიკატების გარეშე)`
-                          : `All ${lastReviewsImportSummary.duplicateCount} extracted reviews were already saved (0 duplicates added)`}
+                          ? `Amazon-ის საერთო რეიტინგი სინქრონიზებულია`
+                          : `Overall Amazon rating synced to product`}
                       </span>
                     </div>
                     <span className="text-[11px] font-bold text-amber-600 dark:text-amber-300 shrink-0">
-                      ★ {lastReviewsImportSummary.averageRating.toFixed(1)}
+                      ★ {(lastReviewsImportSummary.amazonRating ?? lastReviewsImportSummary.averageRating).toFixed(1)}
+                      {lastReviewsImportSummary.amazonReviewsCount
+                        ? ` (${lastReviewsImportSummary.amazonReviewsCount.toLocaleString()})`
+                        : ''}
                     </span>
                   </div>
 

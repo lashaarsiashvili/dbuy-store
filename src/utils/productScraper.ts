@@ -27,6 +27,8 @@ export interface ScrapedProductData {
   sourceUrl?: string;
   marketplace: ImporterPlatform | 'unknown';
   reviews?: ExtractedProductReview[];
+  amazonRating?: number;
+  amazonReviewsCount?: number;
   variants?: ProductVariant[];
 }
 
@@ -366,6 +368,7 @@ export function parseAmazonProductHtml(html: string, sourceUrl: string = ''): Sc
 
   const reviewSectionHtml = amazonReviews.length === 0 ? extractReviewSectionHtmlForAi(html) : undefined;
   const variants = parseAmazonVariantsFromHtml(html);
+  const { amazonRating, amazonReviewsCount } = extractAmazonRatingSummaryFromHtml(html);
 
   return {
     title,
@@ -378,6 +381,8 @@ export function parseAmazonProductHtml(html: string, sourceUrl: string = ''): Sc
     sourceUrl,
     marketplace: 'amazon',
     reviews: amazonReviews,
+    ...(typeof amazonRating === 'number' ? { amazonRating } : {}),
+    ...(typeof amazonReviewsCount === 'number' ? { amazonReviewsCount } : {}),
     ...(reviewSectionHtml ? { reviewSectionHtml } : {}),
     variants,
   };
@@ -3565,6 +3570,204 @@ export function resolveAmazonUrlOrAsinFromProduct(
   }
 
   return null;
+}
+
+function parseOutOfFiveRatingText(raw?: string | number | null): number | undefined {
+  if (typeof raw === 'number') {
+    if (Number.isFinite(raw) && raw >= 1 && raw <= 5) {
+      return Math.round(raw * 10) / 10;
+    }
+    return undefined;
+  }
+  if (!raw || typeof raw !== 'string') return undefined;
+  const text = cleanHtmlText(raw).replace(/,/g, '.');
+  if (!text) return undefined;
+
+  const outOfMatch = text.match(
+    /(\d(?:\.\d+)?)\s*(?:out\s*of\s*5|\/\s*5|von\s*5|sur\s*5|de\s*5|su\s*5|stars?|sternen?|étoiles?|estrellas?)/i
+  );
+  if (outOfMatch?.[1]) {
+    const val = parseFloat(outOfMatch[1]);
+    if (Number.isFinite(val) && val >= 1 && val <= 5) {
+      return Math.round(val * 10) / 10;
+    }
+  }
+
+  const exactMatch = text.match(/^\s*(\d(?:\.\d+)?)\s*$/);
+  if (exactMatch?.[1]) {
+    const val = parseFloat(exactMatch[1]);
+    if (Number.isFinite(val) && val >= 1 && val <= 5) {
+      return Math.round(val * 10) / 10;
+    }
+  }
+
+  const starClassMatch = text.match(/\ba-star(?:-small)?-(\d)(?:-(\d))?\b/i);
+  if (starClassMatch?.[1]) {
+    const whole = Number(starClassMatch[1]);
+    const half = starClassMatch[2] ? Number(starClassMatch[2]) / 10 : 0;
+    const val = whole + half;
+    if (Number.isFinite(val) && val >= 1 && val <= 5) {
+      return Math.round(val * 10) / 10;
+    }
+  }
+
+  return undefined;
+}
+
+function parseRatingCountText(raw?: string | number | null): number | undefined {
+  if (typeof raw === 'number') {
+    if (Number.isFinite(raw) && raw > 0 && raw <= 50_000_000) {
+      return Math.round(raw);
+    }
+    return undefined;
+  }
+  if (!raw || typeof raw !== 'string') return undefined;
+  const text = cleanHtmlText(raw);
+  if (!text) return undefined;
+
+  // Abbreviated counts like "1.4K ratings", "(1.4K)", "2.1M"
+  const abbrMatch = text.match(/(\d+(?:[.,]\d+)?)\s*([kKmM])\b/);
+  if (abbrMatch?.[1]) {
+    const base = parseFloat(abbrMatch[1].replace(',', '.'));
+    const unit = abbrMatch[2].toUpperCase();
+    if (Number.isFinite(base) && base > 0) {
+      const mult = unit === 'M' ? 1_000_000 : 1_000;
+      const total = Math.round(base * mult);
+      if (total > 0 && total <= 50_000_000) return total;
+    }
+  }
+
+  // Grouped integers e.g. "1,420 ratings", "1 420", "1.420 Sternebewertungen", "1420"
+  const groupedMatch = text.match(/(\d{1,3}(?:[,\s.\u00A0]\d{3})+|\d{1,8})/);
+  if (groupedMatch?.[1]) {
+    const digitsOnly = groupedMatch[1].replace(/[,\s.\u00A0]/g, '');
+    const parsed = parseInt(digitsOnly, 10);
+    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 50_000_000) {
+      return parsed;
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * Extracts overall product star rating (e.g., 4.7) and total rating count (e.g., 1420)
+ * from Amazon product/reviews HTML without confusing individual review ratings for the product summary.
+ */
+export function extractAmazonRatingSummaryFromHtml(html: string): {
+  amazonRating?: number;
+  amazonReviewsCount?: number;
+} {
+  if (!html || typeof html !== 'string') return {};
+
+  let amazonRating: number | undefined;
+  let amazonReviewsCount: number | undefined;
+
+  // 1. Overall rating from #acrPopover
+  const acrPopoverBlocks = extractBalancedTagBlocks(
+    html,
+    /<[^>]*id=["']acrPopover["'][^>]*>/gi,
+    2
+  );
+  const acrPopoverOpenTag = html.match(/<[^>]*id=["']acrPopover["'][^>]*>/i)?.[0] || '';
+  if (acrPopoverOpenTag) {
+    const titleVal = acrPopoverOpenTag.match(/\btitle=["']([^"']+)["']/i)?.[1];
+    amazonRating = parseOutOfFiveRatingText(titleVal);
+  }
+  if (!amazonRating && acrPopoverBlocks[0]) {
+    const block = acrPopoverBlocks[0];
+    const altMatch = block.match(/class=["'][^"']*\ba-icon-alt\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+    amazonRating = parseOutOfFiveRatingText(altMatch?.[1]);
+    if (!amazonRating) {
+      const visibleNumMatch = block.match(/<span[^>]*class=["'][^"']*\ba-size-base\b[^"']*["'][^>]*>\s*([0-5](?:[.,]\d)?)\s*<\/span>/i);
+      amazonRating = parseOutOfFiveRatingText(visibleNumMatch?.[1]);
+    }
+  }
+
+  // 2. [data-hook="rating-out-of-text"] (Customer reviews summary widget)
+  if (!amazonRating) {
+    const ratingOutMatch = html.match(
+      /<[^>]*data-hook=["']rating-out-of-text["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/i
+    );
+    if (ratingOutMatch?.[1]) {
+      amazonRating = parseOutOfFiveRatingText(ratingOutMatch[1]);
+    }
+  }
+
+  // 3. #averageCustomerReviews or #reviewsMedley histogram header
+  if (!amazonRating) {
+    const avgSection =
+      extractBalancedTagBlocks(html, /<[^>]*id=["']averageCustomerReviews["'][^>]*>/gi, 1)[0] ||
+      extractBalancedTagBlocks(html, /<[^>]*id=["'](?:reviewsMedley|cm_cr_dp_d_rating_histogram)["'][^>]*>/gi, 1)[0] ||
+      '';
+    if (avgSection) {
+      const altMatch = avgSection.match(/class=["'][^"']*\ba-icon-alt\b[^"']*["'][^>]*>([\s\S]*?)<\/span>/i);
+      amazonRating = parseOutOfFiveRatingText(altMatch?.[1]);
+      if (!amazonRating) {
+        const starClassMatch = avgSection.match(/\ba-star(?:-medium|-small)?-(\d(?:-5)?)\b/i);
+        amazonRating = parseOutOfFiveRatingText(starClassMatch?.[0]);
+      }
+    }
+  }
+
+  // 4. Total rating count from #acrCustomerReviewText, [data-hook="total-review-count"], or cr-filter-info
+  const acrTextTagMatch = html.match(/<[^>]*id=["']acrCustomerReviewText["'][^>]*>([\s\S]*?)<\/span>/i);
+  if (acrTextTagMatch) {
+    const ariaLabel = acrTextTagMatch[0].match(/\baria-label=["']([^"']+)["']/i)?.[1];
+    amazonReviewsCount = parseRatingCountText(ariaLabel) ?? parseRatingCountText(acrTextTagMatch[1]);
+  }
+
+  if (!amazonReviewsCount) {
+    const totalHookMatch = html.match(
+      /<[^>]*data-hook=["']total-review-count["'][^>]*>([\s\S]*?)<\/[a-z0-9]+>/i
+    );
+    if (totalHookMatch?.[1]) {
+      amazonReviewsCount = parseRatingCountText(totalHookMatch[1]);
+    }
+  }
+
+  if (!amazonReviewsCount) {
+    const filterInfoMatch = html.match(
+      /<[^>]*data-hook=["']cr-filter-info-review-rating-count["'][^>]*>([\s\S]*?)<\/div>/i
+    );
+    if (filterInfoMatch?.[1]) {
+      amazonReviewsCount = parseRatingCountText(filterInfoMatch[1]);
+    }
+  }
+
+  if (!amazonReviewsCount) {
+    const acrLinkMatch = html.match(/<a[^>]*id=["']acrCustomerReviewLink["'][^>]*>([\s\S]*?)<\/a>/i);
+    if (acrLinkMatch) {
+      const ariaLabel = acrLinkMatch[0].match(/\baria-label=["']([^"']+)["']/i)?.[1];
+      amazonReviewsCount = parseRatingCountText(ariaLabel) ?? parseRatingCountText(acrLinkMatch[1]);
+    }
+  }
+
+  // 5. JSON-LD aggregateRating fallback
+  if (!amazonRating || !amazonReviewsCount) {
+    for (const ld of extractJsonLdProducts(html)) {
+      const agg = ld?.aggregateRating;
+      if (!agg || typeof agg !== 'object') continue;
+      if (!amazonRating && agg.ratingValue !== undefined) {
+        amazonRating = parseOutOfFiveRatingText(
+          typeof agg.ratingValue === 'number' ? agg.ratingValue : String(agg.ratingValue)
+        );
+      }
+      if (!amazonReviewsCount) {
+        const rawCount = agg.ratingCount ?? agg.reviewCount;
+        if (rawCount !== undefined) {
+          amazonReviewsCount = parseRatingCountText(
+            typeof rawCount === 'number' ? rawCount : String(rawCount)
+          );
+        }
+      }
+    }
+  }
+
+  return {
+    ...(typeof amazonRating === 'number' ? { amazonRating } : {}),
+    ...(typeof amazonReviewsCount === 'number' ? { amazonReviewsCount } : {}),
+  };
 }
 
 /**

@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import productsData from '../data/products.json';
 import { Product } from '../types';
+import { resolveProductRating } from '../utils/productRating';
 
 export const CategoryPage: React.FC = () => {
   const {
@@ -38,6 +39,7 @@ export const CategoryPage: React.FC = () => {
     sortOption,
     setSortOption,
     language,
+    reviewSummaries,
   } = useStore();
 
   const isKa = language === 'ka';
@@ -95,7 +97,10 @@ export const CategoryPage: React.FC = () => {
 
         // 2. Customer Reviews Rating
         if (filters.minRating > 0) {
-          if ((product.rating || 5.0) < filters.minRating) {
+          const resolved = resolveProductRating(product, {
+            reviewSummary: reviewSummaries[String(product.id)],
+          });
+          if (!resolved.hasRating || resolved.rating < filters.minRating) {
             return false;
           }
         }
@@ -138,11 +143,14 @@ export const CategoryPage: React.FC = () => {
           return b.price - a.price;
         }
         if (sortOption === 'rating') {
-          return (b.rating || 5) - (a.rating || 5);
+          const rA = resolveProductRating(a, { reviewSummary: reviewSummaries[String(a.id)] });
+          const rB = resolveProductRating(b, { reviewSummary: reviewSummaries[String(b.id)] });
+          if (rB.rating !== rA.rating) return rB.rating - rA.rating;
+          return rB.count - rA.count;
         }
         return 0;
       });
-  }, [allAvailableProducts, selectedCategory, filters, searchQuery, sortOption]);
+  }, [allAvailableProducts, selectedCategory, filters, searchQuery, sortOption, reviewSummaries]);
 
   const activeCategoryInfo = useMemo(() => {
     return getCategoryBySlugOrId(selectedCategory);

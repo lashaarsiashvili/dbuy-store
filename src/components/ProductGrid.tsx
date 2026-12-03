@@ -5,6 +5,7 @@ import { initialProducts, isFakeStudioProduct } from '../data/initialProducts';
 import { matchesProductSearch } from '../data/initialHomepageConfig';
 import { ADMIN_PRODUCT_CATEGORIES, matchesCategory, normalizeProductCategory } from '../data/categoryNavigationData';
 import { Product } from '../types';
+import { resolveProductRating } from '../utils/productRating';
 import {
   ArrowRight,
   Star,
@@ -37,6 +38,7 @@ export const ProductGrid: React.FC = () => {
     totalPages,
     totalProducts,
     pageSize,
+    reviewSummaries,
   } = useStore();
 
   const [activeTab, setActiveTab] = useState<FeaturedTab>('new');
@@ -279,7 +281,9 @@ export const ProductGrid: React.FC = () => {
           if (totalB !== totalA) {
             return totalB - totalA;
           }
-          return (b.reviewsCount ?? 0) - (a.reviewsCount ?? 0);
+          const rA = resolveProductRating(a, { reviewSummary: reviewSummaries[String(a.id)] });
+          const rB = resolveProductRating(b, { reviewSummary: reviewSummaries[String(b.id)] });
+          return rB.count - rA.count;
         });
       }
 
@@ -294,7 +298,13 @@ export const ProductGrid: React.FC = () => {
       }
 
       case 'top-rated': {
-        return [...baseList].sort((a, b) => (b.views ?? 0) - (a.views ?? 0));
+        return [...baseList].sort((a, b) => {
+          const rA = resolveProductRating(a, { reviewSummary: reviewSummaries[String(a.id)] });
+          const rB = resolveProductRating(b, { reviewSummary: reviewSummaries[String(b.id)] });
+          if (rB.rating !== rA.rating) return rB.rating - rA.rating;
+          if (rB.count !== rA.count) return rB.count - rA.count;
+          return (b.views ?? 0) - (a.views ?? 0);
+        });
       }
 
       default:
@@ -310,6 +320,7 @@ export const ProductGrid: React.FC = () => {
     activeTab,
     adminFeaturedProductIds,
     productEngagementMap,
+    reviewSummaries,
   ]);
 
   // Resolve real products for the 3 promotional banners dynamically

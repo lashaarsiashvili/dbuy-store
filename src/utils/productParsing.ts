@@ -151,10 +151,35 @@ export function normalizeProductArrays(product: Product): Product {
       )
     );
 
+  let parsedMeta = rawAny.metadata;
+  if (typeof parsedMeta === 'string' && parsedMeta.trim().startsWith('{')) {
+    try {
+      parsedMeta = JSON.parse(parsedMeta);
+    } catch {}
+  }
+
+  const rawAmazonRating = Number(
+    rawAny.amazonRating ?? rawAny.amazon_rating ?? parsedMeta?.amazonRating ?? parsedMeta?.amazon_rating ?? 0
+  );
+  const rawAmazonCount = Number(
+    rawAny.amazonReviewsCount ?? rawAny.amazon_reviews_count ?? parsedMeta?.amazonReviewsCount ?? parsedMeta?.amazon_reviews_count ?? 0
+  );
+  const rawReviewsCount = Number(rawAny.reviewsCount ?? rawAny.reviews_count ?? rawAny.review_count ?? 0);
+  const rawRating = Number(rawAny.rating ?? 0);
+
   const directViews = Number(rawAny.views ?? rawAny.view_count ?? rawAny.viewCount ?? 0);
   const normalized: Product = {
     ...product,
     views: !isNaN(directViews) && directViews >= 0 ? directViews : 0,
+    rating: Number.isFinite(rawRating) && rawRating > 0 && rawRating <= 5 ? Math.round(rawRating * 10) / 10 : 0,
+    reviewsCount: Number.isFinite(rawReviewsCount) && rawReviewsCount > 0 ? Math.round(rawReviewsCount) : 0,
+    ...(Number.isFinite(rawAmazonRating) && rawAmazonRating > 0 && rawAmazonRating <= 5
+      ? { amazonRating: Math.round(rawAmazonRating * 10) / 10 }
+      : {}),
+    ...(Number.isFinite(rawAmazonCount) && rawAmazonCount > 0
+      ? { amazonReviewsCount: Math.round(rawAmazonCount) }
+      : {}),
+    ...(parsedMeta && typeof parsedMeta === 'object' ? { metadata: parsedMeta } : {}),
     images: parseImages(rawAny.images),
     variants: normalizedVariants,
     videos: parseVideos(rawAny.videos),

@@ -85,7 +85,7 @@ function summarizeReviews(reviews: ReturnType<typeof normalizeRow>[]) {
   const averageRating =
     totalCount > 0
       ? Math.round((reviews.reduce((sum, r) => sum + r.rating, 0) / totalCount) * 10) / 10
-      : 5.0;
+      : 0;
   return { totalCount, averageRating };
 }
 
@@ -111,7 +111,8 @@ export const onRequest: PagesFunction<any> = async (context) => {
       error: 'Cloudflare D1 database connection unavailable',
       reviews: [],
       totalCount: 0,
-      averageRating: 5.0,
+      averageRating: 0,
+      summaries: {},
     }, 500);
   }
 
@@ -140,12 +141,39 @@ export const onRequest: PagesFunction<any> = async (context) => {
 
       const reviews = rows.map(normalizeRow);
       const { totalCount, averageRating } = summarizeReviews(reviews);
+      const summaries: Record<string, { count: number; averageRating: number }> = {};
+
+      if (productId) {
+        if (totalCount > 0) {
+          summaries[productId] = { count: totalCount, averageRating };
+        }
+      } else {
+        try {
+          const aggRes = await env.DB.prepare(
+            'SELECT product_id, COUNT(*) AS review_count, AVG(rating) AS avg_rating FROM product_reviews GROUP BY product_id'
+          ).all();
+          if (Array.isArray(aggRes?.results)) {
+            for (const row of aggRes.results) {
+              const pid = String(row?.product_id || '').trim();
+              const cnt = Number(row?.review_count) || 0;
+              const avg = Number(row?.avg_rating) || 0;
+              if (pid && cnt > 0 && avg > 0) {
+                summaries[pid] = {
+                  count: cnt,
+                  averageRating: Math.round(avg * 10) / 10,
+                };
+              }
+            }
+          }
+        } catch {}
+      }
 
       return jsonResponse({
         success: true,
         reviews,
         totalCount,
         averageRating,
+        summaries,
       });
     }
 

@@ -70,8 +70,8 @@ export const PayhipImportModal: React.FC<PayhipImportModalProps> = ({
               image: p.image || 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=800&q=80',
               images: Array.isArray(p.images) && p.images.length > 0 ? p.images : [p.image],
               description: p.description || '',
-              rating: p.rating || 5.0,
-              reviewsCount: p.reviewsCount || 10,
+              rating: typeof p.rating === 'number' && p.rating > 0 ? p.rating : 0,
+              reviewsCount: typeof p.reviewsCount === 'number' && p.reviewsCount > 0 ? p.reviewsCount : 0,
             }));
             setParsedPreview(valid);
           } else {

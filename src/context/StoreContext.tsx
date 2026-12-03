@@ -61,6 +61,7 @@ import {
   getCountryFlagEmoji,
   resolveCountryCode,
 } from '../utils/deliveryEstimate';
+import { buildReviewSummariesMap, type ProductReviewSummary } from '../utils/productRating';
 
 // Firebase decoupled - pure offline-first mode mocks
 const db = {};
@@ -103,6 +104,7 @@ interface StoreContextType {
 
   // Products & Pagination
   products: Product[];
+  reviewSummaries: Record<string, ProductReviewSummary>;
   productPage: number;
   setProductPage: (page: number) => void;
   pageSize: number;
@@ -117,6 +119,7 @@ interface StoreContextType {
   addProduct: (product: Omit<Product, 'id'>) => Promise<boolean>;
   bulkImportProducts: (newProducts: Product[], replaceExisting?: boolean) => void;
   updateProduct: (product: Product) => Promise<boolean>;
+  patchProduct: (productId: string, patch: Partial<Product>) => Promise<boolean>;
   publishProductGlobally: (id: string) => Promise<boolean>;
   deleteProduct: (id: string) => void;
   clearAllProducts: () => void;
@@ -1082,12 +1085,71 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return sanitizeProducts(initialProducts);
   });
 
+  const [reviewSummaries, setReviewSummaries] = useState<Record<string, ProductReviewSummary>>(() => {
+    try {
+      const cached = localStorage.getItem('store_product_reviews');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) {
+          return buildReviewSummariesMap(parsed);
+        }
+      }
+    } catch {}
+    return {};
+  });
+
   const resetProductsDatabase = async (): Promise<void> => {
     const fresh: Product[] = sanitizeProducts(initialProducts);
     setProducts(fresh);
     setTotalProducts(fresh.length);
     localStorage.setItem('dbuy_products', JSON.stringify(fresh));
     addToast(language === 'ka' ? 'მონაცემთა ბაზა განახლდა!' : 'Database reset successfully!', 'success');
+  };
+
+  const refreshReviewSummaries = async (initialMap?: Record<string, ProductReviewSummary>) => {
+    const nextSummaries: Record<string, ProductReviewSummary> = { ...(initialMap || {}) };
+    try {
+      const res = await fetch('/api/reviews', { credentials: 'omit', cache: 'default' });
+      if (res.ok) {
+        const data: any = await res.json().catch(() => null);
+        if (data?.summaries && typeof data.summaries === 'object') {
+          for (const [pid, summary] of Object.entries(data.summaries as Record<string, any>)) {
+            if (summary && Number(summary.count) > 0 && Number(summary.averageRating) > 0) {
+              nextSummaries[pid] = {
+                count: Number(summary.count),
+                averageRating: Math.round(Number(summary.averageRating) * 10) / 10,
+              };
+            }
+          }
+        } else if (Array.isArray(data?.reviews)) {
+          const derived = buildReviewSummariesMap(data.reviews);
+          for (const [pid, summary] of Object.entries(derived)) {
+            nextSummaries[pid] = summary;
+          }
+        }
+      }
+    } catch {
+      // Fall back safely to initialMap or local cache
+    }
+
+    // Merge localStorage cache if any product reviews were added locally before remote sync
+    try {
+      const cached = localStorage.getItem('store_product_reviews');
+      if (cached) {
+        const parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) {
+          const localMap = buildReviewSummariesMap(parsed);
+          for (const [pid, localSummary] of Object.entries(localMap)) {
+            const existing = nextSummaries[pid];
+            if (!existing || localSummary.count > existing.count) {
+              nextSummaries[pid] = localSummary;
+            }
+          }
+        }
+      }
+    } catch {}
+
+    setReviewSummaries(prev => ({ ...prev, ...nextSummaries }));
   };
 
   const refreshProducts = async () => {
@@ -1105,16 +1167,49 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           console.warn('Could not cache products in localStorage:', e);
         }
       }
+      await refreshReviewSummaries(res?.reviewSummaries);
     } catch (err) {
       console.warn('Failed to load products from D1:', err);
+      await refreshReviewSummaries();
     }
   };
 
   useEffect(() => {
     let isMounted = true;
     refreshProducts();
+
+    const handleReviewsUpdated = (e: Event) => {
+      if (!isMounted) return;
+      const customEv = e as CustomEvent<{ productId?: string }>;
+      const updatedPid = customEv.detail?.productId ? String(customEv.detail.productId) : null;
+      try {
+        const cached = localStorage.getItem('store_product_reviews');
+        if (cached) {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed)) {
+            const localMap = buildReviewSummariesMap(parsed);
+            if (updatedPid) {
+              setReviewSummaries(prev => {
+                const next = { ...prev };
+                if (localMap[updatedPid]) {
+                  next[updatedPid] = localMap[updatedPid];
+                } else {
+                  delete next[updatedPid];
+                }
+                return next;
+              });
+            } else {
+              setReviewSummaries(prev => ({ ...prev, ...localMap }));
+            }
+          }
+        }
+      } catch {}
+    };
+
+    window.addEventListener('dbuy-reviews-updated', handleReviewsUpdated);
     return () => {
       isMounted = false;
+      window.removeEventListener('dbuy-reviews-updated', handleReviewsUpdated);
     };
   }, []);
 
@@ -1176,8 +1271,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const newProd: Product = {
       ...prodData,
       id: prodData.id || ('prod-' + Date.now()),
-      rating: prodData.rating || 5.0,
-      reviewsCount: prodData.reviewsCount || 1,
+      rating: typeof prodData.rating === 'number' && Number.isFinite(prodData.rating) ? prodData.rating : 0,
+      reviewsCount: typeof prodData.reviewsCount === 'number' && Number.isFinite(prodData.reviewsCount) ? prodData.reviewsCount : 0,
     };
     
     const updated = [newProd, ...products.filter(p => p.id !== newProd.id)];
@@ -1223,6 +1318,47 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const newProducts = products.map(p => (p.id === updated.id ? updated : p));
     await saveProducts(newProducts);
     addToast(language === 'ka' ? `პროდუქტი განახლდა!` : `Updated product`, 'success');
+    return true;
+  };
+
+  // Updates ONLY a single product's fields (without bulk-overwriting other catalog records)
+  const patchProduct = async (productId: string, patch: Partial<Product>): Promise<boolean> => {
+    let mergedProduct: Product | null = null;
+    setProducts((prev) => {
+      const next = prev.map((p) => {
+        if (String(p.id) !== String(productId)) return p;
+        const nextMeta =
+          patch.metadata && typeof patch.metadata === 'object'
+            ? { ...(p.metadata && typeof p.metadata === 'object' ? p.metadata : {}), ...patch.metadata }
+            : p.metadata;
+        mergedProduct = normalizeProductArrays({
+          ...p,
+          ...patch,
+          ...(nextMeta !== undefined ? { metadata: nextMeta } : {}),
+        });
+        return mergedProduct;
+      });
+      try {
+        localStorage.setItem('dbuy_products', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+
+    if (!mergedProduct) return false;
+
+    try {
+      await fetch('/api/products', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Admin-Slug': adminSecretSlug || getStoredSecretSlug(),
+        },
+        body: JSON.stringify(mergedProduct),
+      });
+    } catch (err) {
+      console.warn('[StoreContext] Single-product patch sync failed:', err);
+    }
+
     return true;
   };
 
@@ -2418,10 +2554,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         visitorGeoSource: visitorGeo.source,
         setVisitorCountry,
         currency, setCurrency, formatPrice, convertPrice,
-        products, productPage, setProductPage, pageSize, totalProducts, totalPages,
+        products, reviewSummaries, productPage, setProductPage, pageSize, totalProducts, totalPages,
         selectedCategory, setSelectedCategory,
         searchQuery, setSearchQuery, sortOption, setSortOption,
-        addProduct, bulkImportProducts, updateProduct, publishProductGlobally,
+        addProduct, bulkImportProducts, updateProduct, patchProduct, publishProductGlobally,
         deleteProduct, clearAllProducts, resetProductsDatabase, incrementProductViews,
         wishlist, toggleWishlist, removeFromWishlist, isInWishlist,
         wishlistCount, isWishlistOpen, setIsWishlistOpen,

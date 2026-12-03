@@ -13,6 +13,12 @@ import { analytics } from './AdminAnalyticsDashboard';
 import { smartApiFetch } from '../lib/api';
 import { useStore } from '../context/StoreContext';
 import type { ExtractedProductReview } from '../types';
+import {
+  resolveProductRating,
+  formatReviewCountExact,
+  buildReviewSummariesMap,
+  type ProductReviewSummary,
+} from '../utils/productRating';
 
 // ============================================================================
 // 0. CONFIGURATION & TYPES
@@ -177,7 +183,7 @@ export const reviewService = {
           const averageRating =
             totalCount > 0
               ? Math.round((merged.reduce((sum: number, r: Review) => sum + r.rating, 0) / totalCount) * 10) / 10
-              : 5.0;
+              : 0;
           return { reviews: merged, totalCount, averageRating };
         }
       }
@@ -189,7 +195,7 @@ export const reviewService = {
     const averageRating =
       totalCount > 0
         ? Math.round((localCached.reduce((sum, r) => sum + r.rating, 0) / totalCount) * 10) / 10
-        : 5.0;
+        : 0;
     return { reviews: localCached, totalCount, averageRating };
   },
 
@@ -295,7 +301,7 @@ export const reviewService = {
           const averageRating =
             totalCount > 0
               ? Math.round((merged.reduce((sum, r) => sum + r.rating, 0) / totalCount) * 10) / 10
-              : 5.0;
+              : 0;
           return {
             reviews: merged,
             addedCount: batchToInsert.length,
@@ -332,7 +338,7 @@ export const reviewService = {
     const averageRating =
       totalCount > 0
         ? Math.round((merged.reduce((sum, r) => sum + r.rating, 0) / totalCount) * 10) / 10
-        : 5.0;
+        : 0;
 
     return {
       reviews: merged,
@@ -384,11 +390,12 @@ export const reviewService = {
       ? data.reviews.map((row: any) => mapApiRowToReview(row, productName || 'Product'))
       : [];
     writeCachedReviewsForProduct(pid, mapped);
+    notifyReviewsUpdated(pid);
     const totalCount = mapped.length;
     const averageRating =
       totalCount > 0
         ? Math.round((mapped.reduce((sum: number, r: Review) => sum + r.rating, 0) / totalCount) * 10) / 10
-        : 5.0;
+        : 0;
     return { reviews: mapped, totalCount, averageRating };
   },
 
@@ -423,7 +430,11 @@ export const reviewService = {
   },
 
   deleteRemoteReview: async (reviewId: string): Promise<void> => {
+    const existing = readCachedReviews().find((r) => r.id === reviewId);
     reviewService.deleteReview(reviewId);
+    if (existing?.productId) {
+      notifyReviewsUpdated(existing.productId);
+    }
     try {
       await smartApiFetch(`/api/reviews?id=${encodeURIComponent(reviewId)}`, {
         method: 'DELETE',
@@ -433,6 +444,10 @@ export const reviewService = {
     }
   },
 };
+
+export function getProductReviewSummariesFromCache(): Record<string, ProductReviewSummary> {
+  return buildReviewSummariesMap(readCachedReviews());
+}
 
 function formatDisplayDate(rev: Review): string {
   if (rev.reviewDate && rev.reviewDate.trim()) {
@@ -490,17 +505,14 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
     if (!product?.id) return;
     setIsLoading(true);
     try {
-      const { reviews: fetched, totalCount, averageRating } = await reviewService.fetchProductReviews(
+      const { reviews: fetched } = await reviewService.fetchProductReviews(
         product.id,
         product.name || product.title
       );
       setReviews(fetched);
       if (onReviewsUpdated) {
-        if (totalCount > 0) {
-          onReviewsUpdated(totalCount, averageRating);
-        } else {
-          onReviewsUpdated(Number(product.reviewsCount) || 0, Number(product.rating) || 5.0);
-        }
+        const resolved = resolveProductRating(product, { reviews: fetched });
+        onReviewsUpdated(resolved.hasRating ? resolved.count : 0, resolved.hasRating ? resolved.rating : 0);
       }
     } finally {
       setIsLoading(false);
@@ -562,11 +574,11 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
   };
 
   const totalCount = reviews.length;
-  const avgRatingNumber =
-    totalCount > 0
-      ? reviews.reduce((acc, cur) => acc + cur.rating, 0) / totalCount
-      : Number(product.rating) || 5.0;
-  const avgRatingDisplay = avgRatingNumber.toFixed(1);
+  const resolvedRating = resolveProductRating(product, { reviews });
+  const hasDisplayRating = resolvedRating.hasRating;
+  const avgRatingNumber = hasDisplayRating ? resolvedRating.rating : 0;
+  const avgRatingDisplay = hasDisplayRating ? avgRatingNumber.toFixed(1) : '—';
+  const totalDisplayCount = hasDisplayRating ? resolvedRating.count : 0;
 
   const ratingCounts = [5, 4, 3, 2, 1].map((starVal) => {
     const count = reviews.filter((r) => Math.round(r.rating) === starVal).length;
@@ -594,7 +606,7 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
 
             <div className="flex items-baseline gap-3 pt-1">
               <span className="text-4xl sm:text-5xl font-black tracking-tight text-white">
-                {totalCount > 0 ? avgRatingDisplay : '—'}
+                {avgRatingDisplay}
               </span>
               <div className="space-y-1">
                 <div className="flex items-center gap-1">
@@ -602,7 +614,7 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
                     <Star
                       key={s}
                       className={`w-4 h-4 ${
-                        totalCount > 0 && s <= Math.round(avgRatingNumber)
+                        hasDisplayRating && s <= Math.round(avgRatingNumber)
                           ? 'fill-amber-400 text-amber-400'
                           : 'text-slate-700'
                       }`}
@@ -610,8 +622,14 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
                   ))}
                 </div>
                 <p className="text-xs text-slate-400 font-medium">
-                  {totalCount > 0
-                    ? `Based on ${totalCount} ${totalCount === 1 ? 'verified review' : 'customer reviews'}`
+                  {hasDisplayRating
+                    ? totalDisplayCount > totalCount && totalCount > 0
+                      ? isKa
+                        ? `სულ ${formatReviewCountExact(totalDisplayCount)} შეფასება (${totalCount} მიმოხილვა)`
+                        : `Based on ${formatReviewCountExact(totalDisplayCount)} global ratings (${totalCount} imported review${totalCount === 1 ? '' : 's'})`
+                      : isKa
+                      ? `სულ ${formatReviewCountExact(totalDisplayCount)} შეფასება`
+                      : `Based on ${formatReviewCountExact(totalDisplayCount)} ${totalDisplayCount === 1 ? 'verified review' : 'customer reviews'}`
                     : isKa
                     ? 'ჯერ შეფასებები არ არის'
                     : 'No customer reviews yet'}

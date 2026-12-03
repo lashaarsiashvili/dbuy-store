@@ -610,6 +610,8 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
       images: galleryImages,
       variants: overrideVariants ?? latestVariantsRef.current ?? variants,
       reviews: extractedReviews,
+      ...(typeof extractedData?.amazonRating === 'number' ? { amazonRating: extractedData.amazonRating } : {}),
+      ...(typeof extractedData?.amazonReviewsCount === 'number' ? { amazonReviewsCount: extractedData.amazonReviewsCount } : {}),
     };
   };
 
@@ -1343,6 +1345,14 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
                     ? `Imported ${extractedReviews.length} customer review${extractedReviews.length === 1 ? '' : 's'}`
                     : 'Extracted Customer Reviews (0)'}
                 </span>
+                {typeof extractedData?.amazonRating === 'number' && extractedData.amazonRating > 0 && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                    Amazon: ★ {extractedData.amazonRating.toFixed(1)}
+                    {typeof extractedData.amazonReviewsCount === 'number' && extractedData.amazonReviewsCount > 0
+                      ? ` (${extractedData.amazonReviewsCount.toLocaleString()} ratings)`
+                      : ''}
+                  </span>
+                )}
                 {extractedReviews.length > 0 && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                     ★ {(extractedReviews.reduce((s, r) => s + r.rating, 0) / extractedReviews.length).toFixed(1)} avg
