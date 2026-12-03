@@ -29,38 +29,38 @@ export const PolicyPages: React.FC<PolicyPagesProps> = ({ policyType, onBack }) 
 
         <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-8 shadow-xs">
           
-          {/* 1. MONEY-BACK GUARANTEE */}
+          {/* 1. 7-DAY REPLACEMENT & REFUND GUARANTEE */}
           {policyType === 'guarantee' && (
             <div className="space-y-6">
               <div className="border-b border-slate-100 dark:border-slate-800 pb-4">
                 <span className="px-2.5 py-1 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 text-[11px] font-bold">
-                  Legal Terms & Conditions
+                  Legal Terms &amp; Conditions
                 </span>
-                <h1 className="text-2xl font-black text-slate-900 dark:text-white mt-2">Money-Back Guarantee Policy</h1>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Effective Date: November 2026</p>
+                <h1 className="text-2xl font-black text-slate-900 dark:text-white mt-2">7-Day Replacement &amp; Refund Guarantee</h1>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Effective Date: December 2026</p>
               </div>
 
               <div className="space-y-4 text-sm text-slate-600 dark:text-slate-300">
                 <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-800">
-                  <h3 className="font-extrabold text-slate-900 dark:text-white mb-1">1. Overview & Eligibility</h3>
+                  <h3 className="font-extrabold text-slate-900 dark:text-white mb-1">1. 7-Day Replacement or Full Refund Guarantee</h3>
                   <p className="text-xs leading-relaxed">
-                    DBUY Store (www.dbuystore.com) provides a 30-day statutory and voluntary money-back guarantee on eligible merchandise, starting from the confirmed date of delivery. To be eligible for a full refund, the purchased item must be unused, in its original factory packaging, and accompanied by all included accessories and documentation.
+                    DBUY Store (www.dbuystore.com) offers a 7-Day Replacement or Full Refund Guarantee from the date of delivery for any damaged, defective, or incorrect items, with free replacement shipping.
                   </p>
                 </div>
 
-                <h3 className="font-bold text-slate-900 dark:text-white pt-2">2. Claims and Verification</h3>
+                <h3 className="font-bold text-slate-900 dark:text-white pt-2">2. Non-Defective Items &amp; Change of Mind</h3>
                 <p className="text-xs leading-relaxed">
-                  Refund requests must be formally submitted through our customer support channels. DBUY Store reserves the right to inspect returned items upon receipt at our logistics facility prior to authorizing the final reimbursement. Failure to return complete items or evidence of customer-induced physical damage may result in a partial refund or rejection of the claim.
+                  Due to international fulfillment logistics across our global warehouse network, non-defective items and change-of-mind returns are not accepted. Claims for damaged, defective, or incorrect items must be submitted within 7 days of delivery with clear photo or video evidence.
                 </p>
 
                 <h3 className="font-bold text-slate-900 dark:text-white pt-2">3. Reimbursement Timeline</h3>
                 <p className="text-xs leading-relaxed">
-                  Approved refunds are automatically issued to the original method of payment within 5 to 7 business days, depending on the processing times of the respective financial institution or payment gateway (e.g., Google Pay, Credit/Debit Card providers).
+                  Approved refunds are issued to the original method of payment within 5 to 10 business days, depending on the processing times of your financial institution or payment gateway (PayPal, Google Pay, Apple Pay, or Credit/Debit Card).
                 </p>
 
                 <div className="p-4 rounded-xl bg-blue-50/40 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-900/50 mt-4">
                   <p className="text-xs text-blue-800 dark:text-blue-300">
-                    For formal inquiries or dispute resolutions, please contact our legal and support department at <a href="mailto:support@dbuystore.com" className="font-bold underline">support@dbuystore.com</a>.
+                    For assistance, contact our 24/7 online support team at <a href="mailto:support@dbuystore.com" className="font-bold underline">support@dbuystore.com</a> or <a href="tel:+13026095594" className="font-bold underline">+1 302-609-5594</a>.
                   </p>
                 </div>
               </div>
@@ -72,26 +72,26 @@ export const PolicyPages: React.FC<PolicyPagesProps> = ({ policyType, onBack }) 
             <div className="space-y-6">
               <div className="border-b border-slate-100 dark:border-slate-800 pb-4">
                 <span className="px-2.5 py-1 rounded-lg bg-amber-50 dark:bg-amber-950/60 text-amber-600 dark:text-amber-400 text-[11px] font-bold">
-                  Logistics & Compliance
+                  Logistics &amp; Compliance
                 </span>
-                <h1 className="text-2xl font-black text-slate-900 dark:text-white mt-2">Returns & Refunds Terms</h1>
+                <h1 className="text-2xl font-black text-slate-900 dark:text-white mt-2">Returns &amp; Refunds Terms</h1>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">DBUY Store Merchant Operations</p>
               </div>
 
               <div className="space-y-4 text-sm text-slate-600 dark:text-slate-300">
-                <h3 className="font-bold text-slate-900 dark:text-white">1. Return Authorization Process</h3>
+                <h3 className="font-bold text-slate-900 dark:text-white">1. 7-Day Replacement or Full Refund Guarantee</h3>
                 <p className="text-xs leading-relaxed">
-                  All product returns require prior authorization. Customers must initiate a return request via email to support@dbuystore.com, citing the unique Order ID and providing clear photographic evidence in cases of defective or damaged goods upon arrival. Unauthorized returns will not be accepted or credited.
+                  DBUY Store offers a 7-Day Replacement or Full Refund Guarantee from the date of delivery for any damaged, defective, or incorrect items, with free replacement shipping. Customers must submit a claim within 7 days of delivery via email to <a href="mailto:support@dbuystore.com" className="text-blue-600 underline">support@dbuystore.com</a> with their Order ID and photo/video evidence.
                 </p>
 
-                <h3 className="font-bold text-slate-900 dark:text-white pt-2">2. Shipping Costs and Liability</h3>
+                <h3 className="font-bold text-slate-900 dark:text-white pt-2">2. Non-Defective Items &amp; Change-of-Mind</h3>
                 <p className="text-xs leading-relaxed">
-                  Unless the return is a direct result of a merchant error (e.g., incorrect, defective, or damaged items shipped), the customer is responsible for covering return shipping fees. DBUY Store assumes no liability for items lost or damaged in transit during unauthorized or uninspected customer-managed return shipments.
+                  Due to international fulfillment logistics, non-defective items and change-of-mind returns are not accepted. Please review product specifications carefully before ordering.
                 </p>
 
-                <h3 className="font-bold text-slate-900 dark:text-white pt-2">3. Exceptions & Non-Returnable Goods</h3>
+                <h3 className="font-bold text-slate-900 dark:text-white pt-2">3. Exceptions &amp; Final Sale Categories</h3>
                 <p className="text-xs leading-relaxed">
-                  Certain categories—including digital software licenses, opened personal care items, and items explicitly marked as final sale—are strictly non-returnable and non-refundable under standard commercial regulations.
+                  Unsealed personal care or hygiene items and clearance goods marked as final sale are non-returnable unless they arrive damaged, defective, or incorrect upon delivery.
                 </p>
               </div>
             </div>
@@ -102,7 +102,7 @@ export const PolicyPages: React.FC<PolicyPagesProps> = ({ policyType, onBack }) 
             <div className="space-y-6">
               <div className="border-b border-slate-100 dark:border-slate-800 pb-4">
                 <span className="px-2.5 py-1 rounded-lg bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 text-[11px] font-bold">
-                  Data Protection & GDPR Compliance
+                  Data Protection &amp; GDPR Compliance
                 </span>
                 <h1 className="text-2xl font-black text-slate-900 dark:text-white mt-2">Privacy Policy</h1>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">DBUY Store Data Governance Framework</p>
@@ -120,7 +120,7 @@ export const PolicyPages: React.FC<PolicyPagesProps> = ({ policyType, onBack }) 
 
                 <h3 className="font-bold text-slate-900 dark:text-white pt-2">2. Payment Security and Third-Party Processors</h3>
                 <p className="text-xs leading-relaxed">
-                  Financial transactions are executed through encrypted, PCI-DSS compliant third-party gateways (such as Google Pay and authorized banking processors). DBUY Store does not retain, process, or store raw credit card credentials on its local servers.
+                  Financial transactions are executed through encrypted, PCI-DSS compliant third-party gateways (such as PayPal, Google Pay, Apple Pay, and authorized banking processors). DBUY Store does not retain, process, or store raw credit card credentials on its local servers.
                 </p>
 
                 <h3 className="font-bold text-slate-900 dark:text-white pt-2">3. Data Retention and Security</h3>
@@ -131,35 +131,40 @@ export const PolicyPages: React.FC<PolicyPagesProps> = ({ policyType, onBack }) 
             </div>
           )}
 
-          {/* 4. VERIFIED DELIVERIES */}
+          {/* 4. VERIFIED DELIVERIES & SHIPPING POLICY */}
           {policyType === 'deliveries' && (
             <div className="space-y-6">
               <div className="border-b border-slate-100 dark:border-slate-800 pb-4">
                 <span className="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 text-[11px] font-bold">
-                  Shipping & Fulfillment SLA
+                  Shipping &amp; Fulfillment SLA
                 </span>
-                <h1 className="text-2xl font-black text-slate-900 dark:text-white mt-2">Verified Deliveries Framework</h1>
-                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">DBUY Store Logistics Guarantee</p>
+                <h1 className="text-2xl font-black text-slate-900 dark:text-white mt-2">Shipping &amp; Verified Deliveries Framework</h1>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">DBUY Store Global Logistics &amp; Customs Transparency</p>
               </div>
 
               <div className="space-y-4 text-sm text-slate-600 dark:text-slate-300">
                 <div className="p-4 rounded-xl bg-emerald-50/60 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 flex items-center gap-3">
                   <span className="w-3 h-3 rounded-full bg-emerald-500 shrink-0"></span>
-                  <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">DBUY Verified Delivery Protocol is active and fully operational.</span>
+                  <span className="text-xs font-bold text-emerald-800 dark:text-emerald-300">Tracked Worldwide Delivery from verified global fulfillment centers.</span>
                 </div>
 
                 <h3 className="font-bold text-slate-900 dark:text-white pt-2">1. Order Processing and Dispatch</h3>
                 <p className="text-xs leading-relaxed">
-                  All verified orders are systematically inspected, packed securely, and handed over to certified fulfillment partners. Customers receive a unique tracking identifier via electronic notification upon dispatch.
+                  All orders are processed within 1–3 business days, inspected, packed securely, and handed over to international fulfillment partners. Customers receive a tracking number via email upon dispatch (typical transit: 7–15 business days).
                 </p>
 
-                <h3 className="font-bold text-slate-900 dark:text-white pt-2">2. Delivery Terms and Risk of Loss</h3>
+                <h3 className="font-bold text-slate-900 dark:text-white pt-2">2. International Fulfillment &amp; Customs Notice</h3>
                 <p className="text-xs leading-relaxed">
-                  Risk of loss and title for items purchased pass to the buyer upon delivery of the items to the carrier. DBUY Store commits to assisting customers in tracking active shipments and coordinating with logistics operators in cases of transit delays or delivery exceptions.
+                  International orders are shipped directly from our global fulfillment centers and may be subject to local import duties or VAT depending on your country&apos;s customs regulations.
+                </p>
+
+                <h3 className="font-bold text-slate-900 dark:text-white pt-2">3. 7-Day Replacement Guarantee</h3>
+                <p className="text-xs leading-relaxed">
+                  DBUY Store offers a 7-Day Replacement or Full Refund Guarantee from the date of delivery for any damaged, defective, or incorrect items, with free replacement shipping.
                 </p>
 
                 <p className="text-xs text-slate-500 mt-4">
-                  For logistical inquiries or tracking support, contact <a href="mailto:support@dbuystore.com" className="text-blue-600 underline font-medium">support@dbuystore.com</a>.
+                  For logistical inquiries or tracking support, contact <a href="mailto:support@dbuystore.com" className="text-blue-600 underline font-medium">support@dbuystore.com</a> or call/WhatsApp <a href="tel:+13026095594" className="text-blue-600 underline font-medium">+1 302-609-5594</a> (Monday – Sunday, 24/7).
                 </p>
               </div>
             </div>

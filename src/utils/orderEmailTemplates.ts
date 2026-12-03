@@ -327,7 +327,7 @@ export function buildCustomerOrderEmail(order: OrderEmailData): { subject: strin
                 </tr>
                 <tr>
                   <td style="padding: 3px 0; color: #1e3a8a;">
-                    <strong>🛡️ 14-Day Guarantee:</strong> Hassle-free returns and customer satisfaction guarantee.
+                    <strong>🛡️ 7-Day Replacement Guarantee:</strong> For damaged, defective, or incorrect items upon delivery.
                   </td>
                 </tr>
                 <tr>

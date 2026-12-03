@@ -392,6 +392,7 @@ const parseRouteFromLocation = (
   if (lower === 'contact') return { page: 'contact', productId: null };
   if (lower === 'terms' || lower === 'terms-and-conditions') return { page: 'terms', productId: null };
   if (lower === 'refund-policy' || lower === 'returns') return { page: 'refund-policy', productId: null };
+  if (lower === 'shipping-policy' || lower === 'shipping') return { page: 'shipping-policy', productId: null };
   if (lower === 'privacy-policy' || lower === 'privacy') return { page: 'privacy-policy', productId: null };
   if (lower === 'guarantee') return { page: 'guarantee', productId: null };
   if (lower === 'deliveries') return { page: 'deliveries', productId: null };

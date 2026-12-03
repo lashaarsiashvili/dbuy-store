@@ -416,15 +416,15 @@ export const Hero: React.FC = () => {
                 </div>
               </div>
 
-              {/* Bottom Group: 3 Trust Badges (Free Shipping, Secure Payments, Easy Returns) */}
-              <div className="hero-trust-badges pt-1.5 w-full flex items-center gap-4">
+              {/* Bottom Group: 3 Trust Badges (Worldwide Express Shipping, 256-Bit SSL Secure Checkout, 7-Day Replacement Guarantee) */}
+              <div className="hero-trust-badges pt-1.5 w-full flex items-center gap-3.5">
                 <div className="hero-trust-badge-item flex items-center gap-2 shrink-0">
                   <div className="w-7.5 h-7.5 rounded-full bg-white/6 border border-white/15 flex items-center justify-center shrink-0">
                     <Truck className="w-3.5 h-3.5 text-slate-200" />
                   </div>
                   <div className="flex flex-col leading-[1.15]">
-                    <span className="text-[10.5px] font-bold text-white whitespace-nowrap">Free Shipping</span>
-                    <span className="text-[9.5px] text-slate-400 whitespace-nowrap">on orders over $50</span>
+                    <span className="text-[10px] font-bold text-white whitespace-nowrap">Worldwide Express Shipping</span>
+                    <span className="text-[9px] text-slate-400 whitespace-nowrap">Tracked Worldwide Delivery</span>
                   </div>
                 </div>
 
@@ -435,8 +435,8 @@ export const Hero: React.FC = () => {
                     <ShieldCheck className="w-3.5 h-3.5 text-slate-200" />
                   </div>
                   <div className="flex flex-col leading-[1.15]">
-                    <span className="text-[10.5px] font-bold text-white whitespace-nowrap">Secure Payments</span>
-                    <span className="text-[9.5px] text-slate-400 whitespace-nowrap">100% safe & encrypted</span>
+                    <span className="text-[10px] font-bold text-white whitespace-nowrap">256-Bit SSL Secure Checkout</span>
+                    <span className="text-[9px] text-slate-400 whitespace-nowrap">100% safe &amp; encrypted</span>
                   </div>
                 </div>
 
@@ -447,8 +447,8 @@ export const Hero: React.FC = () => {
                     <RefreshCw className="w-3.5 h-3.5 text-slate-200" />
                   </div>
                   <div className="flex flex-col leading-[1.15]">
-                    <span className="text-[10.5px] font-bold text-white whitespace-nowrap">Easy Returns</span>
-                    <span className="text-[9.5px] text-slate-400 whitespace-nowrap">30-day policy</span>
+                    <span className="text-[10px] font-bold text-white whitespace-nowrap">7-Day Replacement Guarantee</span>
+                    <span className="text-[9px] text-slate-400 whitespace-nowrap">For damaged or incorrect items</span>
                   </div>
                 </div>
               </div>

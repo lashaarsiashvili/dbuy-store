@@ -1,8 +1,8 @@
 import React from 'react';
-import { ArrowLeft, FileText, RotateCcw, ShieldCheck, Mail, Globe, Calendar } from 'lucide-react';
+import { ArrowLeft, FileText, RotateCcw, ShieldCheck, Truck, Mail, Phone, Globe, Calendar } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 
-export type LegalDocKey = 'terms' | 'refund-policy' | 'privacy-policy';
+export type LegalDocKey = 'terms' | 'refund-policy' | 'shipping-policy' | 'privacy-policy';
 
 interface LegalPageLayoutProps {
   activeDoc: LegalDocKey;
@@ -40,6 +40,12 @@ export const LegalPageLayout: React.FC<LegalPageLayoutProps> = ({
       href: '/refund-policy',
       label: 'Refund & Return Policy',
       icon: <RotateCcw className="w-3.5 h-3.5 shrink-0" />,
+    },
+    {
+      key: 'shipping-policy',
+      href: '/shipping-policy',
+      label: 'Shipping Policy',
+      icon: <Truck className="w-3.5 h-3.5 shrink-0" />,
     },
     {
       key: 'privacy-policy',
@@ -100,7 +106,7 @@ export const LegalPageLayout: React.FC<LegalPageLayoutProps> = ({
               <span className="text-slate-600 hidden sm:inline">•</span>
               <span className="inline-flex items-center gap-1.5 text-slate-300">
                 <Globe className="w-3.5 h-3.5 text-cyan-400" />
-                <span>DBuy Store (www.dbuystore.com)</span>
+                <span>DBUY Store (www.dbuystore.com) — Online-Only Storefront (Operating Globally)</span>
               </span>
             </div>
           </div>
@@ -158,22 +164,29 @@ export const LegalPageLayout: React.FC<LegalPageLayoutProps> = ({
         >
           <div className="space-y-1">
             <p className="text-xs font-bold uppercase tracking-wider text-orange-400">
-              Need Assistance?
+              Need Assistance? • Monday – Sunday, 24/7
             </p>
             <h2 className="text-base sm:text-lg font-bold text-white">
-              DBuy Store Customer Support
+              DBUY Store Customer Support
             </h2>
             <p className="text-xs text-slate-300">
-              Questions regarding our policies or your order? Reach our support team directly.
+              Online-Only Storefront (Operating Globally)
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-3 shrink-0">
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <a
               href="mailto:support@dbuystore.com"
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-orange-500 to-amber-500 hover:from-orange-400 hover:to-amber-400 text-slate-950 font-extrabold text-xs transition-all shadow-md shadow-orange-500/20"
             >
               <Mail className="w-4 h-4" />
               <span>support@dbuystore.com</span>
+            </a>
+            <a
+              href="tel:+13026095594"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white border border-slate-700 font-bold text-xs transition-all"
+            >
+              <Phone className="w-4 h-4 text-cyan-400" />
+              <span>+1 302-609-5594</span>
             </a>
           </div>
         </div>

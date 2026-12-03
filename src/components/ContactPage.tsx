@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useStore } from '../context/StoreContext';
-import { Mail, Clock, Lightbulb, Send, CheckCircle2, MapPin, History, Trash2, ChevronDown, ChevronUp, Copy, Check, Loader2 } from 'lucide-react';
+import { Mail, Clock, Lightbulb, Send, CheckCircle2, Globe, Phone, History, Trash2, ChevronDown, ChevronUp, Copy, Check, Loader2 } from 'lucide-react';
 import { smartApiFetch } from '../lib/api';
 import { ContactFaq } from './ContactFaq';
 
@@ -407,51 +407,67 @@ export const ContactPage: React.FC = () => {
 
           {/* Right Sidebar Information Cards */}
           <div className="lg:col-span-5 space-y-4">
-            {/* Email Support Card */}
-            <div className="p-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-start space-x-4">
-              <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 shrink-0">
-                <Mail className="w-5 h-5" />
+            {/* Structured Online Support Details Card */}
+            <div className="p-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs space-y-4">
+              <div className="flex items-start space-x-3.5">
+                <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 shrink-0">
+                  <Globe className="w-5 h-5" />
+                </div>
+                <div className="space-y-0.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Store Type
+                  </p>
+                  <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Online-Only Storefront (Operating Globally)
+                  </p>
+                </div>
               </div>
-              <div className="space-y-1">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">{t('contact.support')}</h3>
-                <p className="text-xs text-slate-600 dark:text-slate-300">
-                  <strong>{t('contact.email')}:</strong>{' '}
-                  <a href="mailto:support@dbuystore.com" className="text-blue-600 dark:text-blue-400 hover:underline">
+
+              <div className="border-t border-slate-100 dark:border-slate-800 pt-3.5 flex items-start space-x-3.5">
+                <div className="p-3 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 shrink-0">
+                  <Mail className="w-5 h-5" />
+                </div>
+                <div className="space-y-0.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Email
+                  </p>
+                  <a
+                    href="mailto:support@dbuystore.com"
+                    className="text-xs sm:text-sm font-bold text-blue-600 dark:text-blue-400 hover:underline block"
+                  >
                     support@dbuystore.com
                   </a>
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  <strong>{t('contact.response')}:</strong> {t('contact.response.value')}
-                </p>
+                </div>
               </div>
-            </div>
 
-            {/* Business Hours Card */}
-            <div className="p-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-start space-x-4">
-              <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 shrink-0">
-                <Clock className="w-5 h-5" />
+              <div className="border-t border-slate-100 dark:border-slate-800 pt-3.5 flex items-start space-x-3.5">
+                <div className="p-3 rounded-xl bg-cyan-50 dark:bg-cyan-950/60 text-cyan-600 dark:text-cyan-400 shrink-0">
+                  <Phone className="w-5 h-5" />
+                </div>
+                <div className="space-y-0.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Phone / WhatsApp
+                  </p>
+                  <a
+                    href="tel:+13026095594"
+                    className="text-xs sm:text-sm font-bold text-blue-600 dark:text-blue-400 hover:underline block"
+                  >
+                    +1 302-609-5594
+                  </a>
+                </div>
               </div>
-              <div className="space-y-1">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">{t('contact.hours')}</h3>
-                <p className="text-xs text-slate-600 dark:text-slate-300">{t('contact.hours.days')}</p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">{t('contact.hours.time')}</p>
-              </div>
-            </div>
 
-            {/* Corporate Address & Compliance Card */}
-            <div className="p-6 bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-xs flex items-start space-x-4">
-              <div className="p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 shrink-0">
-                <MapPin className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  {useStore().language === 'ka' ? "კორპორატიული ოფისი" : "Corporate Headquarters"}
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  Support available online
-                </p>
-                <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
-                  <p><strong>{useStore().language === 'ka' ? "ტელეფონი" : "Support Phone"}:</strong> +1-888-232-1541</p>
+              <div className="border-t border-slate-100 dark:border-slate-800 pt-3.5 flex items-start space-x-3.5">
+                <div className="p-3 rounded-xl bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 shrink-0">
+                  <Clock className="w-5 h-5" />
+                </div>
+                <div className="space-y-0.5">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    Customer Support
+                  </p>
+                  <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Monday – Sunday, 24/7
+                  </p>
                 </div>
               </div>
             </div>
@@ -467,16 +483,6 @@ export const ContactPage: React.FC = () => {
                   {t('contact.tip')}
                 </p>
               </div>
-            </div>
-
-            {/* Trust Note */}
-            <div className="p-6 bg-slate-900 text-white rounded-2xl space-y-2">
-              <p className="text-xs text-slate-300 leading-relaxed">
-                "{t('contact.closing')}"
-              </p>
-              <span className="text-[11px] font-bold text-blue-400 block">
-                {t('contact.team')}
-              </span>
             </div>
           </div>
 

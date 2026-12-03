@@ -20,6 +20,7 @@ import { ContactPage } from './components/ContactPage';
 import { PolicyPages } from './components/PolicyPages';
 import { TermsPage } from './components/TermsPage';
 import { RefundPolicyPage } from './components/RefundPolicyPage';
+import { ShippingPolicyPage } from './components/ShippingPolicyPage';
 import { PrivacyPolicyPage } from './components/PrivacyPolicyPage';
 import { MyOrdersPage } from './components/MyOrdersPage';
 import { ProductDetailPage } from './components/ProductDetailPage';
@@ -105,8 +106,10 @@ const MainLayout: React.FC = () => {
         terms: 'Terms and Conditions',
         'terms-and-conditions': 'Terms and Conditions',
         'refund-policy': 'Refund & Return Policy',
+        'shipping-policy': 'Shipping Policy',
+        shipping: 'Shipping Policy',
         'privacy-policy': 'Privacy Policy',
-        guarantee: 'Guarantee Policy',
+        guarantee: '7-Day Replacement Guarantee',
         returns: 'Refund & Return Policy',
         privacy: 'Privacy Policy',
         'my-orders': 'My Orders Page',
@@ -196,7 +199,7 @@ const MainLayout: React.FC = () => {
         title = `${label} – DBUY Store Category Browse`;
         description = language === 'ka'
           ? `შეიძინეთ საუკეთესო ${label} კატეგორიის პროდუქტები ონლაინ DBUY Store-ში. უფასო მიწოდება 50$-ზე მეტ შეკვეთაზე!`
-          : `Shop premium ${label} products online at DBUY Store. Handpicked selection, certified authentic quality, and free shipping over $50.`;
+          : `Shop premium ${label} products online at DBUY Store. Handpicked selection, verified global suppliers, and free shipping over $50.`;
         
         canonicalUrl = `${window.location.origin}/category/${selectedCategory}`;
 
@@ -224,20 +227,36 @@ const MainLayout: React.FC = () => {
           }
         };
       } else {
-        // Base home schema
+        // Base home schema (Online-Only Storefront without physical street address)
         schemaData = {
           '@context': 'https://schema.org',
-          '@type': 'Store',
+          '@type': 'OnlineStore',
           'name': 'DBUY Store',
           'description': description,
           'url': window.location.origin,
-          'telephone': '+1-234-567-8900',
+          'telephone': '+1-302-609-5594',
+          'email': 'support@dbuystore.com',
           'priceRange': '$$',
-          'address': {
-            '@type': 'PostalAddress',
-            'streetAddress': '123 Main St',
-            'addressLocality': 'Tbilisi',
-            'addressCountry': 'GE'
+          'contactPoint': {
+            '@type': 'ContactPoint',
+            'telephone': '+1-302-609-5594',
+            'email': 'support@dbuystore.com',
+            'contactType': 'customer support',
+            'areaServed': 'Worldwide',
+            'hoursAvailable': {
+              '@type': 'OpeningHoursSpecification',
+              'dayOfWeek': [
+                'Monday',
+                'Tuesday',
+                'Wednesday',
+                'Thursday',
+                'Friday',
+                'Saturday',
+                'Sunday'
+              ],
+              'opens': '00:00',
+              'closes': '23:59'
+            }
           }
         };
       }
@@ -279,8 +298,10 @@ const MainLayout: React.FC = () => {
         terms: 'Terms and Conditions',
         'terms-and-conditions': 'Terms and Conditions',
         'refund-policy': 'Refund & Return Policy',
+        'shipping-policy': 'Shipping Policy',
+        shipping: 'Shipping Policy',
         'privacy-policy': 'Privacy Policy',
-        guarantee: 'Money Back Guarantee',
+        guarantee: '7-Day Replacement Guarantee',
         returns: 'Refund & Return Policy',
         privacy: 'Privacy Policy',
         'my-orders': 'My Placed Orders',
@@ -296,8 +317,10 @@ const MainLayout: React.FC = () => {
         terms: 'წესები და პირობები',
         'terms-and-conditions': 'წესები და პირობები',
         'refund-policy': 'დაბრუნების და თანხის უკან გაცემის პოლიტიკა',
+        'shipping-policy': 'მიწოდების პოლიტიკა',
+        shipping: 'მიწოდების პოლიტიკა',
         'privacy-policy': 'კონფიდენციალურობის პოლიტიკა',
-        guarantee: 'თანხის დაბრუნების გარანტია',
+        guarantee: '7-დღიანი ჩანაცვლების გარანტია',
         returns: 'დაბრუნების წესები',
         privacy: 'კონფიდენციალურობის პოლიტიკა',
         'my-orders': 'ჩემი შეკვეთები',
@@ -359,6 +382,7 @@ const MainLayout: React.FC = () => {
         {currentPage === 'contact' && <ContactPage />}
         {(currentPage === 'terms' || currentPage === 'terms-and-conditions') && <TermsPage />}
         {(currentPage === 'refund-policy' || currentPage === 'returns') && <RefundPolicyPage />}
+        {(currentPage === 'shipping-policy' || currentPage === 'shipping') && <ShippingPolicyPage />}
         {(currentPage === 'privacy-policy' || currentPage === 'privacy') && <PrivacyPolicyPage />}
         {currentPage === 'guarantee' && <PolicyPages policyType="guarantee" />}
         {currentPage === 'my-orders' && <MyOrdersPage />}

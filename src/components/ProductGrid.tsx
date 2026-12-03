@@ -702,10 +702,10 @@ export const ProductGrid: React.FC = () => {
               <Star className="w-7 h-7 text-[#1E293B] dark:text-slate-200 stroke-[1.6] shrink-0" />
               <div className="flex flex-col">
                 <span className="text-[13.5px] font-bold text-[#0F172A] dark:text-white leading-tight">
-                  Trusted by 50,000+ Customers
+                  Tracked Worldwide Delivery
                 </span>
                 <span className="text-[12px] text-[#64748B] dark:text-slate-400 mt-0.5">
-                  Real reviews, real people
+                  Worldwide Express Shipping
                 </span>
               </div>
             </div>
@@ -714,10 +714,10 @@ export const ProductGrid: React.FC = () => {
               <CreditCard className="w-7 h-7 text-[#1E293B] dark:text-slate-200 stroke-[1.6] shrink-0" />
               <div className="flex flex-col">
                 <span className="text-[13.5px] font-bold text-[#0F172A] dark:text-white leading-tight">
-                  Multiple Payment Options
+                  256-Bit SSL Secure Checkout
                 </span>
                 <span className="text-[12px] text-[#64748B] dark:text-slate-400 mt-0.5">
-                  Visa, Mastercard, PayPal & more
+                  Visa, Mastercard, PayPal &amp; more
                 </span>
               </div>
             </div>
@@ -726,10 +726,10 @@ export const ProductGrid: React.FC = () => {
               <Headphones className="w-7 h-7 text-[#1E293B] dark:text-slate-200 stroke-[1.6] shrink-0" />
               <div className="flex flex-col">
                 <span className="text-[13.5px] font-bold text-[#0F172A] dark:text-white leading-tight">
-                  24/7 Customer Support
+                  7-Day Replacement Guarantee
                 </span>
                 <span className="text-[12px] text-[#64748B] dark:text-slate-400 mt-0.5">
-                  We&apos;re here whenever you need us
+                  For damaged or incorrect items
                 </span>
               </div>
             </div>
@@ -738,10 +738,10 @@ export const ProductGrid: React.FC = () => {
               <Leaf className="w-7 h-7 text-[#1E293B] dark:text-slate-200 stroke-[1.6] shrink-0" />
               <div className="flex flex-col">
                 <span className="text-[13.5px] font-bold text-[#0F172A] dark:text-white leading-tight">
-                  A More Sustainable Tomorrow
+                  Verified Global Suppliers
                 </span>
                 <span className="text-[12px] text-[#64748B] dark:text-slate-400 mt-0.5">
-                  Eco-friendly choices
+                  24/7 customer support
                 </span>
               </div>
             </div>

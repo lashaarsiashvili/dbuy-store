@@ -818,11 +818,11 @@ export const Header: React.FC = () => {
             <span className="text-slate-200 dark:text-slate-700">|</span>
             <button
               type="button"
-              onClick={() => setCurrentPage('returns')}
+              onClick={() => setCurrentPage('refund-policy')}
               className="flex items-center gap-1.5 hover:text-blue-600 transition-colors cursor-pointer whitespace-nowrap"
             >
               <CornerUpLeft className="w-3.5 h-3.5 text-[#475569] dark:text-slate-400 shrink-0" />
-              <span>Easy Returns</span>
+              <span>7-Day Replacement Guarantee</span>
             </button>
           </div>
         </div>

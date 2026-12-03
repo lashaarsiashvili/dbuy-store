@@ -57,7 +57,7 @@ export const TermsPage: React.FC = () => {
           </li>
           <li>
             <strong className="text-slate-900 dark:text-white font-bold">Customs &amp; Import Taxes:</strong>{' '}
-            Since products are dispatched from international warehouses, orders may be subject to local import duties, VAT, or customs fees upon arrival in your country. These charges are the sole responsibility of the buyer.
+            International orders are shipped directly from our global fulfillment centers and may be subject to local import duties or VAT depending on your country&apos;s customs regulations. Any such charges are the responsibility of the buyer.
           </li>
         </ul>
       </LegalSection>
@@ -65,24 +65,41 @@ export const TermsPage: React.FC = () => {
       <LegalSection number="4" title="Shipping & Delivery">
         <ul className="list-disc pl-5 space-y-2 marker:text-cyan-500">
           <li>
-            Orders are typically processed and dispatched by our suppliers within 1–3 business days.
+            Orders are typically processed and dispatched by our verified global suppliers within 1–3 business days.
           </li>
           <li>
-            Estimated delivery times vary depending on the destination country and supplier warehouse location (generally 7–20 business days for standard international shipping).
+            Estimated delivery times vary depending on the destination country and fulfillment center location (generally 7–15 business days for tracked international shipping).
           </li>
           <li>
-            If you order multiple items, they may arrive in separate packages and on different dates, depending on which supplier fulfills each item.
+            International orders are shipped directly from our global fulfillment centers and may be subject to local import duties or VAT depending on your country&apos;s customs regulations.
           </li>
           <li>
-            Once your order ships, you will receive a tracking number via email. DBuy Store is not responsible for delays caused by customs clearance, postal carriers, or force majeure events.
+            If you order multiple items, they may arrive in separate packages and on different dates, depending on which fulfillment center dispatches each item.
+          </li>
+          <li>
+            Once your order ships, you will receive a tracking number via email. For complete logistics details, please review our{' '}
+            <a
+              href="/shipping-policy"
+              onClick={(e) => {
+                e.preventDefault();
+                setCurrentPage('shipping-policy');
+              }}
+              className="text-cyan-600 dark:text-cyan-400 font-semibold underline underline-offset-2 hover:text-orange-500 transition-colors"
+            >
+              Shipping Policy
+            </a>
+            .
           </li>
         </ul>
       </LegalSection>
 
-      <LegalSection number="5" title="Returns & Refunds" highlight="orange">
+      <LegalSection number="5" title="7-Day Replacement Guarantee & Refunds" highlight="orange">
         <ul className="list-disc pl-5 space-y-2 marker:text-orange-500">
           <li>
-            All returns, replacements, and refunds are strictly governed by our{' '}
+            DBUY Store offers a <strong className="text-slate-900 dark:text-white">7-Day Replacement or Full Refund Guarantee</strong> from the date of delivery for any damaged, defective, or incorrect items, with free replacement shipping.
+          </li>
+          <li>
+            Due to international fulfillment logistics, non-defective items and change-of-mind returns are not accepted. All replacements, returns, and refunds are governed by our{' '}
             <a
               href="/refund-policy"
               onClick={(e) => {
@@ -93,7 +110,7 @@ export const TermsPage: React.FC = () => {
             >
               Refund &amp; Return Policy
             </a>
-            . Please review it carefully before placing an order.
+            .
           </li>
         </ul>
       </LegalSection>
@@ -109,7 +126,7 @@ export const TermsPage: React.FC = () => {
       <LegalSection number="7" title="Limitation of Liability">
         <ul className="list-disc pl-5 space-y-2 marker:text-cyan-500">
           <li>
-            DBuy Store acts as an online retail intermediary connecting customers with third-party suppliers. To the maximum extent permitted by law, DBuy Store shall not be liable for any indirect, incidental, or consequential damages arising from the use or inability to use the products purchased through our website.
+            DBuy Store acts as an online retail intermediary connecting customers with verified global suppliers. To the maximum extent permitted by law, DBuy Store shall not be liable for any indirect, incidental, or consequential damages arising from the use or inability to use the products purchased through our website.
           </li>
           <li>
             Our total liability for any claim related to a purchase shall not exceed the amount paid by you for the specific product.
@@ -120,7 +137,7 @@ export const TermsPage: React.FC = () => {
       <LegalSection number="8" title="Governing Law">
         <ul className="list-disc pl-5 space-y-2 marker:text-cyan-500">
           <li>
-            These Terms and Conditions are governed by and construed in accordance with the laws of Georgia, without regard to its conflict of law principles.
+            These Terms and Conditions are governed by and construed in accordance with applicable e-commerce and consumer laws, without regard to conflict of law principles.
           </li>
         </ul>
       </LegalSection>
@@ -128,7 +145,10 @@ export const TermsPage: React.FC = () => {
       <LegalSection number="9" title="Contact Information">
         <ul className="list-disc pl-5 space-y-2 marker:text-cyan-500">
           <li>
-            Website:{' '}
+            <strong className="text-slate-900 dark:text-white">Store Type:</strong> Online-Only Storefront (Operating Globally)
+          </li>
+          <li>
+            <strong className="text-slate-900 dark:text-white">Website:</strong>{' '}
             <a
               href="https://www.dbuystore.com"
               className="text-cyan-600 dark:text-cyan-400 font-semibold hover:underline"
@@ -137,13 +157,25 @@ export const TermsPage: React.FC = () => {
             </a>
           </li>
           <li>
-            Email:{' '}
+            <strong className="text-slate-900 dark:text-white">Email:</strong>{' '}
             <a
               href="mailto:support@dbuystore.com"
               className="text-cyan-600 dark:text-cyan-400 font-semibold hover:underline"
             >
               support@dbuystore.com
             </a>
+          </li>
+          <li>
+            <strong className="text-slate-900 dark:text-white">Phone / WhatsApp:</strong>{' '}
+            <a
+              href="tel:+13026095594"
+              className="text-cyan-600 dark:text-cyan-400 font-semibold hover:underline"
+            >
+              +1 302-609-5594
+            </a>
+          </li>
+          <li>
+            <strong className="text-slate-900 dark:text-white">Customer Support:</strong> Monday – Sunday, 24/7
           </li>
         </ul>
       </LegalSection>

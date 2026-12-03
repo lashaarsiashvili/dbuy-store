@@ -1052,10 +1052,10 @@ export const ProductDetailPage: React.FC = () => {
               </div>
               <div className="text-xs">
                 <p className="font-bold text-slate-900 dark:text-slate-100">
-                  {t('trust.shipping')}
+                  {language === 'ka' ? (t('trust.shipping') || 'სწრაფი გლობალური მიწოდება') : 'Worldwide Express Shipping'}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {t('trust.shippingSub')}
+                  {language === 'ka' ? (t('trust.shippingSub') || 'თრექინგით მიწოდება მთელ მსოფლიოში') : 'Tracked Worldwide Delivery'}
                 </p>
               </div>
             </div>
@@ -1066,10 +1066,10 @@ export const ProductDetailPage: React.FC = () => {
               </div>
               <div className="text-xs">
                 <p className="font-bold text-slate-900 dark:text-slate-100">
-                  {language === 'ka' ? (t('trust.guarantee') || '30-დღიანი თანხის დაბრუნება') : '30-Day Money-Back'}
+                  {language === 'ka' ? (t('trust.guarantee') || '7-დღიანი ჩანაცვლების გარანტია') : '7-Day Replacement Guarantee'}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {language === 'ka' ? (t('trust.guaranteeSub') || 'მარტივი და გარანტირებული დაბრუნება') : 'Hassle-free returns'}
+                  {language === 'ka' ? (t('trust.guaranteeSub') || 'დაზიანებული ან არასწორი ნივთისთვის') : 'For damaged or incorrect items'}
                 </p>
               </div>
             </div>
@@ -1080,7 +1080,7 @@ export const ProductDetailPage: React.FC = () => {
               </div>
               <div className="text-xs">
                 <p className="font-bold text-slate-900 dark:text-slate-100">
-                  {language === 'ka' ? (t('trust.secure') || '256-ბიტიანი SSL უსაფრთხოება') : '256-Bit SSL Secure'}
+                  {language === 'ka' ? (t('trust.secure') || '256-Bit SSL დაცული გადახდა') : '256-Bit SSL Secure Checkout'}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {language === 'ka' ? (t('trust.secureSub') || 'დაშიფრული და დაცული გადახდა') : 'Encrypted checkout'}
@@ -1094,13 +1094,51 @@ export const ProductDetailPage: React.FC = () => {
               </div>
               <div className="text-xs">
                 <p className="font-bold text-slate-900 dark:text-slate-100">
-                  {language === 'ka' ? (t('trust.warranty') || '1-წლიანი გარანტია') : '1-Year Warranty'}
+                  {language === 'ka' ? (t('trust.warranty') || 'ვერიფიცირებული მომწოდებლები') : 'Verified Global Suppliers'}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {language === 'ka' ? (t('trust.warrantySub') || 'მწარმოებლის სრული საგარანტიო დაცვა') : 'Full manufacturer coverage'}
+                  {language === 'ka' ? (t('trust.warrantySub') || 'პირდაპირი საერთაშორისო მიწოდება') : 'Direct global fulfillment'}
                 </p>
               </div>
             </div>
+          </div>
+
+          {/* Shipping, Customs & Replacement Guarantee Accordion */}
+          <div className="pt-2 space-y-2.5">
+            <details
+              open
+              className="group rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+            >
+              <summary className="flex items-center justify-between px-4 py-3.5 cursor-pointer select-none text-xs font-extrabold text-slate-900 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors">
+                <span className="flex items-center gap-2">
+                  <Truck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span>
+                    {language === 'ka'
+                      ? 'საერთაშორისო მიწოდება, საბაჟო და 7-დღიანი ჩანაცვლების გარანტია'
+                      : 'Shipping, Customs & 7-Day Replacement Guarantee'}
+                  </span>
+                </span>
+                <span className="text-slate-400 group-open:rotate-180 transition-transform text-[11px]">▼</span>
+              </summary>
+              <div className="px-4 pb-4 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-300 space-y-2.5 leading-relaxed">
+                <p>
+                  <strong className="text-slate-900 dark:text-white">
+                    {language === 'ka' ? 'საერთაშორისო მიწოდება და საბაჟო:' : 'International Shipping & Customs Notice:'}
+                  </strong>{' '}
+                  {language === 'ka'
+                    ? 'საერთაშორისო შეკვეთები იგზავნება პირდაპირ ჩვენი გლობალური ლოგისტიკური ცენტრებიდან და თქვენი ქვეყნის საბაჟო რეგულაციების შესაბამისად, შესაძლოა დაექვემდებაროს ადგილობრივ იმპორტის გადასახადს ან დღგ-ს (International orders are shipped directly from our global fulfillment centers and may be subject to local import duties or VAT depending on your country\'s customs regulations).'
+                    : "International orders are shipped directly from our global fulfillment centers and may be subject to local import duties or VAT depending on your country's customs regulations."}
+                </p>
+                <p>
+                  <strong className="text-slate-900 dark:text-white">
+                    {language === 'ka' ? '7-დღიანი ჩანაცვლების ან სრული ანაზღაურების გარანტია:' : '7-Day Replacement Guarantee:'}
+                  </strong>{' '}
+                  {language === 'ka'
+                    ? 'DBUY Store გთავაზობთ 7-დღიან ჩანაცვლების ან თანხის სრული დაბრუნების გარანტიას ჩაბარების დღიდან ნებისმიერ დაზიანებულ, წუნდებულ ან არასწორად გამოგზავნილ ნივთზე (უფასო ჩანაცვლების მიწოდებით).'
+                    : 'DBUY Store offers a 7-Day Replacement or Full Refund Guarantee from the date of delivery for any damaged, defective, or incorrect items, with free replacement shipping.'}
+                </p>
+              </div>
+            </details>
           </div>
         </div>
       </div>

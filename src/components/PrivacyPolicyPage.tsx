@@ -90,14 +90,28 @@ export const PrivacyPolicyPage: React.FC = () => {
       <LegalSection number="7" title="Contact Us">
         <ul className="list-disc pl-5 space-y-2 marker:text-cyan-500">
           <li>
-            If you have questions about this Privacy Policy, please contact us at{' '}
+            <strong className="text-slate-900 dark:text-white">Store Type:</strong> Online-Only Storefront (Operating Globally)
+          </li>
+          <li>
+            <strong className="text-slate-900 dark:text-white">Email:</strong>{' '}
             <a
               href="mailto:support@dbuystore.com"
               className="text-cyan-600 dark:text-cyan-400 font-semibold hover:underline"
             >
               support@dbuystore.com
             </a>
-            .
+          </li>
+          <li>
+            <strong className="text-slate-900 dark:text-white">Phone / WhatsApp:</strong>{' '}
+            <a
+              href="tel:+13026095594"
+              className="text-cyan-600 dark:text-cyan-400 font-semibold hover:underline"
+            >
+              +1 302-609-5594
+            </a>
+          </li>
+          <li>
+            <strong className="text-slate-900 dark:text-white">Customer Support:</strong> Monday – Sunday, 24/7
           </li>
         </ul>
       </LegalSection>

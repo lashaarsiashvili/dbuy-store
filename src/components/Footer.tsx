@@ -69,17 +69,38 @@ export const Footer: React.FC = () => {
       {/* Main Links - 5-Column Grid */}
       <ScrollReveal direction="up" delay={80}>
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-8">
-          {/* Column 1: DBuy Brand */}
-          <div className="space-y-4">
+          {/* Column 1: DBuy Brand & Structured Online Support Details */}
+          <div className="space-y-3.5">
             <div 
               onClick={() => setCurrentPage('home')}
               className="cursor-pointer group w-fit"
             >
               <BrandLogo size="md" variant="dark" styleOverride={theme.logoStyle} />
             </div>
-            <p className="text-xs text-slate-400 leading-relaxed pr-2">
-              {t('footer.tagline')}
-            </p>
+            <div className="space-y-1.5 text-xs text-slate-300 leading-relaxed">
+              <p>
+                <span className="font-bold text-slate-200">Email:</span>{' '}
+                <a
+                  href="mailto:support@dbuystore.com"
+                  className="text-blue-400 hover:text-blue-300 hover:underline transition-colors"
+                >
+                  support@dbuystore.com
+                </a>
+              </p>
+              <p>
+                <span className="font-bold text-slate-200">Phone / WhatsApp:</span>{' '}
+                <a
+                  href="tel:+13026095594"
+                  className="text-blue-400 hover:text-blue-300 hover:underline transition-colors"
+                >
+                  +1 302-609-5594
+                </a>
+              </p>
+              <p>
+                <span className="font-bold text-slate-200">Customer Support:</span>{' '}
+                <span className="text-slate-400">Monday – Sunday, 24/7</span>
+              </p>
+            </div>
           </div>
 
           {/* Column 2: Quick Links */}
@@ -219,6 +240,18 @@ export const Footer: React.FC = () => {
               </li>
               <li>
                 <a
+                  href="/shipping-policy"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    setCurrentPage('shipping-policy');
+                  }}
+                  className="hover:text-cyan-400 transition-colors cursor-pointer text-left inline-block"
+                >
+                  {t('footer.shippingPolicy') || 'Shipping Policy'}
+                </a>
+              </li>
+              <li>
+                <a
                   href="/privacy-policy"
                   onClick={(e) => {
                     e.preventDefault();
@@ -237,15 +270,6 @@ export const Footer: React.FC = () => {
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
                   <span>{t('footer.verifiedDeliveries')}</span>
                 </button>
-              </li>
-              <li className="pt-1">
-                <a
-                  href="mailto:support@dbuystore.com"
-                  className="hover:text-white transition-colors flex items-center space-x-1.5 text-slate-300"
-                >
-                  <Mail className="w-3.5 h-3.5 text-blue-400 shrink-0" />
-                  <span>support@dbuystore.com</span>
-                </a>
               </li>
             </ul>
           </div>
