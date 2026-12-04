@@ -552,8 +552,21 @@ function isTestOrInternalEvent(ev: any, userAgent = ''): boolean {
 
 function normalizeServerSource(raw: string | undefined | null): string {
   const lower = String(raw || '').toLowerCase();
+  if (lower.includes('tiktok') || lower.includes('vm.tiktok.com') || lower.includes('ttclid')) {
+    return 'TikTok';
+  }
+  if (lower.includes('youtube') || lower.includes('youtu.be')) {
+    return 'YouTube';
+  }
   if (lower.includes('google') || lower.includes('gclid')) return 'Google';
-  if (lower.includes('facebook') || lower.includes('fbclid') || lower === 'fb' || lower.includes('fb.com')) {
+  if (
+    lower.includes('facebook') ||
+    lower.includes('fbclid') ||
+    lower === 'fb' ||
+    lower.includes('fb.com') ||
+    lower.includes('l.facebook.com') ||
+    lower.includes('m.facebook.com')
+  ) {
     return 'Facebook';
   }
   if (lower.includes('instagram') || lower === 'ig' || lower.includes('l.instagram.com')) {
@@ -1466,7 +1479,7 @@ app.post('/api/track', (req, res) => {
         session_id: String(session_id || clientKey || 'anonymous'),
         page_path: String(visitPath),
         item_id: item_id || productId ? String(item_id || productId) : null,
-        referrer: normalizeServerSource(referrer),
+        referrer: normalizeServerSource(referrer || (req.headers['referer'] as string)),
         country: countryCode,
         amount: Number(body.amount || body.revenue || 0) || 0,
         is_test: false,

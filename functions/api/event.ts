@@ -82,12 +82,21 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     `;
 
     const topSourcesQuery = `
-      SELECT COALESCE(NULLIF(TRIM(referrer), ''), 'Direct') as source, COUNT(DISTINCT session_id) as visitors 
+      SELECT
+        CASE
+          WHEN LOWER(COALESCE(referrer, '')) LIKE '%tiktok%' OR LOWER(COALESCE(referrer, '')) LIKE '%vm.tiktok.com%' OR LOWER(COALESCE(referrer, '')) LIKE '%ttclid%' THEN 'TikTok'
+          WHEN LOWER(COALESCE(referrer, '')) LIKE '%youtube%' OR LOWER(COALESCE(referrer, '')) LIKE '%youtu.be%' THEN 'YouTube'
+          WHEN LOWER(COALESCE(referrer, '')) LIKE '%google%' OR LOWER(COALESCE(referrer, '')) LIKE '%gclid%' THEN 'Google'
+          WHEN LOWER(COALESCE(referrer, '')) LIKE '%facebook%' OR LOWER(COALESCE(referrer, '')) LIKE '%fbclid%' OR LOWER(TRIM(COALESCE(referrer, ''))) = 'fb' OR LOWER(COALESCE(referrer, '')) LIKE '%fb.com%' OR LOWER(COALESCE(referrer, '')) LIKE '%l.facebook.com%' OR LOWER(COALESCE(referrer, '')) LIKE '%m.facebook.com%' THEN 'Facebook'
+          WHEN LOWER(COALESCE(referrer, '')) LIKE '%instagram%' OR LOWER(TRIM(COALESCE(referrer, ''))) = 'ig' OR LOWER(COALESCE(referrer, '')) LIKE '%l.instagram.com%' THEN 'Instagram'
+          ELSE 'Direct'
+        END as source,
+        COUNT(DISTINCT session_id) as visitors 
       FROM store_events 
       WHERE ${cleanFilter}
       GROUP BY source 
       ORDER BY visitors DESC 
-      LIMIT 5;
+      LIMIT 10;
     `;
 
     const topCountriesQuery = `
@@ -210,6 +219,36 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const isMobile = /mobile/i.test(userAgent) ? 'mobile' : 'desktop';
     const country = context.request.headers.get('cf-ipcountry') || 'Unknown';
 
+    const clientRef = String(data.referrer || '').trim();
+    const lowerClient = clientRef.toLowerCase();
+    const pathLower = String(pagePath || '').toLowerCase();
+    const headerLower = String(context.request.headers.get('referer') || '').toLowerCase();
+
+    let resolvedReferrer = 'Direct';
+    if (lowerClient === 'tiktok' || lowerClient.includes('tiktok') || lowerClient.includes('vm.tiktok.com') || lowerClient.includes('ttclid') ||
+        pathLower.includes('utm_source=tiktok') || pathLower.includes('ttclid=') ||
+        headerLower.includes('tiktok.com') || headerLower.includes('vm.tiktok.com')) {
+      resolvedReferrer = 'TikTok';
+    } else if (lowerClient === 'youtube' || lowerClient.includes('youtube') || lowerClient.includes('youtu.be') ||
+               pathLower.includes('utm_source=youtube') || pathLower.includes('utm_source=yt') ||
+               headerLower.includes('youtube.com') || headerLower.includes('youtu.be')) {
+      resolvedReferrer = 'YouTube';
+    } else if (lowerClient === 'facebook' || lowerClient.includes('facebook') || lowerClient.includes('fb.com') || lowerClient === 'fb' || lowerClient.includes('l.facebook.com') || lowerClient.includes('m.facebook.com') ||
+               pathLower.includes('utm_source=facebook') || pathLower.includes('utm_source=fb') || pathLower.includes('fbclid=') ||
+               headerLower.includes('facebook.com') || headerLower.includes('fb.com') || headerLower.includes('m.facebook.com') || headerLower.includes('l.facebook.com')) {
+      resolvedReferrer = 'Facebook';
+    } else if (lowerClient === 'instagram' || lowerClient.includes('instagram') || lowerClient === 'ig' || lowerClient.includes('l.instagram.com') ||
+               pathLower.includes('utm_source=instagram') || pathLower.includes('utm_source=ig') ||
+               headerLower.includes('instagram.com') || headerLower.includes('l.instagram.com')) {
+      resolvedReferrer = 'Instagram';
+    } else if (lowerClient === 'google' || lowerClient.includes('google.') || lowerClient.includes('gclid') ||
+               pathLower.includes('utm_source=google') || pathLower.includes('gclid=') ||
+               headerLower.includes('google.')) {
+      resolvedReferrer = 'Google';
+    } else if (clientRef && lowerClient !== 'direct') {
+      resolvedReferrer = clientRef;
+    }
+
     if (context.env?.DB) {
       try {
         await context.env.DB.exec(`
@@ -236,7 +275,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
           data.session_id || 'anonymous',
           pagePath,
           data.item_id || data.productId || null,
-          data.referrer || 'Direct',
+          resolvedReferrer,
           country,
           isMobile
         )

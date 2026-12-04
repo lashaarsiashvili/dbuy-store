@@ -173,8 +173,21 @@ function getBucketKeyFromDate(rawDate: string, isSingleDay: boolean): string | n
 
 function normalizeTrafficSource(raw: string | null | undefined): string {
   const lower = String(raw || '').toLowerCase();
+  if (lower.includes('tiktok') || lower.includes('vm.tiktok.com') || lower.includes('ttclid')) {
+    return 'TikTok';
+  }
+  if (lower.includes('youtube') || lower.includes('youtu.be')) {
+    return 'YouTube';
+  }
   if (lower.includes('google') || lower.includes('gclid')) return 'Google';
-  if (lower.includes('facebook') || lower.includes('fbclid') || lower === 'fb' || lower.includes('fb.com')) {
+  if (
+    lower.includes('facebook') ||
+    lower.includes('fbclid') ||
+    lower === 'fb' ||
+    lower.includes('fb.com') ||
+    lower.includes('l.facebook.com') ||
+    lower.includes('m.facebook.com')
+  ) {
     return 'Facebook';
   }
   if (lower.includes('instagram') || lower === 'ig' || lower.includes('l.instagram.com')) {
@@ -536,6 +549,8 @@ async function fetchPostHogUnifiedAnalytics(
         distinct_id,
         argMin(
           multiIf(
+            lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%tiktok%' OR lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%vm.tiktok.com%' OR lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%ttclid%', 'TikTok',
+            lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%youtube%' OR lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%youtu.be%', 'YouTube',
             lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%google%', 'Google',
             lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%facebook%' OR lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%fb%', 'Facebook',
             lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%instagram%' OR lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%ig%', 'Instagram',
@@ -554,6 +569,8 @@ async function fetchPostHogUnifiedAnalytics(
   const sourcesFallbackQuery = `
     SELECT
       multiIf(
+        lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%tiktok%' OR lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%vm.tiktok.com%' OR lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%ttclid%', 'TikTok',
+        lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%youtube%' OR lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%youtu.be%', 'YouTube',
         lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%google%', 'Google',
         lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%facebook%' OR lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%fb%', 'Facebook',
         lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%instagram%' OR lower(coalesce(toString(properties.traffic_source), toString(properties.referrer), toString(properties.$referring_domain), '')) LIKE '%ig%', 'Instagram',
@@ -1038,8 +1055,10 @@ export const onRequest: PagesFunction<any> = async (context) => {
             .prepare(
               `SELECT
                  CASE
+                   WHEN LOWER(COALESCE(referrer, '')) LIKE '%tiktok%' OR LOWER(COALESCE(referrer, '')) LIKE '%vm.tiktok.com%' OR LOWER(COALESCE(referrer, '')) LIKE '%ttclid%' THEN 'TikTok'
+                   WHEN LOWER(COALESCE(referrer, '')) LIKE '%youtube%' OR LOWER(COALESCE(referrer, '')) LIKE '%youtu.be%' THEN 'YouTube'
                    WHEN LOWER(COALESCE(referrer, '')) LIKE '%google%' OR LOWER(COALESCE(referrer, '')) LIKE '%gclid%' THEN 'Google'
-                   WHEN LOWER(COALESCE(referrer, '')) LIKE '%facebook%' OR LOWER(COALESCE(referrer, '')) LIKE '%fbclid%' OR LOWER(TRIM(COALESCE(referrer, ''))) = 'fb' OR LOWER(COALESCE(referrer, '')) LIKE '%fb.com%' THEN 'Facebook'
+                   WHEN LOWER(COALESCE(referrer, '')) LIKE '%facebook%' OR LOWER(COALESCE(referrer, '')) LIKE '%fbclid%' OR LOWER(TRIM(COALESCE(referrer, ''))) = 'fb' OR LOWER(COALESCE(referrer, '')) LIKE '%fb.com%' OR LOWER(COALESCE(referrer, '')) LIKE '%l.facebook.com%' OR LOWER(COALESCE(referrer, '')) LIKE '%m.facebook.com%' THEN 'Facebook'
                    WHEN LOWER(COALESCE(referrer, '')) LIKE '%instagram%' OR LOWER(TRIM(COALESCE(referrer, ''))) = 'ig' OR LOWER(COALESCE(referrer, '')) LIKE '%l.instagram.com%' THEN 'Instagram'
                    ELSE 'Direct'
                  END AS source_name,

@@ -1,4 +1,5 @@
 import { VisitorLog, CountryStat, DailyStat, Product } from '../types';
+import { detectPostHogTrafficSource } from '../lib/posthog';
 
 export function getFlagEmoji(countryCode: string): string {
   if (!countryCode || countryCode.length !== 2) return '🌐';
@@ -326,6 +327,7 @@ export function logNewVisitor(
       type: 'visit',
       country: geo.country,
       countryCode: geo.code,
+      referrer: detectPostHogTrafficSource(),
     }),
   }).catch(() => {});
 

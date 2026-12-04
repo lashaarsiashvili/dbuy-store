@@ -70,25 +70,65 @@ export function detectPostHogTrafficSource(): string {
   try {
     const savedSource = sessionStorage.getItem('dbuy_ph_source');
     const params = new URLSearchParams(window.location.search);
-    const utmSource = (params.get('utm_source') || params.get('source') || '').toLowerCase();
+    const utmSource = (params.get('utm_source') || params.get('source') || '').toLowerCase().trim();
+    const ref = (document.referrer || '').toLowerCase().trim();
 
     let detected = '';
-    if (utmSource.includes('fb') || utmSource.includes('facebook') || params.has('fbclid')) {
+
+    // 1. Query parameters & UTM Detection (Priority for mobile apps & ad campaigns)
+    if (
+      utmSource === 'tiktok' ||
+      utmSource.includes('tiktok') ||
+      params.has('ttclid')
+    ) {
+      detected = 'TikTok';
+    } else if (
+      utmSource === 'youtube' ||
+      utmSource.includes('youtube') ||
+      utmSource === 'yt'
+    ) {
+      detected = 'YouTube';
+    } else if (
+      utmSource === 'facebook' ||
+      utmSource.includes('facebook') ||
+      utmSource === 'fb' ||
+      params.has('fbclid')
+    ) {
       detected = 'Facebook';
-    } else if (utmSource.includes('ig') || utmSource.includes('instagram')) {
+    } else if (
+      utmSource === 'instagram' ||
+      utmSource.includes('instagram') ||
+      utmSource === 'ig'
+    ) {
       detected = 'Instagram';
-    } else if (utmSource.includes('google') || params.has('gclid')) {
+    } else if (
+      utmSource === 'google' ||
+      utmSource.includes('google') ||
+      params.has('gclid')
+    ) {
       detected = 'Google';
-    } else {
-      const ref = (document.referrer || '').toLowerCase();
-      if (ref && !ref.includes(window.location.hostname)) {
-        if (ref.includes('facebook.com') || ref.includes('fb.com') || ref.includes('m.facebook.com')) {
-          detected = 'Facebook';
-        } else if (ref.includes('instagram.com')) {
-          detected = 'Instagram';
-        } else if (ref.includes('google.')) {
-          detected = 'Google';
-        }
+    }
+
+    // 2. Referrer detection (if not detected via UTM/Click ID)
+    if (!detected && ref && !ref.includes(window.location.hostname)) {
+      if (ref.includes('tiktok.com') || ref.includes('vm.tiktok.com')) {
+        detected = 'TikTok';
+      } else if (ref.includes('youtube.com') || ref.includes('youtu.be')) {
+        detected = 'YouTube';
+      } else if (
+        ref.includes('facebook.com') ||
+        ref.includes('fb.com') ||
+        ref.includes('l.facebook.com') ||
+        ref.includes('m.facebook.com')
+      ) {
+        detected = 'Facebook';
+      } else if (
+        ref.includes('instagram.com') ||
+        ref.includes('l.instagram.com')
+      ) {
+        detected = 'Instagram';
+      } else if (ref.includes('google.')) {
+        detected = 'Google';
       }
     }
 

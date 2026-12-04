@@ -84,6 +84,8 @@ const SOURCE_BAR_COLORS: Record<string, string> = {
   Google: 'bg-[#3b82f6]',
   Facebook: 'bg-[#a855f7]',
   Instagram: 'bg-[#ec4899]',
+  TikTok: 'bg-[#06b6d4]',
+  YouTube: 'bg-[#ef4444]',
   Direct: 'bg-[#94a3b8]',
 };
 
@@ -102,6 +104,8 @@ function getCountryLabel(code: string): string {
 
 function normalizeSourceName(raw: string | null | undefined): string {
   const lower = String(raw || '').toLowerCase();
+  if (lower.includes('tiktok') || lower.includes('vm.tiktok.com') || lower.includes('ttclid')) return 'TikTok';
+  if (lower.includes('youtube') || lower.includes('youtu.be')) return 'YouTube';
   if (lower.includes('google') || lower.includes('gclid')) return 'Google';
   if (lower.includes('fb') || lower.includes('facebook')) return 'Facebook';
   if (lower.includes('ig') || lower.includes('instagram')) return 'Instagram';
@@ -799,6 +803,8 @@ export default function PremiumDashboard() {
       Google: 0,
       Facebook: 0,
       Instagram: 0,
+      TikTok: 0,
+      YouTube: 0,
       Direct: 0,
     };
 
@@ -822,7 +828,7 @@ export default function PremiumDashboard() {
 
     const totalVisits = Object.values(sourceCounts).reduce((a, b) => a + b, 0);
 
-    return ['Google', 'Facebook', 'Instagram', 'Direct']
+    return ['Google', 'Facebook', 'Instagram', 'TikTok', 'YouTube', 'Direct']
       .map((name) => {
         const visits = sourceCounts[name] || 0;
         const percentage = totalVisits > 0 ? Math.round((visits / totalVisits) * 100) : 0;
@@ -1249,21 +1255,29 @@ export default function PremiumDashboard() {
 
             {/* Traffic Sources */}
             <div className="bg-[#0e131f] border border-slate-800/90 p-7 rounded-3xl shadow-xl">
-              <h3 className="text-xl font-bold text-white mb-6 flex items-center gap-2.5">
-                <Activity className="w-5 h-5 text-slate-300" />
-                <span>Traffic Sources</span>
-              </h3>
+              <div className="flex items-center justify-between mb-6">
+                <h3 className="text-xl font-bold text-white flex items-center gap-2.5">
+                  <Activity className="w-5 h-5 text-slate-300" />
+                  <span>Traffic Sources</span>
+                </h3>
+                <span className="text-xs font-medium text-slate-400 bg-slate-900/80 px-2.5 py-1 rounded-full border border-slate-800">
+                  {displayTrafficSources.reduce((acc, s) => acc + s.visits, 0).toLocaleString()} total
+                </span>
+              </div>
 
-              <div className="space-y-6">
+              <div className="space-y-5">
                 {displayTrafficSources.map((source) => (
-                  <div key={source.name} className="space-y-2.5">
+                  <div key={source.name} className="space-y-2">
                     <div className="flex items-center justify-between text-sm">
-                      <span className="font-semibold text-white">{source.name}</span>
+                      <div className="flex items-center gap-2.5">
+                        <span className={`w-2.5 h-2.5 rounded-full ${source.barColor} shrink-0 shadow-sm`} />
+                        <span className="font-semibold text-white">{source.name}</span>
+                      </div>
                       <div className="flex items-center gap-3">
                         <span className="text-xs text-slate-400">
                           {source.visits.toLocaleString()} visits
                         </span>
-                        <span className="font-bold text-white">
+                        <span className="font-bold text-white min-w-[2.75rem] text-right">
                           {source.percentage}%
                         </span>
                       </div>
