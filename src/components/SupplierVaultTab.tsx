@@ -573,6 +573,8 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                               <option value="AliExpress">AliExpress</option>
                               <option value="eBay">eBay</option>
                               <option value="Walmart">Walmart</option>
+                              <option value="Alibaba">Alibaba</option>
+                              <option value="Temu">Temu</option>
                             </select>
                             <span
                               className={`px-2 py-0.5 rounded-md text-[10px] font-bold border shrink-0 ${getPlatformBadgeClass(

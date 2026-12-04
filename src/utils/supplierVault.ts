@@ -526,6 +526,12 @@ export function getSmartSupplierLink(
   if (platform.includes('walmart')) {
     return `https://www.walmart.com/search?q=${encodedTitle}`;
   }
+  if (platform.includes('alibaba')) {
+    return `https://www.alibaba.com/trade/search?SearchText=${encodedTitle}`;
+  }
+  if (platform.includes('temu')) {
+    return `https://www.temu.com/search_result.html?search_key=${encodedTitle}`;
+  }
   // Default: Amazon
   return `https://www.amazon.com/s?k=${encodedTitle}`;
 }
