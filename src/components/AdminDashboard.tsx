@@ -24,6 +24,8 @@ import {
   syncProductsToSupplierVault,
   upsertSupplierVaultEntry,
   normalizeExternalUrl,
+  getSmartSupplierLink,
+  getItemSmartSupplierLink,
 } from '../utils/supplierVault';
 import {
   ScrapedProductData,
@@ -3404,7 +3406,16 @@ export const AdminDashboard: React.FC = () => {
                           </td>
                           <td className="p-4 max-w-xs">
                             <div className="flex items-center space-x-1.5">
-                              <span className="font-bold text-slate-900 dark:text-white line-clamp-1">{prod.title}</span>
+                              <a
+                                href={getSmartSupplierLink(prod, supplierVault[prod.id])}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="font-bold text-slate-900 dark:text-white line-clamp-1 hover:text-blue-600 dark:hover:text-blue-400 hover:underline transition-colors inline-flex items-center gap-1 group/titlelink"
+                                title={supplierVault[prod.id]?.source_url ? `Open supplier page directly` : `Search supplier for "${prod.title}"`}
+                              >
+                                <span>{prod.title}</span>
+                                <ExternalLink className="w-3 h-3 text-slate-400 group-hover/titlelink:text-blue-500 shrink-0 inline opacity-70 group-hover/titlelink:opacity-100 transition-opacity" />
+                              </a>
                               {prod.isPublishedGlobally && (
                                 <span className="inline-flex items-center space-x-0.5 px-2 py-0.5 rounded-full text-[9px] font-black bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-700 shrink-0" title="Published globally across all devices">
                                   <Globe className="w-2.5 h-2.5 text-emerald-600 dark:text-emerald-400 animate-pulse" />
@@ -4652,8 +4663,19 @@ export const AdminDashboard: React.FC = () => {
                           <td className="p-4">
                             <div className="space-y-1 max-w-xs">
                               {order.items.map((it, idx) => (
-                                <div key={idx} className="text-[11px] text-slate-700 dark:text-gray-100 truncate">
-                                  • <span className="font-semibold">{it.quantity}x</span> {it.title}
+                                <div key={idx} className="text-[11px] text-slate-700 dark:text-gray-100 truncate flex items-center gap-1">
+                                  <span>•</span>
+                                  <span className="font-semibold shrink-0">{it.quantity}x</span>
+                                  <a
+                                    href={getItemSmartSupplierLink(it, products, supplierVault)}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="hover:text-blue-600 dark:hover:text-blue-400 hover:underline truncate inline-flex items-center gap-1 group/itemlink"
+                                    title={`Open supplier page or search for "${it.title}"`}
+                                  >
+                                    <span className="truncate">{it.title}</span>
+                                    <ExternalLink className="w-2.5 h-2.5 text-slate-400 group-hover/itemlink:text-blue-500 shrink-0 opacity-70 group-hover/itemlink:opacity-100" />
+                                  </a>
                                 </div>
                               ))}
                             </div>
@@ -7334,7 +7356,16 @@ export const AdminDashboard: React.FC = () => {
                     </span>
                     {trackingModalOrder.items.slice(0, 3).map((it, idx) => (
                       <div key={idx} className="flex items-center justify-between text-[11px] text-slate-700 dark:text-slate-200">
-                        <span className="truncate pr-2">{it.quantity}× {it.title}</span>
+                        <a
+                          href={getItemSmartSupplierLink(it, products, supplierVault)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="truncate pr-2 hover:text-blue-600 dark:hover:text-blue-400 hover:underline inline-flex items-center gap-1 group/tracklink"
+                          title={`Open supplier page / search for "${it.title}"`}
+                        >
+                          <span className="truncate">{it.quantity}× {it.title}</span>
+                          <ExternalLink className="w-2.5 h-2.5 text-slate-400 group-hover/tracklink:text-blue-500 shrink-0 opacity-70 group-hover/tracklink:opacity-100" />
+                        </a>
                         <span className="font-bold shrink-0">{formatPrice(it.price * it.quantity)}</span>
                       </div>
                     ))}
@@ -7734,7 +7765,16 @@ export const AdminDashboard: React.FC = () => {
                                     <img src={it.image} alt={it.title} className="w-8 h-8 object-cover rounded-md border border-slate-200 shrink-0" />
                                   )}
                                   <div className="min-w-0">
-                                    <p className="font-bold text-slate-800 dark:text-slate-200 truncate">{it.title || 'Product'}</p>
+                                    <a
+                                      href={getItemSmartSupplierLink(it, products, supplierVault)}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="font-bold text-slate-800 dark:text-slate-200 truncate hover:text-blue-600 dark:hover:text-blue-400 hover:underline inline-flex items-center gap-1 group/custlink max-w-full"
+                                      title={`Open supplier page / search for "${it.title}"`}
+                                    >
+                                      <span className="truncate">{it.title || 'Product'}</span>
+                                      <ExternalLink className="w-2.5 h-2.5 text-slate-400 group-hover/custlink:text-blue-500 shrink-0 opacity-70 group-hover/custlink:opacity-100" />
+                                    </a>
                                     <p className="text-[10px] text-slate-400">Qty: {it.quantity || 1} × ${(it.price || 0).toFixed(2)}</p>
                                   </div>
                                 </div>

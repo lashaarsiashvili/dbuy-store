@@ -57,6 +57,7 @@ export function detectPlatformBadgeFromUrl(rawUrl?: string | null, fallbackPlatf
   if (u.includes('amazon.') || u.includes('amzn.to') || u.includes('a.co/')) return 'Amazon';
   if (u.includes('ebay.')) return 'eBay';
   if (u.includes('aliexpress.')) return 'AliExpress';
+  if (u.includes('walmart.')) return 'Walmart';
   if (u.includes('alibaba.')) return 'Alibaba';
   if (u.includes('temu.')) return 'Temu';
   if (fallbackPlatform) {
@@ -64,6 +65,7 @@ export function detectPlatformBadgeFromUrl(rawUrl?: string | null, fallbackPlatf
     if (fp === 'amazon') return 'Amazon';
     if (fp === 'ebay') return 'eBay';
     if (fp === 'aliexpress') return 'AliExpress';
+    if (fp === 'walmart') return 'Walmart';
     if (fp === 'alibaba') return 'Alibaba';
     if (fp === 'temu') return 'Temu';
   }
@@ -489,5 +491,64 @@ export function batchAutoMatchUnlinkedProducts(
   }).length;
 
   return { vault: nextVault, matchedCount, remainingUnlinked };
+}
+
+export function getSmartSupplierLink(
+  product: Partial<Product> | null | undefined,
+  vaultEntry?: SupplierVaultEntry
+): string {
+  if (!product) return 'https://www.amazon.com/s?k=product';
+  const pAny = product as any;
+  // Rule A: Check if exact valid product URL exists in vaultEntry or product
+  const savedUrl = normalizeExternalUrl(vaultEntry?.source_url || product.sourceUrl || pAny?.source_url);
+  if (savedUrl && /^https?:\/\//i.test(savedUrl)) {
+    return savedUrl;
+  }
+
+  // Rule B: No exact link saved -> open search page based on platform
+  const platform = (
+    vaultEntry?.source_platform ||
+    product.sourcePlatform ||
+    product.metadata?.sourcePlatform ||
+    'Amazon'
+  )
+    .trim()
+    .toLowerCase();
+  const title = product.title || product.name || 'product';
+  const encodedTitle = encodeURIComponent(title);
+
+  if (platform.includes('aliexpress')) {
+    return `https://www.aliexpress.com/wholesale?SearchText=${encodedTitle}`;
+  }
+  if (platform.includes('ebay')) {
+    return `https://www.ebay.com/sch/i.html?_nkw=${encodedTitle}`;
+  }
+  if (platform.includes('walmart')) {
+    return `https://www.walmart.com/search?q=${encodedTitle}`;
+  }
+  // Default: Amazon
+  return `https://www.amazon.com/s?k=${encodedTitle}`;
+}
+
+export function getItemSmartSupplierLink(
+  item: { id?: string; productId?: string; title?: string; sourceUrl?: string; sourcePlatform?: string },
+  products: Product[],
+  vault: Record<string, SupplierVaultEntry>
+): string {
+  const prodId = item.id || item.productId;
+  let prod: Product | undefined;
+  if (prodId) {
+    prod = products.find((p) => String(p.id) === String(prodId));
+  }
+  if (!prod && item.title) {
+    prod = products.find((p) => p.title?.toLowerCase() === item.title?.toLowerCase());
+  }
+  const entry = prodId ? vault[String(prodId)] : undefined;
+  const dummyProd: Partial<Product> = prod || {
+    title: item.title,
+    sourceUrl: item.sourceUrl,
+    sourcePlatform: item.sourcePlatform,
+  };
+  return getSmartSupplierLink(dummyProd, entry);
 }
 

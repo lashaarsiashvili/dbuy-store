@@ -14,8 +14,6 @@ import {
   TrendingUp,
   Truck,
   X,
-  Sparkles,
-  Database,
   UploadCloud,
 } from 'lucide-react';
 import type { Product } from '../types';
@@ -25,8 +23,7 @@ import {
   calculateSupplierProfit,
   detectPlatformBadgeFromUrl,
   normalizeExternalUrl,
-  scanAllProductsForAmazonAsin,
-  batchAutoMatchUnlinkedProducts,
+  getSmartSupplierLink,
 } from '../utils/supplierVault';
 import { extractAsinFromTextOrUrl, normalizeAmazonUrlOrAsinInput } from '../utils/productScraper';
 
@@ -67,50 +64,13 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<VaultFilterMode>('all');
 
-  // Pagination (25 items per page to display all 212 products seamlessly)
+  // Pagination (25 items per page to display all products seamlessly)
   const [currentPage, setCurrentPage] = useState(1);
   const pageSize = 25;
-
-  const [batchMatchProgress, setBatchMatchProgress] = useState<{ matched: number; total: number } | null>(null);
-  const [scanNotice, setScanNotice] = useState<string | null>(null);
 
   const [pasteHtmlModalProduct, setPasteHtmlModalProduct] = useState<Product | null>(null);
   const [htmlPasteInput, setHtmlPasteInput] = useState('');
 
-  const handleScanD1Metadata = () => {
-    const { vault: nextVault, foundCount } = scanAllProductsForAmazonAsin(products, vault);
-    if (onBulkUpdateVault) {
-      onBulkUpdateVault(nextVault);
-    }
-    setScanNotice(
-      isKa
-        ? `სკანირება დასრულდა: წარმატებით მოიძებნა და მიება ${foundCount} პროდუქტი D1 მეტადატიდან!`
-        : `Scan completed: successfully found and linked ${foundCount} products from D1 metadata!`
-    );
-    setTimeout(() => setScanNotice(null), 6000);
-  };
-
-  const handleBatchMatch10 = () => {
-    const totalUnlinked = products.filter((p) => {
-      const entry = vault[String(p.id)];
-      return !normalizeExternalUrl(entry?.source_url || p.sourceUrl || '');
-    }).length;
-
-    const { vault: nextVault, matchedCount, remainingUnlinked } = batchAutoMatchUnlinkedProducts(products, vault, 10);
-    if (onBulkUpdateVault) {
-      onBulkUpdateVault(nextVault);
-    }
-    const newlyMatched = totalUnlinked - remainingUnlinked;
-    const totalMatched = products.length - remainingUnlinked;
-
-    setBatchMatchProgress({ matched: totalMatched, total: products.length });
-    setScanNotice(
-      isKa
-        ? `ბატჩ-მატჩინგი: დამუშავდა ${newlyMatched} ახალი პროდუქტი (სულ მიბმულია: ${totalMatched} / ${products.length})`
-        : `Batch matched ${newlyMatched} products (Total linked: ${totalMatched} / ${products.length}). Click again for next batch.`
-    );
-    setTimeout(() => setScanNotice(null), 6000);
-  };
 
   useEffect(() => {
     if (!highlightedProductId) return;
@@ -254,6 +214,8 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
         return 'bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800';
       case 'AliExpress':
         return 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800';
+      case 'Walmart':
+        return 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800';
       case 'Alibaba':
         return 'bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-800';
       case 'Temu':
@@ -425,60 +387,6 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
 
       {/* Main Supplier Vault & Profit Table Card */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
-        {/* Top Scan & Batch Auto-Match Toolbar */}
-        <div className="p-4 sm:p-5 bg-gradient-to-r from-emerald-50/80 via-indigo-50/60 to-slate-50 dark:from-slate-900 dark:via-slate-800/90 dark:to-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-              <span>{isKa ? 'ავტომატური Amazon სინქრონიზაცია & ბატჩ-მატჩინგი' : 'Automated Amazon Metadata Scan & Batch Matching'}</span>
-            </h4>
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              {isKa
-                ? `სულ ${products.length} პროდუქტი D1 ბაზაში. სკანირეთ მეტადატა ან ჩაატარეთ ბატჩ-მატჩინგი Amazon-ის ბმულებისა და ხარჯების ასატვირთად.`
-                : `Total ${products.length} products loaded from D1. Scan D1 metadata across all columns or batch-match unlinked items (10 at a time).`}
-            </p>
-            {scanNotice && (
-              <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100/70 dark:bg-emerald-950/60 px-3 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800">
-                {scanNotice}
-              </div>
-            )}
-            {batchMatchProgress && (
-              <div className="w-full max-w-md pt-2">
-                <div className="flex justify-between text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  <span>{isKa ? 'ბატჩ-მატჩინგის პროგრესი' : 'Batch Auto-Match Progress'}</span>
-                  <span>Matched {batchMatchProgress.matched} / {batchMatchProgress.total} products</span>
-                </div>
-                <div className="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-2 overflow-hidden">
-                  <div
-                    className="bg-emerald-600 h-2 rounded-full transition-all duration-300"
-                    style={{ width: `${Math.min(100, (batchMatchProgress.matched / Math.max(1, batchMatchProgress.total)) * 100)}%` }}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
-              onClick={handleScanD1Metadata}
-              className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-md transition-all flex items-center gap-2 cursor-pointer"
-            >
-              <Database className="w-4 h-4" />
-              <span>{isKa ? 'სკანირება D1 მეტადატა (212)' : 'Scan D1 Metadata (212)'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleBatchMatch10}
-              className="px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md transition-all flex items-center gap-2 cursor-pointer"
-            >
-              <Sparkles className="w-4 h-4" />
-              <span>{isKa ? 'ბატჩ-მატჩინგი (10)' : 'Batch Auto-Match (10 at a time)'}</span>
-            </button>
-          </div>
-        </div>
-
         {/* Toolbar */}
         <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
@@ -616,9 +524,16 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-bold text-slate-900 dark:text-white line-clamp-2">
-                                {product.title}
-                              </span>
+                              <a
+                                href={getSmartSupplierLink(product, entry)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="font-bold text-slate-900 dark:text-white line-clamp-2 hover:text-indigo-600 dark:hover:text-indigo-400 hover:underline transition-colors inline-flex items-center gap-1.5"
+                                title={entry.source_url ? `Open supplier product page (${platformBadge})` : `Search ${platformBadge} for "${product.title}"`}
+                              >
+                                <span>{product.title}</span>
+                                <ExternalLink className="w-3 h-3 text-slate-400 shrink-0" />
+                              </a>
                               {isHighlighted && (
                                 <span className="px-1.5 py-0.5 rounded-full text-[9px] font-black bg-emerald-600 text-white">
                                   Selected
@@ -648,6 +563,17 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                       <td className="p-4 align-top">
                         <div className="space-y-1.5">
                           <div className="flex items-center gap-1.5 flex-wrap">
+                            <select
+                              value={entry.source_platform || 'Amazon'}
+                              onChange={(e) => onUpdateEntry(product.id, { source_platform: e.target.value })}
+                              className="px-2 py-0.5 text-[10px] font-bold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 cursor-pointer"
+                              title="Source platform selector for search fallback"
+                            >
+                              <option value="Amazon">Amazon</option>
+                              <option value="AliExpress">AliExpress</option>
+                              <option value="eBay">eBay</option>
+                              <option value="Walmart">Walmart</option>
+                            </select>
                             <span
                               className={`px-2 py-0.5 rounded-md text-[10px] font-bold border shrink-0 ${getPlatformBadgeClass(
                                 platformBadge
