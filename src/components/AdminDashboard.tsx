@@ -5872,6 +5872,7 @@ export const AdminDashboard: React.FC = () => {
             globalTaxFeePercent={globalTaxFeePercent}
             onGlobalTaxFeePercentChange={handleGlobalTaxFeePercentChange}
             onUpdateEntry={handleUpdateSupplierVaultEntry}
+            onBulkUpdateVault={setSupplierVault}
             highlightedProductId={highlightedVaultProductId}
             onClearHighlight={handleClearVaultHighlight}
             onJumpToCatalogProduct={(productId) => {

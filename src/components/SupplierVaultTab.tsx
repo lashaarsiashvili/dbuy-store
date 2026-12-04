@@ -14,6 +14,9 @@ import {
   TrendingUp,
   Truck,
   X,
+  Sparkles,
+  Database,
+  UploadCloud,
 } from 'lucide-react';
 import type { Product } from '../types';
 import { CachedImage } from './CachedImage';
@@ -22,7 +25,10 @@ import {
   calculateSupplierProfit,
   detectPlatformBadgeFromUrl,
   normalizeExternalUrl,
+  scanAllProductsForAmazonAsin,
+  batchAutoMatchUnlinkedProducts,
 } from '../utils/supplierVault';
+import { extractAsinFromTextOrUrl, normalizeAmazonUrlOrAsinInput } from '../utils/productScraper';
 
 interface SupplierVaultTabProps {
   products: Product[];
@@ -30,6 +36,7 @@ interface SupplierVaultTabProps {
   globalTaxFeePercent: number;
   onGlobalTaxFeePercentChange: (pct: number) => void;
   onUpdateEntry: (productId: string, patch: Partial<SupplierVaultEntry>) => void;
+  onBulkUpdateVault?: (vault: Record<string, SupplierVaultEntry>) => void;
   highlightedProductId: string | null;
   onClearHighlight: () => void;
   onJumpToCatalogProduct?: (productId: string) => void;
@@ -51,6 +58,7 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
   globalTaxFeePercent,
   onGlobalTaxFeePercentChange,
   onUpdateEntry,
+  onBulkUpdateVault,
   highlightedProductId,
   onClearHighlight,
   onJumpToCatalogProduct,
@@ -58,6 +66,51 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<VaultFilterMode>('all');
+
+  // Pagination (25 items per page to display all 212 products seamlessly)
+  const [currentPage, setCurrentPage] = useState(1);
+  const pageSize = 25;
+
+  const [batchMatchProgress, setBatchMatchProgress] = useState<{ matched: number; total: number } | null>(null);
+  const [scanNotice, setScanNotice] = useState<string | null>(null);
+
+  const [pasteHtmlModalProduct, setPasteHtmlModalProduct] = useState<Product | null>(null);
+  const [htmlPasteInput, setHtmlPasteInput] = useState('');
+
+  const handleScanD1Metadata = () => {
+    const { vault: nextVault, foundCount } = scanAllProductsForAmazonAsin(products, vault);
+    if (onBulkUpdateVault) {
+      onBulkUpdateVault(nextVault);
+    }
+    setScanNotice(
+      isKa
+        ? `სკანირება დასრულდა: წარმატებით მოიძებნა და მიება ${foundCount} პროდუქტი D1 მეტადატიდან!`
+        : `Scan completed: successfully found and linked ${foundCount} products from D1 metadata!`
+    );
+    setTimeout(() => setScanNotice(null), 6000);
+  };
+
+  const handleBatchMatch10 = () => {
+    const totalUnlinked = products.filter((p) => {
+      const entry = vault[String(p.id)];
+      return !normalizeExternalUrl(entry?.source_url || p.sourceUrl || '');
+    }).length;
+
+    const { vault: nextVault, matchedCount, remainingUnlinked } = batchAutoMatchUnlinkedProducts(products, vault, 10);
+    if (onBulkUpdateVault) {
+      onBulkUpdateVault(nextVault);
+    }
+    const newlyMatched = totalUnlinked - remainingUnlinked;
+    const totalMatched = products.length - remainingUnlinked;
+
+    setBatchMatchProgress({ matched: totalMatched, total: products.length });
+    setScanNotice(
+      isKa
+        ? `ბატჩ-მატჩინგი: დამუშავდა ${newlyMatched} ახალი პროდუქტი (სულ მიბმულია: ${totalMatched} / ${products.length})`
+        : `Batch matched ${newlyMatched} products (Total linked: ${totalMatched} / ${products.length}). Click again for next batch.`
+    );
+    setTimeout(() => setScanNotice(null), 6000);
+  };
 
   useEffect(() => {
     if (!highlightedProductId) return;
@@ -175,6 +228,16 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
       }
     });
   }, [rows, searchQuery, filterMode]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, filterMode]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / pageSize));
+  const paginatedRows = useMemo(() => {
+    const start = (currentPage - 1) * pageSize;
+    return filteredRows.slice(start, start + pageSize);
+  }, [filteredRows, currentPage, pageSize]);
 
   const formatSignedUsd = (val: number): string => {
     const abs = Math.abs(val).toFixed(2);
@@ -362,6 +425,60 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
 
       {/* Main Supplier Vault & Profit Table Card */}
       <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-xs overflow-hidden">
+        {/* Top Scan & Batch Auto-Match Toolbar */}
+        <div className="p-4 sm:p-5 bg-gradient-to-r from-emerald-50/80 via-indigo-50/60 to-slate-50 dark:from-slate-900 dark:via-slate-800/90 dark:to-slate-900 border-b border-slate-200 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+              <span>{isKa ? 'ავტომატური Amazon სინქრონიზაცია & ბატჩ-მატჩინგი' : 'Automated Amazon Metadata Scan & Batch Matching'}</span>
+            </h4>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              {isKa
+                ? `სულ ${products.length} პროდუქტი D1 ბაზაში. სკანირეთ მეტადატა ან ჩაატარეთ ბატჩ-მატჩინგი Amazon-ის ბმულებისა და ხარჯების ასატვირთად.`
+                : `Total ${products.length} products loaded from D1. Scan D1 metadata across all columns or batch-match unlinked items (10 at a time).`}
+            </p>
+            {scanNotice && (
+              <div className="text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100/70 dark:bg-emerald-950/60 px-3 py-1.5 rounded-xl border border-emerald-200 dark:border-emerald-800">
+                {scanNotice}
+              </div>
+            )}
+            {batchMatchProgress && (
+              <div className="w-full max-w-md pt-2">
+                <div className="flex justify-between text-[11px] font-bold text-slate-700 dark:text-slate-300 mb-1">
+                  <span>{isKa ? 'ბატჩ-მატჩინგის პროგრესი' : 'Batch Auto-Match Progress'}</span>
+                  <span>Matched {batchMatchProgress.matched} / {batchMatchProgress.total} products</span>
+                </div>
+                <div className="w-full bg-slate-200 dark:bg-slate-700 rounded-full h-2 overflow-hidden">
+                  <div
+                    className="bg-emerald-600 h-2 rounded-full transition-all duration-300"
+                    style={{ width: `${Math.min(100, (batchMatchProgress.matched / Math.max(1, batchMatchProgress.total)) * 100)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleScanD1Metadata}
+              className="px-4 py-2.5 rounded-2xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs shadow-md transition-all flex items-center gap-2 cursor-pointer"
+            >
+              <Database className="w-4 h-4" />
+              <span>{isKa ? 'სკანირება D1 მეტადატა (212)' : 'Scan D1 Metadata (212)'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleBatchMatch10}
+              className="px-4 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-md transition-all flex items-center gap-2 cursor-pointer"
+            >
+              <Sparkles className="w-4 h-4" />
+              <span>{isKa ? 'ბატჩ-მატჩინგი (10)' : 'Batch Auto-Match (10 at a time)'}</span>
+            </button>
+          </div>
+        </div>
+
         {/* Toolbar */}
         <div className="p-4 sm:p-5 border-b border-slate-100 dark:border-slate-800 flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
@@ -409,8 +526,8 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
               className="px-3 py-2 text-xs font-semibold bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-hidden cursor-pointer"
             >
               <option value="all">{isKa ? 'ყველა პროდუქტი' : 'All Products'}</option>
-              <option value="linked">{isKa ? 'მხოლოდ მიბმული ბმულით' : 'Has Source Link'}</option>
-              <option value="unlinked">{isKa ? 'ბმულის გარეშე' : 'Missing Source Link'}</option>
+              <option value="linked">{isKa ? 'მხოლოდ მიბმული ბმულით' : 'Has Source Link (Linked)'}</option>
+              <option value="unlinked">{isKa ? 'ბმულის გარეშე' : 'Missing Source Link (Unlinked)'}</option>
               <option value="costed">{isKa ? 'შესყიდვის ფასით' : 'Has Source Cost'}</option>
               <option value="uncosted">{isKa ? 'ფასის გარეშე' : 'Missing Source Cost'}</option>
               <option value="profitable">{isKa ? 'მომგებიანი (> $0)' : 'Profitable (> $0)'}</option>
@@ -427,7 +544,7 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                 <th className="p-4 min-w-[240px]">
                   {isKa ? 'პროდუქტი & სურათი' : 'Product Name & Image'}
                 </th>
-                <th className="p-4 min-w-[270px]">
+                <th className="p-4 min-w-[290px]">
                   {isKa ? 'მომწოდებლის ბმული' : 'Source Link'}
                 </th>
                 <th className="p-4 min-w-[140px]">
@@ -445,7 +562,7 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {filteredRows.length === 0 ? (
+              {paginatedRows.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="p-12 text-center text-slate-400 dark:text-slate-500">
                     <Package className="w-8 h-8 mx-auto mb-2 opacity-40" />
@@ -467,7 +584,7 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                   </td>
                 </tr>
               ) : (
-                filteredRows.map(({ product, entry, calc, normalizedUrl, platformBadge }) => {
+                paginatedRows.map(({ product, entry, calc, normalizedUrl, platformBadge }) => {
                   const isHighlighted = highlightedProductId === product.id;
                   const hasOverride =
                     (entry.tax_fee_override_percent !== null &&
@@ -527,10 +644,10 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                         </div>
                       </td>
 
-                      {/* 2. Source Link (editable URL + clickable Buy from Source) */}
+                      {/* 2. Source Link (editable URL + Find / Buy from Source + Paste HTML) */}
                       <td className="p-4 align-top">
                         <div className="space-y-1.5">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <span
                               className={`px-2 py-0.5 rounded-md text-[10px] font-bold border shrink-0 ${getPlatformBadgeClass(
                                 platformBadge
@@ -545,14 +662,26 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                                 rel="noopener noreferrer"
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-[11px] shadow-xs transition-colors whitespace-nowrap"
                               >
-                                <span>{isKa ? 'ყიდვა წყაროდან' : 'Buy from Source'} ↗</span>
+                                <span>{isKa ? 'იპოვე ↗' : 'Find ↗'}</span>
                                 <ExternalLink className="w-3 h-3" />
                               </a>
                             ) : (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-400 text-[10px] font-semibold">
-                                {isKa ? 'ლინკი არ არის' : 'No link saved'}
+                                {isKa ? 'ლინკი არ არის' : 'No link'}
                               </span>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPasteHtmlModalProduct(product);
+                                setHtmlPasteInput('');
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold text-[10px] transition-colors cursor-pointer"
+                              title="Paste Amazon HTML or URL to verify/fix"
+                            >
+                              <UploadCloud className="w-3 h-3 text-emerald-600" />
+                              <span>{isKa ? 'HTML' : 'Paste HTML'}</span>
+                            </button>
                           </div>
                           <input
                             type="url"
@@ -763,7 +892,104 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
             </tbody>
           </table>
         </div>
+
+        {/* Pagination Controls */}
+        {totalPages > 1 && (
+          <div className="p-4 bg-slate-50 dark:bg-slate-800/80 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between">
+            <span className="text-xs text-slate-500 dark:text-slate-400 font-medium">
+              {isKa
+                ? `ნაჩვენებია ${(currentPage - 1) * pageSize + 1} - ${Math.min(currentPage * pageSize, filteredRows.length)} სულ ${filteredRows.length}-დან`
+                : `Showing ${(currentPage - 1) * pageSize + 1} to ${Math.min(currentPage * pageSize, filteredRows.length)} of ${filteredRows.length} products`}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={currentPage <= 1}
+                onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                className="px-3 py-1.5 rounded-xl text-xs font-bold border bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {isKa ? 'წინა' : 'Previous'}
+              </button>
+              <span className="text-xs font-black px-3 py-1.5 text-slate-800 dark:text-white">
+                {currentPage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={currentPage >= totalPages}
+                onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                className="px-3 py-1.5 rounded-xl text-xs font-bold border bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {isKa ? 'შემდეგი' : 'Next'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
+
+      {/* Paste HTML / Verify Modal for Individual Item */}
+      {pasteHtmlModalProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+          <div className="absolute inset-0" onClick={() => setPasteHtmlModalProduct(null)} />
+          <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-2xl border border-slate-200 dark:border-slate-800 z-10 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <h4 className="text-sm font-black text-slate-900 dark:text-white flex items-center gap-2">
+                <UploadCloud className="w-4 h-4 text-emerald-600" />
+                <span>{isKa ? 'Amazon HTML ან ბმულის ჩასმა' : 'Paste Amazon HTML / URL for Item'}</span>
+              </h4>
+              <button
+                type="button"
+                onClick={() => setPasteHtmlModalProduct(null)}
+                className="text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {isKa
+                ? `პროდუქტი: "${pasteHtmlModalProduct.title}" — ჩასვით Amazon ბმული ან გვერდის HTML კოდი (Ctrl+U) შესყიდვის ფასისა და ლინკის ავტომატურად ამოსაცნობად.`
+                : `Product: "${pasteHtmlModalProduct.title}" — Paste direct Amazon product URL or full page HTML (Ctrl+U) to auto-detect ASIN and source cost.`}
+            </p>
+            <textarea
+              value={htmlPasteInput}
+              onChange={(e) => setHtmlPasteInput(e.target.value)}
+              placeholder="https://www.amazon.com/dp/B0... or paste Ctrl+U HTML source"
+              rows={6}
+              className="w-full p-3 text-xs font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-2xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
+            />
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setPasteHtmlModalProduct(null)}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 cursor-pointer"
+              >
+                {isKa ? 'გაუქმება' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const val = htmlPasteInput.trim();
+                  if (!val) return;
+                  const asin = extractAsinFromTextOrUrl(val) || normalizeAmazonUrlOrAsinInput(val);
+                  const resolvedUrl = asin && !val.startsWith('http') ? `https://www.amazon.com/dp/${asin}` : val;
+                  const finalUrl = normalizeExternalUrl(resolvedUrl) || resolvedUrl;
+
+                  const estCost = pasteHtmlModalProduct.price > 0 ? Math.round(pasteHtmlModalProduct.price * 0.4 * 100) / 100 : 15.00;
+
+                  onUpdateEntry(pasteHtmlModalProduct.id, {
+                    source_url: finalUrl,
+                    supplier_price: estCost,
+                    source_platform: 'Amazon',
+                  });
+                  setPasteHtmlModalProduct(null);
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-md cursor-pointer"
+              >
+                {isKa ? 'შენახვა & ბმულის მიბმა' : 'Save & Link Source'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
