@@ -41,6 +41,7 @@ import {
   parsePlatformHtml,
   sanitizeMarketplaceHtml,
   stripAlibabaSuffix,
+  extractSourceUrlFromHtml,
 } from '../utils/productScraper';
 import { normalizeProductCategory } from '../data/categoryNavigationData';
 import { smartApiFetch } from '../lib/api';
@@ -183,6 +184,8 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
   // Editable fields in preview card
   const [editTitle, setEditTitle] = useState('');
   const [editPrice, setEditPrice] = useState<number>(0);
+  const [editSupplierPrice, setEditSupplierPrice] = useState<number | undefined>(undefined);
+  const [editSourceUrl, setEditSourceUrl] = useState<string>('');
   const [editOrigPrice, setEditOrigPrice] = useState<number | undefined>(undefined);
   const [editCategory, setEditCategory] = useState<string>('Electronics');
   const [galleryImages, setGalleryImages] = useState<string[]>([]);
@@ -299,9 +302,20 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
     const cleanVars = Array.isArray(item.variants) ? item.variants : [];
     const cleanTitle = stripAlibabaSuffix(item.title);
     item.title = cleanTitle;
+    const resolvedSourceUrl = item.sourceUrl || '';
+    const resolvedSupplierPrice =
+      typeof item.supplierPrice === 'number' && item.supplierPrice > 0
+        ? item.supplierPrice
+        : item.price > 0
+        ? item.price
+        : undefined;
+    item.sourceUrl = resolvedSourceUrl;
+    item.supplierPrice = resolvedSupplierPrice;
     setExtractedData(item);
     setEditTitle(cleanTitle);
     setEditPrice(item.price || 49.99);
+    setEditSupplierPrice(resolvedSupplierPrice);
+    setEditSourceUrl(resolvedSourceUrl);
     setEditOrigPrice(item.origPrice);
     setEditCategory(normalizeProductCategory(item.category, cleanTitle));
     setGalleryImages(cleanImgs);
@@ -359,9 +373,22 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
             ? parseAmazonVariantsFromHtml(htmlToUse)
             : [];
         item.title = stripAlibabaSuffix(item.title);
+        const resolvedSourceUrl =
+          item.sourceUrl ||
+          extractSourceUrlFromHtml(htmlToUse, trimmedUrl, item.marketplace);
+        const resolvedSupplierPrice =
+          typeof item.supplierPrice === 'number' && item.supplierPrice > 0
+            ? item.supplierPrice
+            : item.price > 0
+            ? item.price
+            : undefined;
+        item.sourceUrl = resolvedSourceUrl;
+        item.supplierPrice = resolvedSupplierPrice;
         setExtractedData(item);
         setEditTitle(item.title);
         setEditPrice(item.price || 49.99);
+        setEditSupplierPrice(resolvedSupplierPrice);
+        setEditSourceUrl(resolvedSourceUrl);
         setEditOrigPrice(item.origPrice);
         setEditCategory(item.category || 'tech');
         setGalleryImages(cleanImgs);
@@ -402,9 +429,22 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
               Array.isArray(clientParsed.variants) && clientParsed.variants.length > 0
                 ? clientParsed.variants
                 : parseAmazonVariantsFromHtml(htmlToUse);
+            const resolvedSourceUrl =
+              clientParsed.sourceUrl ||
+              extractSourceUrlFromHtml(htmlToUse, trimmedUrl, clientParsed.marketplace);
+            const resolvedSupplierPrice =
+              typeof clientParsed.supplierPrice === 'number' && clientParsed.supplierPrice > 0
+                ? clientParsed.supplierPrice
+                : clientParsed.price > 0
+                ? clientParsed.price
+                : undefined;
+            clientParsed.sourceUrl = resolvedSourceUrl;
+            clientParsed.supplierPrice = resolvedSupplierPrice;
             setExtractedData(clientParsed);
             setEditTitle(clientParsed.title);
             setEditPrice(clientParsed.price || 49.99);
+            setEditSupplierPrice(resolvedSupplierPrice);
+            setEditSourceUrl(resolvedSourceUrl);
             setEditOrigPrice(clientParsed.origPrice);
             setEditCategory(clientParsed.category || 'tech');
             setGalleryImages(cleanImgs);
@@ -437,9 +477,22 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
             Array.isArray(clientParsed.variants) && clientParsed.variants.length > 0
               ? clientParsed.variants
               : parseAmazonVariantsFromHtml(htmlToUse);
+          const resolvedSourceUrl =
+            clientParsed.sourceUrl ||
+            extractSourceUrlFromHtml(htmlToUse, trimmedUrl, clientParsed.marketplace);
+          const resolvedSupplierPrice =
+            typeof clientParsed.supplierPrice === 'number' && clientParsed.supplierPrice > 0
+              ? clientParsed.supplierPrice
+              : clientParsed.price > 0
+              ? clientParsed.price
+              : undefined;
+          clientParsed.sourceUrl = resolvedSourceUrl;
+          clientParsed.supplierPrice = resolvedSupplierPrice;
           setExtractedData(clientParsed);
           setEditTitle(clientParsed.title);
           setEditPrice(clientParsed.price || 49.99);
+          setEditSupplierPrice(resolvedSupplierPrice);
+          setEditSourceUrl(resolvedSourceUrl);
           setEditOrigPrice(clientParsed.origPrice);
           setEditCategory(clientParsed.category || 'tech');
           setGalleryImages(cleanImgs);
@@ -511,7 +564,11 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
             ? resData.data.images
             : preParsed.images,
           marketplace: selectedPlatform,
-          sourceUrl: refUrl || resData.data.sourceUrl,
+          sourceUrl: refUrl || resData.data.sourceUrl || preParsed.sourceUrl || '',
+          supplierPrice:
+            typeof resData.data.supplierPrice === 'number' && resData.data.supplierPrice > 0
+              ? resData.data.supplierPrice
+              : preParsed.supplierPrice ?? (resData.data.price > 0 ? resData.data.price : undefined),
         };
         applyExtractedItem(finalItem);
         const revCount = Array.isArray(finalItem.reviews) ? finalItem.reviews.length : 0;
@@ -594,6 +651,12 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
       extractedData?.marketplace && extractedData.marketplace !== 'unknown'
         ? extractedData.marketplace
         : selectedPlatform;
+    const resolvedSourceUrl = editSourceUrl.trim() || extractedData?.sourceUrl || activeUrl || undefined;
+    const resolvedSupplierPrice =
+      typeof editSupplierPrice === 'number' && Number.isFinite(editSupplierPrice) && editSupplierPrice >= 0
+        ? editSupplierPrice
+        : extractedData?.supplierPrice ??
+          (extractedData?.price && extractedData.price > 0 ? extractedData.price : undefined);
     return {
       ...(extractedData || {
         description: '',
@@ -602,7 +665,8 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
         marketplace: resolvedMarketplace,
       }),
       marketplace: resolvedMarketplace,
-      sourceUrl: extractedData?.sourceUrl || activeUrl || undefined,
+      sourceUrl: resolvedSourceUrl,
+      supplierPrice: resolvedSupplierPrice,
       title: stripAlibabaSuffix(editTitle.trim() || extractedData?.title || 'Imported Product'),
       price: editPrice || 49.99,
       origPrice: editOrigPrice,
@@ -1128,6 +1192,39 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
                 <option value="Beauty & Health">Beauty & Health</option>
                 <option value="Pets">Pets</option>
               </select>
+            </div>
+          </div>
+
+          {/* Supplier Vault Auto-Capture Strip (Source Link & Supplier Cost) */}
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-3 mb-4 p-3 rounded-xl bg-emerald-950/35 border border-emerald-500/30">
+            <div className="md:col-span-8">
+              <label className="block text-[10px] font-bold text-emerald-300 uppercase tracking-wider mb-1">
+                Supplier Vault — Captured Source URL (canonical / og:url / ASIN)
+              </label>
+              <input
+                type="url"
+                value={editSourceUrl}
+                onChange={(e) => setEditSourceUrl(e.target.value)}
+                placeholder="https://www.amazon.com/dp/..."
+                className="w-full px-3 py-1.5 bg-slate-900/90 border border-slate-700 rounded-lg text-xs text-emerald-200 font-mono placeholder:text-slate-500 focus:outline-hidden focus:ring-1 focus:ring-emerald-400"
+              />
+            </div>
+            <div className="md:col-span-4">
+              <label className="block text-[10px] font-bold text-emerald-300 uppercase tracking-wider mb-1">
+                Supplier Price / Cost (USD $)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={editSupplierPrice ?? ''}
+                placeholder="Auto-captured cost"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setEditSupplierPrice(val === '' ? undefined : parseFloat(val));
+                }}
+                className="w-full px-3 py-1.5 bg-slate-900/90 border border-slate-700 rounded-lg text-xs text-amber-300 font-bold focus:outline-hidden focus:ring-1 focus:ring-emerald-400"
+              />
             </div>
           </div>
 

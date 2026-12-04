@@ -1,0 +1,449 @@
+// Safe D1 Orders Helper & Admin Auth for Cloudflare Pages Functions
+// STRICT SAFETY: Only inspects/updates the `orders` table and `store_kv` orders fallback.
+// Never touches `products`, `product_reviews`, `billboards`, `analytics_visits`, `store_events`, or R2.
+
+export function getOrderCorsHeaders(request: Request): Record<string, string> {
+  const origin = request.headers.get('Origin') || '';
+  const allowedOrigin =
+    origin &&
+    (origin.startsWith('https://dbuystore.com') ||
+      origin.startsWith('https://www.dbuystore.com') ||
+      origin.endsWith('.pages.dev') ||
+      origin.endsWith('.run.app') ||
+      origin.startsWith('http://localhost') ||
+      origin.startsWith('http://127.0.0.1'))
+      ? origin
+      : 'https://www.dbuystore.com';
+
+  return {
+    'Access-Control-Allow-Origin': allowedOrigin,
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Slug, X-Admin-Key',
+    'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
+    Vary: 'Origin',
+  };
+}
+
+export async function verifyAdminRequest(request: Request, env: any): Promise<boolean> {
+  const db = env?.DB;
+  const clientSlug = (
+    request.headers.get('x-admin-slug') ||
+    request.headers.get('x-admin-key') ||
+    ''
+  ).trim();
+  const authHeader = request.headers.get('Authorization') || '';
+  const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+
+  if (env?.ADMIN_SECRET_SLUG && clientSlug && clientSlug === String(env.ADMIN_SECRET_SLUG).trim()) {
+    return true;
+  }
+
+  if (db && typeof db.prepare === 'function') {
+    try {
+      if (clientSlug) {
+        const kvRow: any = await db
+          .prepare("SELECT value FROM store_kv WHERE key = 'adminSecretSlug'")
+          .first()
+          .catch(() => null);
+        const storedSlug = kvRow?.value ? String(kvRow.value).trim() : '';
+        if (storedSlug && clientSlug === storedSlug) {
+          return true;
+        }
+      }
+
+      if (bearerToken) {
+        const sessionRow: any = await db
+          .prepare(
+            `SELECT u.role, u.email
+             FROM user_sessions s
+             JOIN users u ON u.id = s.user_id
+             WHERE s.session_token = ?
+               AND (s.expires_at IS NULL OR s.expires_at > CURRENT_TIMESTAMP)
+             LIMIT 1`
+          )
+          .bind(bearerToken)
+          .first()
+          .catch(() => null);
+
+        if (
+          sessionRow &&
+          (String(sessionRow.role).toLowerCase() === 'admin' ||
+            String(sessionRow.email).toLowerCase() === 'lashaarsiashvili@gmail.com')
+        ) {
+          return true;
+        }
+
+        const directUser: any = await db
+          .prepare("SELECT role, email FROM users WHERE session_token = ? LIMIT 1")
+          .bind(bearerToken)
+          .first()
+          .catch(() => null);
+        if (
+          directUser &&
+          (String(directUser.role).toLowerCase() === 'admin' ||
+            String(directUser.email).toLowerCase() === 'lashaarsiashvili@gmail.com')
+        ) {
+          return true;
+        }
+      }
+    } catch (err) {
+      console.warn('[verifyAdminRequest] Check warning:', err);
+    }
+  }
+
+  return false;
+}
+
+export async function getOrdersTableColumns(db: any): Promise<Set<string>> {
+  const cols = new Set<string>();
+  if (!db || typeof db.prepare !== 'function') return cols;
+  try {
+    const info = await db.prepare('PRAGMA table_info(orders)').all();
+    if (Array.isArray(info?.results)) {
+      for (const row of info.results) {
+        if (row && typeof row.name === 'string') {
+          cols.add(row.name.toLowerCase());
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[ordersDb] PRAGMA table_info(orders) warning:', err);
+  }
+  return cols;
+}
+
+/**
+ * Safely adds tracking/notification columns to existing `orders` table if missing.
+ * Never drops, modifies, or overwrites existing rows or other tables.
+ */
+export async function ensureOrdersNotificationColumns(db: any): Promise<Set<string>> {
+  let cols = await getOrdersTableColumns(db);
+  if (cols.size === 0) {
+    return cols;
+  }
+
+  const additions: Array<[string, string]> = [
+    ['fulfillment_status', 'TEXT'],
+    ['tracking_number', 'TEXT'],
+    ['carrier', 'TEXT'],
+    ['tracking_url', 'TEXT'],
+    ['last_notified_status', 'TEXT'],
+    ['tracking_notified_at', 'TEXT'],
+    ['updated_at', 'DATETIME'],
+  ];
+
+  for (const [colName, colDef] of additions) {
+    if (!cols.has(colName)) {
+      try {
+        await db.exec(`ALTER TABLE orders ADD COLUMN ${colName} ${colDef};`);
+        cols.add(colName);
+      } catch {
+        // Ignore if concurrently added
+      }
+    }
+  }
+
+  return cols;
+}
+
+export function normalizeOrderRecord(row: any, relationalItems: any[] = []): any {
+  if (!row) return null;
+
+  let parsedItems = relationalItems;
+  if ((!parsedItems || parsedItems.length === 0) && row.items) {
+    try {
+      const raw = typeof row.items === 'string' ? JSON.parse(row.items) : row.items;
+      if (Array.isArray(raw)) parsedItems = raw;
+    } catch {}
+  }
+
+  const items = (Array.isArray(parsedItems) ? parsedItems : []).map((it: any) => ({
+    productId: it.productId || it.product_id || it.id || '',
+    title: it.title || it.product_title || it.name || 'Product',
+    price: Number(it.price ?? it.unit_price ?? 0),
+    quantity: Math.max(1, Number(it.quantity ?? 1)),
+    image: it.image || it.image_url || '',
+    selectedColor: it.selectedColor || it.selected_color || undefined,
+    selectedSize: it.selectedSize || it.selected_size || undefined,
+  }));
+
+  let parsedShipping: any = {};
+  if (row.shipping_address && typeof row.shipping_address === 'string') {
+    try {
+      parsedShipping = JSON.parse(row.shipping_address);
+    } catch {
+      parsedShipping = { address: row.shipping_address };
+    }
+  } else if (row.shipping_address && typeof row.shipping_address === 'object') {
+    parsedShipping = row.shipping_address;
+  }
+
+  const rawStatus =
+    row.fulfillment_status || row.fulfillmentStatus || row.status || 'Processing';
+  const normalizedStatus = normalizeStatusLabel(rawStatus);
+
+  const createdRaw = row.created_at || row.createdAt || row.date || new Date().toISOString();
+  const dateOnly =
+    typeof createdRaw === 'string' && createdRaw.includes('T')
+      ? createdRaw.split('T')[0]
+      : typeof createdRaw === 'string' && createdRaw.includes(' ')
+        ? createdRaw.split(' ')[0]
+        : String(createdRaw);
+
+  return {
+    ...row,
+    id: String(row.id),
+    date: row.date || dateOnly,
+    createdAt: row.created_at || row.createdAt || dateOnly,
+    customerName:
+      row.customerName ||
+      row.customer_name ||
+      parsedShipping.name ||
+      parsedShipping.fullName ||
+      'Customer',
+    email: String(row.email || row.customer_email || parsedShipping.email || '').trim(),
+    address: row.address || row.shipping_street || parsedShipping.address || '',
+    city: row.city || row.shipping_city || parsedShipping.city || '',
+    zip: row.zip || row.postal_code || parsedShipping.zip || parsedShipping.postalCode || '',
+    country: row.country || row.shipping_country || parsedShipping.country || '',
+    items,
+    subtotal: Number(row.subtotal ?? row.total_amount ?? row.total ?? 0),
+    discount: Number(row.discount ?? 0),
+    tax: Number(row.tax ?? 0),
+    shipping: Number(row.shipping ?? 0),
+    total: Number(row.total ?? row.total_amount ?? row.subtotal ?? 0),
+    currency: row.currency || 'USD',
+    status: normalizedStatus,
+    fulfillmentStatus: normalizedStatus,
+    trackingNumber: String(row.trackingNumber ?? row.tracking_number ?? '').trim(),
+    carrier: String(row.carrier ?? '').trim(),
+    trackingUrl: String(row.trackingUrl ?? row.tracking_url ?? '').trim(),
+    trackingUpdatedAt: row.trackingUpdatedAt || row.updated_at || undefined,
+    lastNotifiedStatus: row.lastNotifiedStatus ?? row.last_notified_status ?? undefined,
+    trackingNotifiedAt: row.trackingNotifiedAt ?? row.tracking_notified_at ?? undefined,
+    paymentMethod: row.paymentMethod || row.payment_method || 'card',
+    paypalTransactionId: row.paypalTransactionId || row.paypal_transaction_id || undefined,
+    applePayTransactionId: row.applePayTransactionId || row.apple_pay_transaction_id || undefined,
+    googlePayTransactionId: row.googlePayTransactionId || row.google_pay_transaction_id || undefined,
+  };
+}
+
+export function normalizeStatusLabel(raw: string): 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled' {
+  const lower = String(raw || '').trim().toLowerCase();
+  if (lower === 'shipped') return 'Shipped';
+  if (lower === 'delivered') return 'Delivered';
+  if (lower === 'cancelled' || lower === 'canceled') return 'Cancelled';
+  return 'Processing';
+}
+
+export async function fetchOrderWithItems(db: any, orderId: string): Promise<{
+  order: any | null;
+  source: 'd1_orders' | 'store_kv' | null;
+}> {
+  if (!db || typeof db.prepare !== 'function') {
+    return { order: null, source: null };
+  }
+
+  const cols = await ensureOrdersNotificationColumns(db);
+  if (cols.size > 0) {
+    try {
+      const row = await db.prepare('SELECT * FROM orders WHERE id = ? LIMIT 1').bind(orderId).first();
+      if (row) {
+        let items: any[] = [];
+        try {
+          const itemsRes = await db
+            .prepare('SELECT * FROM order_items WHERE order_id = ?')
+            .bind(orderId)
+            .all();
+          items = Array.isArray(itemsRes?.results) ? itemsRes.results : [];
+        } catch {
+          // order_items table may not exist in minimal schemas
+        }
+        return { order: normalizeOrderRecord(row, items), source: 'd1_orders' };
+      }
+    } catch (err) {
+      console.warn('[ordersDb] fetchOrderWithItems D1 error:', err);
+    }
+  }
+
+  // Fallback: check store_kv 'orders' key
+  try {
+    const kvRow: any = await db
+      .prepare("SELECT value FROM store_kv WHERE key = 'orders'")
+      .first()
+      .catch(() => null);
+    if (kvRow?.value) {
+      const parsed = JSON.parse(kvRow.value);
+      if (Array.isArray(parsed)) {
+        const match = parsed.find((o: any) => String(o.id) === String(orderId));
+        if (match) {
+          return { order: normalizeOrderRecord(match), source: 'store_kv' };
+        }
+      }
+    }
+  } catch {}
+
+  return { order: null, source: null };
+}
+
+export async function persistOrderUpdate(
+  db: any,
+  orderId: string,
+  patch: {
+    status?: string;
+    fulfillmentStatus?: string;
+    trackingNumber?: string;
+    carrier?: string;
+    trackingUrl?: string;
+    lastNotifiedStatus?: string;
+    trackingNotifiedAt?: string;
+  }
+): Promise<boolean> {
+  if (!db || typeof db.prepare !== 'function') return false;
+
+  const cols = await ensureOrdersNotificationColumns(db);
+  let updatedD1 = false;
+
+  if (cols.size > 0) {
+    const setClauses: string[] = [];
+    const values: any[] = [];
+
+    if (patch.status !== undefined && cols.has('status')) {
+      setClauses.push('status = ?');
+      values.push(patch.status);
+    }
+    if ((patch.fulfillmentStatus !== undefined || patch.status !== undefined) && cols.has('fulfillment_status')) {
+      setClauses.push('fulfillment_status = ?');
+      values.push(patch.fulfillmentStatus ?? patch.status);
+    }
+    if (patch.trackingNumber !== undefined && cols.has('tracking_number')) {
+      setClauses.push('tracking_number = ?');
+      values.push(patch.trackingNumber);
+    }
+    if (patch.carrier !== undefined && cols.has('carrier')) {
+      setClauses.push('carrier = ?');
+      values.push(patch.carrier);
+    }
+    if (patch.trackingUrl !== undefined && cols.has('tracking_url')) {
+      setClauses.push('tracking_url = ?');
+      values.push(patch.trackingUrl);
+    }
+    if (patch.lastNotifiedStatus !== undefined && cols.has('last_notified_status')) {
+      setClauses.push('last_notified_status = ?');
+      values.push(patch.lastNotifiedStatus);
+    }
+    if (patch.trackingNotifiedAt !== undefined && cols.has('tracking_notified_at')) {
+      setClauses.push('tracking_notified_at = ?');
+      values.push(patch.trackingNotifiedAt);
+    }
+    if (cols.has('updated_at')) {
+      setClauses.push('updated_at = CURRENT_TIMESTAMP');
+    }
+
+    if (setClauses.length > 0) {
+      values.push(orderId);
+      const res = await db
+        .prepare(`UPDATE orders SET ${setClauses.join(', ')} WHERE id = ?`)
+        .bind(...values)
+        .run();
+      updatedD1 = Boolean(res?.meta?.changes && res.meta.changes > 0);
+    }
+  }
+
+  // Also sync store_kv 'orders' if that order exists there
+  try {
+    const kvRow: any = await db
+      .prepare("SELECT value FROM store_kv WHERE key = 'orders'")
+      .first()
+      .catch(() => null);
+    if (kvRow?.value) {
+      const list = JSON.parse(kvRow.value);
+      if (Array.isArray(list)) {
+        const idx = list.findIndex((o: any) => String(o.id) === String(orderId));
+        if (idx >= 0) {
+          list[idx] = {
+            ...list[idx],
+            ...(patch.status !== undefined ? { status: patch.status } : {}),
+            ...(patch.fulfillmentStatus !== undefined ? { fulfillmentStatus: patch.fulfillmentStatus } : {}),
+            ...(patch.trackingNumber !== undefined ? { trackingNumber: patch.trackingNumber } : {}),
+            ...(patch.carrier !== undefined ? { carrier: patch.carrier } : {}),
+            ...(patch.trackingUrl !== undefined ? { trackingUrl: patch.trackingUrl } : {}),
+            ...(patch.lastNotifiedStatus !== undefined ? { lastNotifiedStatus: patch.lastNotifiedStatus } : {}),
+            ...(patch.trackingNotifiedAt !== undefined ? { trackingNotifiedAt: patch.trackingNotifiedAt } : {}),
+            trackingUpdatedAt: new Date().toISOString(),
+          };
+          await db
+            .prepare("INSERT OR REPLACE INTO store_kv (key, value) VALUES ('orders', ?)")
+            .bind(JSON.stringify(list))
+            .run();
+          updatedD1 = true;
+        }
+      }
+    }
+  } catch {}
+
+  return updatedD1;
+}
+
+export function shouldTriggerOrderEmail(params: {
+  prevTracking: string;
+  nextTracking: string;
+  prevStatus: string;
+  nextStatus: string;
+  lastNotifiedStatus: string;
+  trackingNotifiedAt: string;
+  notifyOnDelivered?: boolean;
+  forceResend?: boolean;
+}): { shouldSend: boolean; reason: string } {
+  const {
+    prevTracking,
+    nextTracking,
+    prevStatus,
+    nextStatus,
+    lastNotifiedStatus,
+    trackingNotifiedAt,
+    notifyOnDelivered = false,
+    forceResend = false,
+  } = params;
+
+  if (forceResend) {
+    return { shouldSend: true, reason: 'Manual resend requested by admin' };
+  }
+
+  const cleanPrevTrack = String(prevTracking || '').trim();
+  const cleanNextTrack = String(nextTracking || '').trim();
+  const targetStatus = normalizeStatusLabel(nextStatus || prevStatus);
+
+  if (targetStatus === 'Cancelled') {
+    return { shouldSend: false, reason: 'Order is Cancelled' };
+  }
+
+  // Trigger 1: Tracking number newly added or changed
+  if (cleanNextTrack && cleanNextTrack !== cleanPrevTrack) {
+    return { shouldSend: true, reason: 'Tracking number assigned or updated' };
+  }
+
+  // Trigger 2: Status transitions to Shipped for the first time
+  if (targetStatus === 'Shipped' && String(lastNotifiedStatus || '').trim() !== 'Shipped') {
+    return { shouldSend: true, reason: 'Order status transitioned to Shipped' };
+  }
+
+  // Trigger 3: Order has a tracking number and has never received a tracking email
+  if (cleanNextTrack && !trackingNotifiedAt) {
+    return { shouldSend: true, reason: 'Initial tracking notification' };
+  }
+
+  // Trigger 4 (Optional Toggle): Order transitions to Delivered
+  if (
+    notifyOnDelivered &&
+    targetStatus === 'Delivered' &&
+    String(lastNotifiedStatus || '').trim() !== 'Delivered'
+  ) {
+    return { shouldSend: true, reason: 'Order status transitioned to Delivered' };
+  }
+
+  return {
+    shouldSend: false,
+    reason: 'Duplicate prevented: customer was already notified for this status and tracking number',
+  };
+}

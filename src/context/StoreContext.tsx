@@ -185,7 +185,24 @@ interface StoreContextType {
     applePayTransactionId?: string;
     googlePayTransactionId?: string;
   }) => Order;
-  updateOrderStatus: (orderId: string, status: Order['status']) => void;
+  updateOrderStatus: (
+    orderId: string,
+    status: Order['status'],
+    options?: { notifyOnDelivered?: boolean }
+  ) => Promise<{
+    success: boolean;
+    notification?: {
+      triggered: boolean;
+      sent: boolean;
+      skipped?: boolean;
+      reason?: string;
+      error?: string;
+      to?: string;
+      lastNotifiedStatus?: string;
+      trackingNotifiedAt?: string;
+    };
+    error?: string;
+  }>;
   updateOrderTracking: (
     orderId: string,
     details: {
@@ -193,8 +210,38 @@ interface StoreContextType {
       carrier?: string;
       trackingUrl?: string;
       status?: Order['status'];
+      notifyOnDelivered?: boolean;
     }
-  ) => void;
+  ) => Promise<{
+    success: boolean;
+    notification?: {
+      triggered: boolean;
+      sent: boolean;
+      skipped?: boolean;
+      reason?: string;
+      error?: string;
+      to?: string;
+      lastNotifiedStatus?: string;
+      trackingNotifiedAt?: string;
+    };
+    error?: string;
+  }>;
+  resendOrderTrackingEmail: (
+    orderId: string,
+    overrides?: {
+      trackingNumber?: string;
+      carrier?: string;
+      trackingUrl?: string;
+      status?: Order['status'];
+    }
+  ) => Promise<{
+    success: boolean;
+    sent: boolean;
+    to?: string;
+    error?: string;
+    lastNotifiedStatus?: string;
+    trackingNotifiedAt?: string;
+  }>;
   deleteOrder: (orderId: string) => void;
   clearOrderHistory: () => void;
   lastPlacedOrder: Order | null;
@@ -1502,13 +1549,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [orders, setOrders] = useState<Order[]>([]);
 
   useEffect(() => {
-    fetch('/api/orders')
+    const headers: Record<string, string> = {};
+    if (adminSecretSlug) headers['X-Admin-Slug'] = adminSecretSlug;
+    const token =
+      user?.sessionToken ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') : '');
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+
+    fetch('/api/orders', { headers, cache: 'no-store' })
       .then(r => r.json())
       .then(d => {
-        if (d.success) setOrders(d.orders);
+        if (d.success && Array.isArray(d.orders)) setOrders(d.orders);
       })
       .catch(console.error);
-  }, []);
+  }, [user?.isLoggedIn, user?.sessionToken, adminSecretSlug]);
 
   useEffect(() => {
     try {
@@ -2086,22 +2140,226 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return newOrder;
   };
 
-  const updateOrderStatus = async (orderId: string, status: Order['status']) => {
-    setOrders(prev => prev.map(o => o.id === orderId ? { ...o, status } : o));
-    await fetch(`/api/orders/${orderId}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status })
-    }).catch(console.error);
+  const getOrderAdminHeaders = (): Record<string, string> => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Admin-Slug': adminSecretSlug || getStoredSecretSlug(),
+    };
+    const token =
+      user?.sessionToken ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') : '');
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    return headers;
   };
 
-  const updateOrderTracking = async (orderId: string, details: any) => {
-    setOrders(prev => prev.map(o => o.id === orderId ? { ...o, ...details } : o));
-    await fetch(`/api/orders/${orderId}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(details)
-    }).catch(console.error);
+  const updateOrderStatus = async (
+    orderId: string,
+    status: Order['status'],
+    options?: { notifyOnDelivered?: boolean }
+  ) => {
+    const existingOrder = orders.find((o) => o.id === orderId);
+    setOrders((prev) =>
+      prev.map((o) => (o.id === orderId ? { ...o, status, fulfillmentStatus: status } : o))
+    );
+
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+        method: 'PUT',
+        headers: getOrderAdminHeaders(),
+        body: JSON.stringify({
+          status,
+          fulfillmentStatus: status,
+          notifyOnDelivered: Boolean(options?.notifyOnDelivered),
+          orderSnapshot: existingOrder,
+        }),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        const errMsg = data?.error || `HTTP ${res.status}`;
+        addToast(`Failed to sync status: ${errMsg}`, 'error');
+        return { success: false, error: errMsg };
+      }
+
+      if (data.notification?.lastNotifiedStatus || data.notification?.trackingNotifiedAt) {
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === orderId
+              ? {
+                  ...o,
+                  status,
+                  fulfillmentStatus: status,
+                  lastNotifiedStatus: data.notification.lastNotifiedStatus ?? o.lastNotifiedStatus,
+                  trackingNotifiedAt: data.notification.trackingNotifiedAt ?? o.trackingNotifiedAt,
+                }
+              : o
+          )
+        );
+      }
+
+      if (data.notification?.sent) {
+        addToast(
+          language === 'ka'
+            ? `შეტყობინება გაიგზავნა მომხმარებელთან (${data.notification.to || ''})`
+            : `${status} email sent to customer (${data.notification.to || ''})`,
+          'success'
+        );
+      } else if (data.notification?.triggered && !data.notification?.sent && data.notification?.error) {
+        addToast(`Status updated, but email failed: ${data.notification.error}`, 'error');
+      }
+
+      return { success: true, notification: data.notification };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Network error updating order status';
+      addToast(errMsg, 'error');
+      return { success: false, error: errMsg };
+    }
+  };
+
+  const updateOrderTracking = async (
+    orderId: string,
+    details: {
+      trackingNumber?: string;
+      carrier?: string;
+      trackingUrl?: string;
+      status?: Order['status'];
+      notifyOnDelivered?: boolean;
+    }
+  ) => {
+    const existingOrder = orders.find((o) => o.id === orderId);
+    setOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              ...details,
+              ...(details.status ? { fulfillmentStatus: details.status } : {}),
+              trackingUpdatedAt: new Date().toISOString(),
+            }
+          : o
+      )
+    );
+
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+        method: 'PUT',
+        headers: getOrderAdminHeaders(),
+        body: JSON.stringify({
+          ...details,
+          ...(details.status ? { fulfillmentStatus: details.status } : {}),
+          orderSnapshot: existingOrder,
+        }),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        const errMsg = data?.error || `HTTP ${res.status}`;
+        addToast(`Failed to save tracking: ${errMsg}`, 'error');
+        return { success: false, error: errMsg };
+      }
+
+      if (data.notification?.lastNotifiedStatus || data.notification?.trackingNotifiedAt) {
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === orderId
+              ? {
+                  ...o,
+                  ...details,
+                  lastNotifiedStatus: data.notification.lastNotifiedStatus ?? o.lastNotifiedStatus,
+                  trackingNotifiedAt: data.notification.trackingNotifiedAt ?? o.trackingNotifiedAt,
+                }
+              : o
+          )
+        );
+      }
+
+      if (data.notification?.sent) {
+        addToast(
+          language === 'ka'
+            ? `თრექინგის ელ-ფოსტა გაეგზავნა მომხმარებელს (${data.notification.to || ''})`
+            : 'Tracking email sent to customer',
+          'success'
+        );
+      } else if (data.notification?.triggered && !data.notification?.sent && data.notification?.error) {
+        addToast(`Tracking saved, but email failed: ${data.notification.error}`, 'error');
+      } else if (data.notification?.skipped) {
+        addToast(
+          language === 'ka'
+            ? 'თრექინგი შენახულია (შეტყობინება უკვე გაგზავნილი იყო)'
+            : 'Tracking saved (customer already notified for this status)',
+          'info'
+        );
+      }
+
+      return { success: true, notification: data.notification };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Network error updating tracking';
+      addToast(errMsg, 'error');
+      return { success: false, error: errMsg };
+    }
+  };
+
+  const resendOrderTrackingEmail = async (
+    orderId: string,
+    overrides?: {
+      trackingNumber?: string;
+      carrier?: string;
+      trackingUrl?: string;
+      status?: Order['status'];
+    }
+  ) => {
+    const existingOrder = orders.find((o) => o.id === orderId);
+    try {
+      const res = await fetch('/api/orders/notify', {
+        method: 'POST',
+        headers: getOrderAdminHeaders(),
+        body: JSON.stringify({
+          orderId,
+          forceResend: true,
+          ...overrides,
+          ...(overrides?.status ? { fulfillmentStatus: overrides.status } : {}),
+          orderSnapshot: existingOrder,
+        }),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success || !data?.sent) {
+        const errMsg = data?.error || `Failed to send email (HTTP ${res.status})`;
+        addToast(`Email failed: ${errMsg}`, 'error');
+        return { success: false, sent: false, error: errMsg };
+      }
+
+      setOrders((prev) =>
+        prev.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                ...(overrides || {}),
+                lastNotifiedStatus: data.lastNotifiedStatus ?? o.lastNotifiedStatus,
+                trackingNotifiedAt: data.trackingNotifiedAt ?? o.trackingNotifiedAt,
+              }
+            : o
+        )
+      );
+
+      addToast(
+        language === 'ka'
+          ? `თრექინგის ელ-ფოსტა ხელახლა გაეგზავნა (${data.to || ''})`
+          : `Tracking email sent to customer (${data.to || ''})`,
+        'success'
+      );
+
+      return {
+        success: true,
+        sent: true,
+        to: data.to,
+        lastNotifiedStatus: data.lastNotifiedStatus,
+        trackingNotifiedAt: data.trackingNotifiedAt,
+      };
+    } catch (err: any) {
+      const errMsg = err?.message || 'Network error sending tracking email';
+      addToast(`Email failed: ${errMsg}`, 'error');
+      return { success: false, sent: false, error: errMsg };
+    }
   };
 
   const deleteOrder = (orderId: string) => {
@@ -2567,7 +2825,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         quickViewProduct, setQuickViewProduct, isAuthModalOpen, setIsAuthModalOpen,
         activeAuthTab, setActiveAuthTab,
         isCheckoutOpen, setIsCheckoutOpen,
-        orders, placeOrder, updateOrderStatus, updateOrderTracking,
+        orders, placeOrder, updateOrderStatus, updateOrderTracking, resendOrderTrackingEmail,
         deleteOrder, clearOrderHistory, lastPlacedOrder, setLastPlacedOrder,
         theme, updateTheme, resetTheme, isDarkMode, toggleDarkMode, setIsDarkMode,
         billboards, isLoadingBillboards, billboardIntervalSeconds, updateBillboard, addBillboard, addBillboardServer,

@@ -15,6 +15,16 @@ import { PayhipImportModal } from './PayhipImportModal';
 import { ThemeCustomizer } from './ThemeCustomizer';
 import { ProductUrlImporter } from './ProductUrlImporter';
 import { AdminHomepageManager } from './AdminHomepageManager';
+import { SupplierVaultTab } from './SupplierVaultTab';
+import {
+  SupplierVaultEntry,
+  loadSupplierVault,
+  loadSupplierVaultSettings,
+  saveSupplierVaultSettings,
+  syncProductsToSupplierVault,
+  upsertSupplierVaultEntry,
+  normalizeExternalUrl,
+} from '../utils/supplierVault';
 import {
   ScrapedProductData,
   stripAlibabaSuffix,
@@ -98,7 +108,8 @@ import {
   Instagram,
   Bot,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Calculator
 } from 'lucide-react';
 import { SocialShareModal } from './SocialShareModal';
 import { YouTubeShortsModal } from './YouTubeShortsModal';
@@ -119,6 +130,7 @@ export const AdminDashboard: React.FC = () => {
     orders,
     updateOrderStatus,
     updateOrderTracking,
+    resendOrderTrackingEmail,
     deleteOrder,
     clearOrderHistory,
     theme,
@@ -229,7 +241,46 @@ export const AdminDashboard: React.FC = () => {
   }, [inspectingUser?.email]);
 
   // Tabs
-  const [activeTab, setActiveTab] = useState<'homepage' | 'analytics' | 'products' | 'billboards' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews'>('homepage');
+  const [activeTab, setActiveTab] = useState<'homepage' | 'analytics' | 'products' | 'billboards' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault'>('homepage');
+
+  // Supplier Vault & Net Profit Calculator State (Frontend localStorage isolated from D1/R2)
+  const [supplierVault, setSupplierVault] = useState<Record<string, SupplierVaultEntry>>(() => loadSupplierVault());
+  const [globalTaxFeePercent, setGlobalTaxFeePercent] = useState<number>(() => loadSupplierVaultSettings().globalTaxFeePercent);
+  const [highlightedVaultProductId, setHighlightedVaultProductId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSupplierVault((prev) => {
+      const { vault, changed } = syncProductsToSupplierVault(products, prev);
+      return changed ? vault : prev;
+    });
+  }, [products]);
+
+  const handleGlobalTaxFeePercentChange = useCallback((pct: number) => {
+    setGlobalTaxFeePercent(pct);
+    saveSupplierVaultSettings({ globalTaxFeePercent: pct });
+  }, []);
+
+  const handleUpdateSupplierVaultEntry = useCallback((productId: string, patch: Partial<SupplierVaultEntry>) => {
+    setSupplierVault((prev) => upsertSupplierVaultEntry(productId, patch, prev));
+  }, []);
+
+  const handleJumpToSupplierVault = useCallback((productId: string) => {
+    setHighlightedVaultProductId(productId);
+    setActiveTab('supplier_vault');
+  }, []);
+
+  const handleClearVaultHighlight = useCallback(() => {
+    setHighlightedVaultProductId(null);
+  }, []);
+
+  const linkedVaultCount = products.filter((p) => {
+    const rawUrl =
+      supplierVault[p.id]?.source_url ||
+      p.sourceUrl ||
+      p.metadata?.sourceUrl ||
+      '';
+    return Boolean(normalizeExternalUrl(rawUrl));
+  }).length;
 
   // Contact Messages & SMTP State
   const [contactMessages, setContactMessages] = useState<Array<{
@@ -879,7 +930,7 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  // Tracking Number Management Modal
+  // Tracking Number & Order Notification Management Modal
   const [trackingModalOrder, setTrackingModalOrder] = useState<Order | null>(null);
   const [trackingForm, setTrackingForm] = useState({
     trackingNumber: '',
@@ -887,9 +938,33 @@ export const AdminDashboard: React.FC = () => {
     trackingUrl: '',
     status: 'Shipped' as Order['status'],
   });
+  const [notifyOnDelivered, setNotifyOnDelivered] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('dbuy_notify_on_delivered');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [isSavingTracking, setIsSavingTracking] = useState(false);
+  const [isResendingEmail, setIsResendingEmail] = useState(false);
+  const [orderEmailFeedback, setOrderEmailFeedback] = useState<{
+    orderId: string;
+    type: 'success' | 'info' | 'error';
+    message: string;
+    timestamp: string;
+  } | null>(null);
+
+  const toggleNotifyOnDelivered = (nextVal: boolean) => {
+    setNotifyOnDelivered(nextVal);
+    try {
+      localStorage.setItem('dbuy_notify_on_delivered', String(nextVal));
+    } catch {}
+  };
 
   const openTrackingModal = (order: Order) => {
     setTrackingModalOrder(order);
+    setOrderEmailFeedback(null);
     setTrackingForm({
       trackingNumber: order.trackingNumber || '',
       carrier: order.carrier || 'Georgian Post',
@@ -898,16 +973,108 @@ export const AdminDashboard: React.FC = () => {
     });
   };
 
-  const handleSaveTracking = (e: React.FormEvent) => {
+  const handleSaveTracking = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!trackingModalOrder) return;
-    updateOrderTracking(trackingModalOrder.id, {
-      trackingNumber: trackingForm.trackingNumber,
-      carrier: trackingForm.carrier,
-      trackingUrl: trackingForm.trackingUrl,
-      status: trackingForm.status,
-    });
-    setTrackingModalOrder(null);
+    if (!trackingModalOrder || isSavingTracking) return;
+    setIsSavingTracking(true);
+    try {
+      const res = await updateOrderTracking(trackingModalOrder.id, {
+        trackingNumber: trackingForm.trackingNumber,
+        carrier: trackingForm.carrier,
+        trackingUrl: trackingForm.trackingUrl,
+        status: trackingForm.status,
+        notifyOnDelivered,
+      });
+
+      const notif = res?.notification;
+      if (notif?.sent) {
+        setOrderEmailFeedback({
+          orderId: trackingModalOrder.id,
+          type: 'success',
+          message: isKa
+            ? `თრექინგის ელ-ფოსტა გაეგზავნა მომხმარებელს (${notif.to || trackingModalOrder.email})`
+            : `Tracking email sent to customer (${notif.to || trackingModalOrder.email})`,
+          timestamp: new Date().toLocaleTimeString(),
+        });
+        setTrackingModalOrder(null);
+      } else if (notif?.triggered && !notif?.sent && notif?.error) {
+        setOrderEmailFeedback({
+          orderId: trackingModalOrder.id,
+          type: 'error',
+          message: `Tracking saved, but SMTP failed: ${notif.error}`,
+          timestamp: new Date().toLocaleTimeString(),
+        });
+      } else if (notif?.skipped) {
+        setOrderEmailFeedback({
+          orderId: trackingModalOrder.id,
+          type: 'info',
+          message:
+            notif.reason ||
+            (isKa
+              ? 'თრექინგი შენახულია (მომხმარებელს უკვე გაეგზავნა შეტყობინება)'
+              : 'Tracking saved (customer already notified for this status)'),
+          timestamp: new Date().toLocaleTimeString(),
+        });
+        setTrackingModalOrder(null);
+      } else if (!res?.success && res?.error) {
+        setOrderEmailFeedback({
+          orderId: trackingModalOrder.id,
+          type: 'error',
+          message: res.error,
+          timestamp: new Date().toLocaleTimeString(),
+        });
+      } else {
+        setTrackingModalOrder(null);
+      }
+    } finally {
+      setIsSavingTracking(false);
+    }
+  };
+
+  const handleResendTrackingEmail = async () => {
+    if (!trackingModalOrder || isResendingEmail) return;
+    setIsResendingEmail(true);
+    try {
+      const res = await resendOrderTrackingEmail(trackingModalOrder.id, {
+        trackingNumber: trackingForm.trackingNumber,
+        carrier: trackingForm.carrier,
+        trackingUrl: trackingForm.trackingUrl,
+        status: trackingForm.status,
+      });
+
+      if (res.success && res.sent) {
+        setTrackingModalOrder((prev) =>
+          prev
+            ? {
+                ...prev,
+                trackingNumber: trackingForm.trackingNumber,
+                carrier: trackingForm.carrier,
+                trackingUrl: trackingForm.trackingUrl,
+                status: trackingForm.status,
+                lastNotifiedStatus: res.lastNotifiedStatus ?? prev.lastNotifiedStatus,
+                trackingNotifiedAt: res.trackingNotifiedAt ?? prev.trackingNotifiedAt,
+              }
+            : null
+        );
+        setOrderEmailFeedback({
+          orderId: trackingModalOrder.id,
+          type: 'success',
+          message: isKa
+            ? `თრექინგის ელ-ფოსტა ხელახლა გაეგზავნა (${res.to || trackingModalOrder.email})`
+            : `Tracking email sent to customer (${res.to || trackingModalOrder.email})`,
+          timestamp: new Date().toLocaleTimeString(),
+        });
+      } else {
+        setOrderEmailFeedback({
+          orderId: trackingModalOrder.id,
+          type: 'error',
+          message: res.error || 'Failed to resend tracking email via Zoho SMTP',
+          timestamp: new Date().toLocaleTimeString(),
+        });
+      }
+    } finally {
+      setIsResendingEmail(false);
+    }
   };
 
   const [imageInputMode, setImageInputMode] = useState<'upload' | 'url'>('upload');
@@ -943,6 +1110,7 @@ export const AdminDashboard: React.FC = () => {
     sourcePlatform: '' as string,
     productOrigin: '' as '' | 'US' | 'CN',
     sourceUrl: '' as string,
+    supplierPrice: undefined as number | undefined,
     specs: [] as string[],
     pendingReviews: [] as ExtractedProductReview[],
     amazonRating: undefined as number | undefined,
@@ -1856,6 +2024,7 @@ export const AdminDashboard: React.FC = () => {
       sourcePlatform: '',
       productOrigin: '',
       sourceUrl: '',
+      supplierPrice: undefined,
       specs: [],
       pendingReviews: [],
       amazonRating: undefined,
@@ -1923,6 +2092,12 @@ export const AdminDashboard: React.FC = () => {
       sourcePlatform: detectedPlatform,
       productOrigin: detectedOrigin,
       sourceUrl: data.sourceUrl || '',
+      supplierPrice:
+        typeof data.supplierPrice === 'number' && data.supplierPrice > 0
+          ? data.supplierPrice
+          : data.price > 0
+          ? data.price
+          : undefined,
       specs: Array.isArray(data.specs) ? data.specs : [],
       pendingReviews: Array.isArray(data.reviews) ? data.reviews : [],
       amazonRating: typeof data.amazonRating === 'number' && data.amazonRating > 0 ? data.amazonRating : undefined,
@@ -2043,6 +2218,23 @@ export const AdminDashboard: React.FC = () => {
       // addProduct now handles immediate DB persistence with auth headers
       const success = await addProduct(productPayload);
       if (success) {
+        const capturedSupplierPrice =
+          typeof data.supplierPrice === 'number' && data.supplierPrice >= 0
+            ? data.supplierPrice
+            : data.price > 0
+            ? data.price
+            : null;
+        setSupplierVault((prev) =>
+          upsertSupplierVaultEntry(
+            generatedId,
+            {
+              source_url: data.sourceUrl || '',
+              supplier_price: capturedSupplierPrice,
+              source_platform: detectedPlatform,
+            },
+            prev
+          )
+        );
         if (importedReviews.length > 0) {
           await reviewService.saveImportedReviews(generatedId, importedReviews, data.title);
         }
@@ -2141,7 +2333,12 @@ export const AdminDashboard: React.FC = () => {
       featuresKa: prodFeaturesKa,
       sourcePlatform: prod.sourcePlatform || detectSourcePlatform(prod),
       productOrigin: prod.productOrigin || detectProductOrigin(prod),
-      sourceUrl: prod.sourceUrl || '',
+      sourceUrl: prod.sourceUrl || supplierVault[prod.id]?.source_url || '',
+      supplierPrice:
+        supplierVault[prod.id]?.supplier_price !== null &&
+        supplierVault[prod.id]?.supplier_price !== undefined
+          ? supplierVault[prod.id]?.supplier_price ?? undefined
+          : undefined,
       specs: Array.isArray(prod.specs) ? prod.specs : [],
       pendingReviews: [],
       amazonRating:
@@ -2348,6 +2545,24 @@ export const AdminDashboard: React.FC = () => {
           );
         }
       }
+      if (success) {
+        const savedId = editingProduct ? editingProduct.id : generatedNewId;
+        if (prodForm.sourceUrl || typeof prodForm.supplierPrice === 'number') {
+          setSupplierVault((prev) =>
+            upsertSupplierVaultEntry(
+              savedId,
+              {
+                ...(prodForm.sourceUrl ? { source_url: prodForm.sourceUrl } : {}),
+                ...(typeof prodForm.supplierPrice === 'number' && Number.isFinite(prodForm.supplierPrice)
+                  ? { supplier_price: prodForm.supplierPrice }
+                  : {}),
+                ...(prodForm.sourcePlatform ? { source_platform: prodForm.sourcePlatform } : {}),
+              },
+              prev
+            )
+          );
+        }
+      }
       console.log('[PRODUCT SAVE RESULT]: success =', success);
     } catch (err: any) {
       console.error('Error in handleSaveProduct:', err);
@@ -2381,6 +2596,7 @@ export const AdminDashboard: React.FC = () => {
         sourcePlatform: '',
         productOrigin: '',
         sourceUrl: '',
+        supplierPrice: undefined,
         specs: [],
         pendingReviews: [],
         amazonRating: undefined,
@@ -2944,6 +3160,26 @@ export const AdminDashboard: React.FC = () => {
               {reviewService.getAllReviews().length}
             </span>
           </button>
+
+          <button
+            onClick={() => setActiveTab('supplier_vault')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
+              activeTab === 'supplier_vault'
+                ? 'bg-white dark:bg-slate-800 text-emerald-700 dark:text-emerald-400 shadow-sm border border-emerald-200/80 dark:border-emerald-700'
+                : 'text-slate-600 dark:text-slate-400 hover:text-emerald-700 dark:hover:text-emerald-300 hover:bg-white/50 dark:hover:bg-slate-800/50'
+            }`}
+            title={isKa ? 'Supplier Vault & მოგების კალკულატორი' : `${linkedVaultCount} linked source URLs out of ${products.length} synced products`}
+          >
+            <Calculator className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+            <span>{isKa ? 'Supplier Vault & მოგება' : 'Supplier Vault'}</span>
+            <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
+              activeTab === 'supplier_vault'
+                ? 'bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300'
+                : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+            }`}>
+              {linkedVaultCount}/{products.length}
+            </span>
+          </button>
         </div>
 
         {/* TAB: HOMEPAGE (HERO SLIDER & FEATURED CATEGORIES) */}
@@ -3290,6 +3526,39 @@ export const AdminDashboard: React.FC = () => {
                             >
                               <ExternalLink className="w-4 h-4" />
                             </button>
+                            {(() => {
+                              const vaultSourceUrl = normalizeExternalUrl(
+                                supplierVault[prod.id]?.source_url || prod.sourceUrl || prod.metadata?.sourceUrl || ''
+                              );
+                              return (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleJumpToSupplierVault(prod.id)}
+                                    className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                                      vaultSourceUrl
+                                        ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60'
+                                        : 'text-slate-500 dark:text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                                    }`}
+                                    title={isKa ? 'გახსნა Supplier Vault-ში (მოგების კალკულატორი)' : 'Open in Supplier Vault & Profit'}
+                                  >
+                                    <Calculator className="w-4 h-4" />
+                                  </button>
+                                  {vaultSourceUrl && (
+                                    <a
+                                      href={vaultSourceUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      onClick={() => handleJumpToSupplierVault(prod.id)}
+                                      className="px-2 py-1 rounded-lg text-[10px] font-bold text-indigo-600 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/50 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 transition-colors inline-flex items-center gap-0.5"
+                                      title={isKa ? 'მომწოდებლის ბმულის გახსნა და Vault-ში გადასვლა' : 'Open Source Link & Jump to Supplier Vault'}
+                                    >
+                                      <span>Source ↗</span>
+                                    </a>
+                                  )}
+                                </>
+                              );
+                            })()}
                              <button
                               onClick={() => {
                                 const duplicated: Omit<Product, 'id'> = {
@@ -4265,6 +4534,18 @@ export const AdminDashboard: React.FC = () => {
                     <option value="Delivered">Delivered</option>
                     <option value="Cancelled">Cancelled</option>
                   </select>
+
+                  {/* Optional Delivered Email Toggle */}
+                  <label className="inline-flex items-center space-x-2 px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={notifyOnDelivered}
+                      onChange={e => toggleNotifyOnDelivered(e.target.checked)}
+                      className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                    />
+                    <Mail className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                    <span>{isKa ? 'Delivered-ზე მეილის გაგზავნა' : 'Email on Delivered'}</span>
+                  </label>
                 </div>
 
                 {orders.length > 0 && (
@@ -4276,6 +4557,40 @@ export const AdminDashboard: React.FC = () => {
                   </button>
                 )}
               </div>
+
+              {orderEmailFeedback && !trackingModalOrder && (
+                <div
+                  className={`mx-4 mt-4 p-3.5 rounded-2xl border text-xs flex items-center justify-between gap-3 ${
+                    orderEmailFeedback.type === 'success'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                      : orderEmailFeedback.type === 'error'
+                      ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-800 dark:text-red-200'
+                      : 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200'
+                  }`}
+                >
+                  <div className="flex items-center space-x-2.5">
+                    {orderEmailFeedback.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    ) : orderEmailFeedback.type === 'error' ? (
+                      <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 dark:text-red-400" />
+                    ) : (
+                      <Mail className="w-4 h-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                    )}
+                    <div>
+                      <span className="font-bold mr-1.5">#{orderEmailFeedback.orderId}:</span>
+                      <span>{orderEmailFeedback.message}</span>
+                      <span className="ml-2 opacity-70 text-[10px]">({orderEmailFeedback.timestamp})</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setOrderEmailFeedback(null)}
+                    className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
 
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-xs text-slate-900 dark:text-gray-100">
@@ -4349,7 +4664,27 @@ export const AdminDashboard: React.FC = () => {
                           <td className="p-4">
                             <select
                               value={order.status}
-                              onChange={e => updateOrderStatus(order.id, e.target.value as Order['status'])}
+                              onChange={async e => {
+                                const nextStatus = e.target.value as Order['status'];
+                                const res = await updateOrderStatus(order.id, nextStatus, { notifyOnDelivered });
+                                if (res?.notification?.sent) {
+                                  setOrderEmailFeedback({
+                                    orderId: order.id,
+                                    type: 'success',
+                                    message: isKa
+                                      ? `${nextStatus} შეტყობინება გაეგზავნა მომხმარებელს (${res.notification.to || order.email})`
+                                      : `${nextStatus} notification email sent to customer (${res.notification.to || order.email})`,
+                                    timestamp: new Date().toLocaleTimeString(),
+                                  });
+                                } else if (res?.notification?.triggered && !res?.notification?.sent && res?.notification?.error) {
+                                  setOrderEmailFeedback({
+                                    orderId: order.id,
+                                    type: 'error',
+                                    message: `Status updated, but SMTP failed: ${res.notification.error}`,
+                                    timestamp: new Date().toLocaleTimeString(),
+                                  });
+                                }
+                              }}
                               className={`px-2.5 py-1 rounded-lg text-xs font-bold cursor-pointer border ${
                                 order.status === 'Delivered'
                                   ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
@@ -4379,13 +4714,22 @@ export const AdminDashboard: React.FC = () => {
                                   <span>{order.carrier}</span>
                                 </span>
                               )}
+                              {order.trackingNotifiedAt && (
+                                <span
+                                  title={`Notified at ${order.trackingNotifiedAt}`}
+                                  className="inline-flex items-center space-x-1 text-[10px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 px-1.5 py-0.5 rounded w-fit"
+                                >
+                                  <Mail className="w-2.5 h-2.5" />
+                                  <span>Emailed ({order.lastNotifiedStatus || 'Shipped'})</span>
+                                </span>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => openTrackingModal(order)}
                                 className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 hover:underline flex items-center space-x-1 pt-0.5 cursor-pointer"
                               >
                                 <Edit3 className="w-3 h-3" />
-                                <span>{isKa ? 'თრექინგის შეცვლა' : 'Edit Tracking'}</span>
+                                <span>{isKa ? 'დეტალები და თრექინგი' : 'Order Details & Tracking'}</span>
                               </button>
                             </div>
                           </td>
@@ -5518,6 +5862,24 @@ export const AdminDashboard: React.FC = () => {
           <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden">
             <UnifiedAdminPanel products={products} />
           </div>
+        )}
+
+        {/* TAB 8: SUPPLIER VAULT & NET PROFIT CALCULATOR */}
+        {activeTab === 'supplier_vault' && (
+          <SupplierVaultTab
+            products={products}
+            vault={supplierVault}
+            globalTaxFeePercent={globalTaxFeePercent}
+            onGlobalTaxFeePercentChange={handleGlobalTaxFeePercentChange}
+            onUpdateEntry={handleUpdateSupplierVaultEntry}
+            highlightedProductId={highlightedVaultProductId}
+            onClearHighlight={handleClearVaultHighlight}
+            onJumpToCatalogProduct={(productId) => {
+              setProductSearch(productId);
+              setActiveTab('products');
+            }}
+            isKa={isKa}
+          />
         )}
 
       </div>
@@ -6914,7 +7276,7 @@ export const AdminDashboard: React.FC = () => {
       {/* Order Tracking Management Modal */}
       {trackingModalOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70 backdrop-blur-xs overflow-y-auto">
-          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden my-8 animate-in fade-in zoom-in-95 duration-200">
+          <div className="bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-700 w-full max-w-lg overflow-hidden my-8 animate-in fade-in zoom-in-95 duration-200">
             
             {/* Modal Header */}
             <div className="p-6 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white flex items-center justify-between">
@@ -6924,9 +7286,9 @@ export const AdminDashboard: React.FC = () => {
                 </div>
                 <div>
                   <h3 className="text-base font-black tracking-tight flex items-center space-x-2">
-                    <span>{isKa ? 'თრექინგ ნომრის მინიჭება' : 'Assign Tracking Number'}</span>
+                    <span>{isKa ? 'შეკვეთის დეტალები და თრექინგი' : 'Order Details & Tracking'}</span>
                     <span className="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded-full font-bold">
-                      Live Sync
+                      Zoho SMTP
                     </span>
                   </h3>
                   <p className="text-xs text-slate-300">
@@ -6946,20 +7308,77 @@ export const AdminDashboard: React.FC = () => {
             </div>
 
             {/* Modal Form */}
-            <form onSubmit={handleSaveTracking} className="p-6 space-y-5">
+            <form onSubmit={handleSaveTracking} className="p-6 space-y-4">
               
-              {/* Customer summary */}
-              <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl flex items-center justify-between text-xs">
-                <div>
-                  <span className="text-slate-500 block text-[11px]">{isKa ? 'ადრესატი / ელ-ფოსტა:' : 'Customer & Email:'}</span>
-                  <span className="font-bold text-slate-900 dark:text-white">{trackingModalOrder.customerName}</span>
-                  <span className="text-slate-500 ml-1">({trackingModalOrder.email})</span>
+              {/* Customer & Shipping Summary + Notification Badge */}
+              <div className="p-3.5 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-2xl space-y-2.5 text-xs">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <span className="text-slate-500 dark:text-slate-400 block text-[11px]">{isKa ? 'ადრესატი / ელ-ფოსტა:' : 'Customer & Email:'}</span>
+                    <span className="font-bold text-slate-900 dark:text-white">{trackingModalOrder.customerName}</span>
+                    <span className="text-slate-500 dark:text-slate-300 ml-1">({trackingModalOrder.email})</span>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <span className="text-slate-500 dark:text-slate-400 block text-[11px]">{isKa ? 'დანიშნულება:' : 'Destination:'}</span>
+                    <span className="font-bold text-slate-800 dark:text-slate-100">
+                      {[trackingModalOrder.address, trackingModalOrder.city, trackingModalOrder.country].filter(Boolean).join(', ')}
+                    </span>
+                  </div>
                 </div>
-                <div className="text-right">
-                  <span className="text-slate-500 block text-[11px]">{isKa ? 'დანიშნულება:' : 'Destination:'}</span>
-                  <span className="font-bold text-slate-800 dark:text-slate-100">{trackingModalOrder.city}, {trackingModalOrder.country}</span>
+
+                {Array.isArray(trackingModalOrder.items) && trackingModalOrder.items.length > 0 && (
+                  <div className="pt-2 border-t border-slate-200 dark:border-slate-700 space-y-1">
+                    <span className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                      {isKa ? 'პროდუქტები:' : 'Items:'}
+                    </span>
+                    {trackingModalOrder.items.slice(0, 3).map((it, idx) => (
+                      <div key={idx} className="flex items-center justify-between text-[11px] text-slate-700 dark:text-slate-200">
+                        <span className="truncate pr-2">{it.quantity}× {it.title}</span>
+                        <span className="font-bold shrink-0">{formatPrice(it.price * it.quantity)}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-slate-200 dark:border-slate-700 flex items-center justify-between text-[11px]">
+                  <span className="text-slate-500 dark:text-slate-400">Email Notification Status:</span>
+                  {trackingModalOrder.trackingNotifiedAt ? (
+                    <span className="inline-flex items-center space-x-1 font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100/80 dark:bg-emerald-950/60 px-2 py-0.5 rounded-full">
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>
+                        Sent ({trackingModalOrder.lastNotifiedStatus || 'Shipped'}) •{' '}
+                        {new Date(trackingModalOrder.trackingNotifiedAt).toLocaleDateString()}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center space-x-1 font-semibold text-slate-500 dark:text-slate-400">
+                      <Clock className="w-3 h-3" />
+                      <span>Not yet emailed</span>
+                    </span>
+                  )}
                 </div>
               </div>
+
+              {orderEmailFeedback && orderEmailFeedback.orderId === trackingModalOrder.id && (
+                <div
+                  className={`p-3 rounded-xl border text-xs flex items-start space-x-2 ${
+                    orderEmailFeedback.type === 'success'
+                      ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200'
+                      : orderEmailFeedback.type === 'error'
+                      ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-800 dark:text-red-200'
+                      : 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200'
+                  }`}
+                >
+                  {orderEmailFeedback.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
+                  ) : orderEmailFeedback.type === 'error' ? (
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-red-600 mt-0.5" />
+                  ) : (
+                    <Mail className="w-4 h-4 shrink-0 text-blue-600 mt-0.5" />
+                  )}
+                  <span className="leading-relaxed">{orderEmailFeedback.message}</span>
+                </div>
+              )}
 
               {/* Tracking Number Input */}
               <div className="space-y-1.5">
@@ -7061,32 +7480,64 @@ export const AdminDashboard: React.FC = () => {
                 </div>
               </div>
 
-              {/* Notice */}
-              <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-[11px] text-emerald-800 flex items-start space-x-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 mt-0.5" />
-                <span>
-                  {isKa
-                    ? 'შენახვისთანავე თრექინგ კოდი და გადამზიდის დეტალები მომენტალურად აისახება მყიდველის პირად გვერდზე („ჩემი შეკვეთები“).'
-                    : 'Saving immediately syncs this tracking number and courier link directly to the buyer’s "My Orders" profile view.'}
-                </span>
+              {/* Notice & Delivered Toggle */}
+              <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl text-[11px] text-emerald-800 dark:text-emerald-200 space-y-2">
+                <div className="flex items-start space-x-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400 mt-0.5" />
+                  <span>
+                    {isKa
+                      ? 'შენახვისთანავე თრექინგ კოდი აისახება „ჩემი შეკვეთები“-ში და მომხმარებელს გაეგზავნება ავტომატური ელ-ფოსტა.'
+                      : 'Saving updates "My Orders" and automatically sends a DBUY Store tracking email via Zoho SMTP (with duplicate protection).'}
+                  </span>
+                </div>
+                <label className="flex items-center space-x-2 pl-6 text-[11px] font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={notifyOnDelivered}
+                    onChange={e => toggleNotifyOnDelivered(e.target.checked)}
+                    className="rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                  />
+                  <span>{isKa ? 'Delivered სტატუსზეც გაიგზავნოს ელ-ფოსტა' : 'Also send email notification when status is Delivered'}</span>
+                </label>
               </div>
 
               {/* Form Actions */}
-              <div className="flex items-center justify-end space-x-2.5 pt-2 border-t border-slate-100">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                 <button
                   type="button"
-                  onClick={() => setTrackingModalOrder(null)}
-                  className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 transition-colors cursor-pointer"
+                  onClick={handleResendTrackingEmail}
+                  disabled={isResendingEmail || isSavingTracking}
+                  className="px-3.5 py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200 dark:border-slate-700 text-xs font-bold transition-colors cursor-pointer inline-flex items-center space-x-1.5 disabled:opacity-50"
                 >
-                  {isKa ? 'გაუქმება' : 'Cancel'}
+                  {isResendingEmail ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Send className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                  )}
+                  <span>{isKa ? 'ელ-ფოსტის ხელახლა გაგზავნა' : 'Resend Tracking Email'}</span>
                 </button>
-                <button
-                  type="submit"
-                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-500/20 transition-all cursor-pointer flex items-center space-x-1.5"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>{isKa ? 'შენახვა და ასახვა' : 'Save & Sync with User'}</span>
-                </button>
+
+                <div className="flex items-center space-x-2">
+                  <button
+                    type="button"
+                    onClick={() => setTrackingModalOrder(null)}
+                    className="px-4 py-2.5 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  >
+                    {isKa ? 'გაუქმება' : 'Cancel'}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingTracking || isResendingEmail}
+                    className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-md shadow-blue-500/20 transition-all cursor-pointer flex items-center space-x-1.5 disabled:opacity-60"
+                  >
+                    {isSavingTracking ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Save className="w-4 h-4" />
+                    )}
+                    <span>{isKa ? 'შენახვა და გაგზავნა' : 'Save & Notify Customer'}</span>
+                  </button>
+                </div>
               </div>
 
             </form>

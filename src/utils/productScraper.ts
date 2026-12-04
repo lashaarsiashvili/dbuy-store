@@ -25,6 +25,7 @@ export interface ScrapedProductData {
   compactContext?: string;
   reviewSectionHtml?: string;
   sourceUrl?: string;
+  supplierPrice?: number;
   marketplace: ImporterPlatform | 'unknown';
   reviews?: ExtractedProductReview[];
   amazonRating?: number;
@@ -179,10 +180,99 @@ export function inferStoreCategory(text: string): string {
   return 'tech';
 }
 
+export function extractSourceUrlFromHtml(
+  html: string,
+  fallbackUrl: string = '',
+  marketplace?: ImporterPlatform | 'unknown'
+): string {
+  const cleanFallback = (fallbackUrl || '').trim();
+  if (cleanFallback && /^https?:\/\//i.test(cleanFallback)) {
+    return cleanFallback;
+  }
+
+  if (!html || typeof html !== 'string') {
+    return cleanFallback;
+  }
+
+  const normalizeCandidate = (raw: string): string => {
+    if (!raw) return '';
+    let u = raw
+      .trim()
+      .replace(/&amp;/g, '&')
+      .replace(/\\u002F/gi, '/')
+      .replace(/\\/g, '');
+    if (u.startsWith('//')) u = `https:${u}`;
+    if (!/^https?:\/\//i.test(u)) return '';
+    return u;
+  };
+
+  // 1. <link rel="canonical" href="..."> (supports either attribute order)
+  const canonicalMatch =
+    html.match(/<link[^>]*rel=["']canonical["'][^>]*href=["']([^"']+)["']/i) ||
+    html.match(/<link[^>]*href=["']([^"']+)["'][^>]*rel=["']canonical["']/i);
+  if (canonicalMatch?.[1]) {
+    const u = normalizeCandidate(canonicalMatch[1]);
+    if (u) {
+      if (marketplace === 'amazon' || /amazon\./i.test(u)) {
+        const asinFromCanonical = u.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i)?.[1];
+        if (asinFromCanonical) {
+          const hostMatch = u.match(/^(https?:\/\/[^/]+)/i);
+          return `${hostMatch ? hostMatch[1] : 'https://www.amazon.com'}/dp/${asinFromCanonical.toUpperCase()}`;
+        }
+      }
+      return u;
+    }
+  }
+
+  // 2. <meta property="og:url" content="..."> (supports either attribute order)
+  const ogUrlMatch =
+    html.match(/<meta[^>]*property=["']og:url["'][^>]*content=["']([^"']+)["']/i) ||
+    html.match(/<meta[^>]*content=["']([^"']+)["'][^>]*property=["']og:url["']/i);
+  if (ogUrlMatch?.[1]) {
+    const u = normalizeCandidate(ogUrlMatch[1]);
+    if (u) return u;
+  }
+
+  // 3. JSON-LD Product "url"
+  const ldUrlMatch = html.match(/"@type"\s*:\s*"Product"[\s\S]{0,1500}?"url"\s*:\s*"(https?:[^"]+)"/i);
+  if (ldUrlMatch?.[1]) {
+    const u = normalizeCandidate(ldUrlMatch[1]);
+    if (u) return u;
+  }
+
+  // 4. Amazon ASIN fallback (from hidden inputs, JS state, data-asin, or /dp/ links)
+  const isLikelyAmazon =
+    marketplace === 'amazon' ||
+    /amazon\.(com|co\.uk|de|fr|ca|it|es|co\.jp|in)/i.test(html) ||
+    html.includes('id="productTitle"') ||
+    html.includes('id="ASIN"');
+
+  if (isLikelyAmazon) {
+    const asinPatterns = [
+      /<input[^>]*id=["']ASIN["'][^>]*value=["']([A-Z0-9]{10})["']/i,
+      /<input[^>]*name=["']ASIN["'][^>]*value=["']([A-Z0-9]{10})["']/i,
+      /"currentAsin"\s*:\s*"([A-Z0-9]{10})"/i,
+      /"asin"\s*:\s*"([A-Z0-9]{10})"/i,
+      /data-asin=["']([A-Z0-9]{10})["']/i,
+      /https?:\/\/(?:www\.)?amazon\.[a-z.]+\/[^\s"'<>]*\/dp\/([A-Z0-9]{10})/i,
+      /\/dp\/([A-Z0-9]{10})(?:[/?#"']|$)/i,
+    ];
+    for (const pat of asinPatterns) {
+      const m = html.match(pat);
+      if (m?.[1] && /^[A-Z0-9]{10}$/i.test(m[1])) {
+        return `https://www.amazon.com/dp/${m[1].toUpperCase()}`;
+      }
+    }
+  }
+
+  return cleanFallback;
+}
+
 /**
  * Specialised Parser for Amazon Products
  */
 export function parseAmazonProductHtml(html: string, sourceUrl: string = ''): ScrapedProductData {
+  const resolvedSourceUrl = extractSourceUrlFromHtml(html, sourceUrl, 'amazon');
   // 1. Title Extraction
   let title = '';
   const titleMatch = html.match(/id=["']productTitle["'][^>]*>([\s\S]*?)<\/span>/i) ||
@@ -374,11 +464,12 @@ export function parseAmazonProductHtml(html: string, sourceUrl: string = ''): Sc
     title,
     category,
     price,
+    supplierPrice: price > 0 ? price : undefined,
     origPrice: origPrice && origPrice > price ? origPrice : (price > 0 ? Math.round(price * 1.25 * 100) / 100 : undefined),
     description: finalDescription,
     features: features.slice(0, 4),
     images,
-    sourceUrl,
+    sourceUrl: resolvedSourceUrl,
     marketplace: 'amazon',
     reviews: amazonReviews,
     ...(typeof amazonRating === 'number' ? { amazonRating } : {}),
@@ -2443,10 +2534,13 @@ export function parseEbayProductHtml(rawHtml: string, sourceUrl: string = ''): S
 
   const reviewSectionHtml = ebayReviews.length === 0 ? extractReviewSectionHtmlForAi(rawHtml || html) : undefined;
 
+  const resolvedSourceUrl = extractSourceUrlFromHtml(rawHtml, sourceUrl, 'ebay');
+
   return {
     title: title || 'Imported Product',
     category,
     price,
+    supplierPrice: price > 0 ? price : undefined,
     origPrice: origPrice && origPrice > price ? origPrice : (price > 0 ? Math.round(price * 1.25 * 100) / 100 : undefined),
     currency: 'USD',
     description: finalDescription,
@@ -2456,7 +2550,7 @@ export function parseEbayProductHtml(rawHtml: string, sourceUrl: string = ''): S
     rawAttributes,
     compactContext: buildCompactContext('ebay', title, `${currency} ${price}`, itemSpecifics, rawDesc, html),
     ...(reviewSectionHtml ? { reviewSectionHtml } : {}),
-    sourceUrl,
+    sourceUrl: resolvedSourceUrl,
     marketplace: 'ebay',
     reviews: ebayReviews,
   };
@@ -2756,10 +2850,13 @@ export function parseAlibabaProductHtml(rawHtml: string, sourceUrl: string = '')
 
   const cleanTitle = stripAlibabaSuffix(title) || 'Imported Product';
 
+  const resolvedSourceUrl = extractSourceUrlFromHtml(rawHtml, sourceUrl, 'alibaba');
+
   return {
     title: cleanTitle,
     category: inferStoreCategory(title + ' ' + finalDescription),
     price,
+    supplierPrice: price > 0 ? price : undefined,
     origPrice: origPrice && origPrice > price ? origPrice : (price > 0 ? Math.round(price * 1.3 * 100) / 100 : undefined),
     currency: 'USD',
     description: finalDescription,
@@ -2768,7 +2865,7 @@ export function parseAlibabaProductHtml(rawHtml: string, sourceUrl: string = '')
     specs: specs.slice(0, 20),
     rawAttributes,
     compactContext: buildCompactContext('alibaba', title, `${currency} ${price}`, specs, rawDesc, html),
-    sourceUrl,
+    sourceUrl: resolvedSourceUrl,
     marketplace: 'alibaba',
     reviews: alibabaReviews,
   };
@@ -3025,10 +3122,13 @@ export function parseAliExpressProductHtml(rawHtml: string, sourceUrl: string = 
     ...extractJsonLdReviews(html),
   ]);
 
+  const resolvedSourceUrl = extractSourceUrlFromHtml(rawHtml, sourceUrl, 'aliexpress');
+
   return {
     title: title || 'Imported Product',
     category: inferStoreCategory(title + ' ' + finalDescription),
     price,
+    supplierPrice: price > 0 ? price : undefined,
     origPrice: origPrice && origPrice > price ? origPrice : (price > 0 ? Math.round(price * 1.3 * 100) / 100 : undefined),
     currency: 'USD',
     description: finalDescription,
@@ -3037,7 +3137,7 @@ export function parseAliExpressProductHtml(rawHtml: string, sourceUrl: string = 
     specs: specs.slice(0, 20),
     rawAttributes,
     compactContext: buildCompactContext('aliexpress', title, `${currency} ${price}`, specs, rawDesc, html),
-    sourceUrl,
+    sourceUrl: resolvedSourceUrl,
     marketplace: 'aliexpress',
     reviews: aliexpressReviews,
   };
@@ -3291,10 +3391,13 @@ export function parseTemuProductHtml(rawHtml: string, sourceUrl: string = ''): S
     ...extractJsonLdReviews(html),
   ]);
 
+  const resolvedSourceUrl = extractSourceUrlFromHtml(rawHtml, sourceUrl, 'temu');
+
   return {
     title: title || 'Imported Product',
     category: inferStoreCategory(title + ' ' + finalDescription),
     price,
+    supplierPrice: price > 0 ? price : undefined,
     origPrice: origPrice && origPrice > price ? origPrice : (price > 0 ? Math.round(price * 1.3 * 100) / 100 : undefined),
     currency: 'USD',
     description: finalDescription,
@@ -3303,7 +3406,7 @@ export function parseTemuProductHtml(rawHtml: string, sourceUrl: string = ''): S
     specs: specs.slice(0, 20),
     rawAttributes,
     compactContext: buildCompactContext('temu', title, `${currency} ${price}`, specs, rawDesc, html),
-    sourceUrl,
+    sourceUrl: resolvedSourceUrl,
     marketplace: 'temu',
     reviews: temuReviews,
   };
@@ -3399,6 +3502,8 @@ export function parseProductHtml(html: string, url: string = ''): ScrapedProduct
 
   const fallbackReviews = finalizeExtractedReviews(extractJsonLdReviews(html));
 
+  const resolvedSourceUrl = extractSourceUrlFromHtml(html, url, 'unknown');
+
   return {
     title: stripAlibabaSuffix(title),
     category: inferStoreCategory(title + ' ' + description),
@@ -3406,7 +3511,7 @@ export function parseProductHtml(html: string, url: string = ''): ScrapedProduct
     description,
     features: ['🚀 Premium Quality Build', '🛡️ Full Official Warranty', '⚡ Global Fast Shipping', '💎 Certified Original'],
     images: [],
-    sourceUrl: url,
+    sourceUrl: resolvedSourceUrl,
     marketplace: 'unknown',
     reviews: fallbackReviews,
   };

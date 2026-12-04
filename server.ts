@@ -12,7 +12,7 @@ import { GoogleGenAI, Type } from '@google/genai';
 import { initialProducts, DB_VERSION } from './src/data/initialProducts';
 import { initialBillboards } from './src/data/initialBillboards';
 import { INITIAL_HOMEPAGE_DATABASE_TABLES } from './src/data/initialHomepageConfig';
-import { buildCustomerOrderEmail, buildAdminOrderAlertEmail } from './src/utils/orderEmailTemplates';
+import { buildCustomerOrderEmail, buildAdminOrderAlertEmail, buildOrderFulfillmentEmail } from './src/utils/orderEmailTemplates';
 import { generateSmartOfflineAdCopy } from './src/utils/adCopyGenerator';
 import {
   buildCombinedActionVideoPrompt,
@@ -5438,6 +5438,12 @@ app.post('/api/import-product', async (req, res) => {
             title: stripAlibabaSuffix(String(preParsed.title || 'Imported Product')),
             category: String(preParsed.category || 'Electronics'),
             price: Number(preParsed.price) || 0,
+            supplierPrice:
+              typeof preParsed.supplierPrice === 'number' && preParsed.supplierPrice > 0
+                ? Number(preParsed.supplierPrice)
+                : Number(preParsed.price) > 0
+                ? Number(preParsed.price)
+                : undefined,
             origPrice: preParsed.origPrice ? Number(preParsed.origPrice) : undefined,
             currency: String(preParsed.currency || 'USD'),
             description: String(preParsed.description || ''),
@@ -5462,7 +5468,10 @@ app.post('/api/import-product', async (req, res) => {
         if (baseData.origPrice && baseData.origPrice > 0) {
           baseData.origPrice = convertToUsd(baseData.origPrice, baseData.currency);
         }
+        baseData.supplierPrice = baseData.price;
         baseData.currency = 'USD';
+      } else if (!baseData.supplierPrice && baseData.price > 0) {
+        baseData.supplierPrice = baseData.price;
       }
 
       if (platform === 'ebay') {
@@ -5555,6 +5564,9 @@ Context: ${contextText.slice(0, 4000)}`;
           }
           if (baseData.price <= 0 && typeof parsedAi.priceUsd === 'number' && parsedAi.priceUsd > 0) {
             baseData.price = Math.round(parsedAi.priceUsd * 100) / 100;
+            if (!baseData.supplierPrice) {
+              baseData.supplierPrice = baseData.price;
+            }
           }
           if (!baseData.origPrice && typeof parsedAi.origPriceUsd === 'number' && parsedAi.origPriceUsd > baseData.price) {
             baseData.origPrice = Math.round(parsedAi.origPriceUsd * 100) / 100;
@@ -5964,6 +5976,388 @@ app.post('/api/store/orders', (req, res) => {
     res.json({ success: true, count: storeDb.orders.length, lastUpdated: storeDb.lastUpdated });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to update orders' });
+  }
+});
+
+function isServerAdminAuthorized(req: express.Request): boolean {
+  const clientSlug = String(
+    req.headers['x-admin-slug'] || req.headers['x-admin-key'] || ''
+  ).trim();
+  const validSlugs = new Set(
+    [storeDb.adminSecretSlug, 'lasha-admin-x98', process.env.ADMIN_SECRET_SLUG].filter(Boolean)
+  );
+  if (clientSlug && validSlugs.has(clientSlug)) {
+    return true;
+  }
+
+  const authHeader = String(req.headers.authorization || '');
+  const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+  if (bearerToken && storeDb.userSessions?.[bearerToken]) {
+    const sess = storeDb.userSessions[bearerToken];
+    const email = String(sess?.email || '').toLowerCase();
+    const userRec = storeDb.users?.[sess.userId] || storeDb.registeredUsers?.[email];
+    if (
+      email === 'lashaarsiashvili@gmail.com' ||
+      String(userRec?.role || '').toLowerCase() === 'admin'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function sendOrderFulfillmentViaZohoEnv(payload: {
+  to: string;
+  subject: string;
+  html: string;
+  text: string;
+}): Promise<{ method: string }> {
+  const host = String(process.env.ZOHO_SMTP_HOST || process.env.SMTP_HOST || 'smtp.zoho.com').trim();
+  const port = parseInt(String(process.env.ZOHO_SMTP_PORT || process.env.SMTP_PORT || '465'), 10) || 465;
+  const user = String(
+    process.env.ZOHO_SMTP_USER || process.env.ZOHO_USER || process.env.SMTP_USER || ''
+  ).trim();
+  const pass = String(
+    process.env.ZOHO_SMTP_PASS ||
+      process.env.ZOHO_APP_PASSWORD ||
+      process.env.ZOHO_PASSWORD ||
+      process.env.SMTP_PASS ||
+      ''
+  ).trim();
+
+  if (!user || !pass) {
+    throw new Error(
+      'Zoho SMTP credentials are not configured. Set ZOHO_SMTP_USER and ZOHO_SMTP_PASS in environment variables.'
+    );
+  }
+
+  const fromName = String(process.env.SMTP_FROM_NAME || 'DBUY Store').trim();
+  const transporter = nodemailer.createTransport({
+    host,
+    port,
+    secure: port === 465,
+    auth: { user, pass },
+    connectionTimeout: 12000,
+    greetingTimeout: 12000,
+    socketTimeout: 15000,
+  });
+
+  await transporter.sendMail({
+    from: `"${fromName}" <${user}>`,
+    replyTo: user,
+    to: payload.to,
+    subject: payload.subject,
+    html: payload.html,
+    text: payload.text,
+  });
+
+  return { method: 'NodemailerZohoSMTP' };
+}
+
+function shouldSendServerFulfillmentEmail(params: {
+  prevTracking: string;
+  nextTracking: string;
+  prevStatus: string;
+  nextStatus: string;
+  lastNotifiedStatus: string;
+  trackingNotifiedAt: string;
+  notifyOnDelivered?: boolean;
+  forceResend?: boolean;
+}): { shouldSend: boolean; reason: string } {
+  if (params.forceResend) {
+    return { shouldSend: true, reason: 'Manual resend requested by admin' };
+  }
+  const prevTrack = String(params.prevTracking || '').trim();
+  const nextTrack = String(params.nextTracking || '').trim();
+  const targetStatus = String(params.nextStatus || params.prevStatus || 'Processing').trim();
+
+  if (targetStatus === 'Cancelled') {
+    return { shouldSend: false, reason: 'Order is Cancelled' };
+  }
+  if (nextTrack && nextTrack !== prevTrack) {
+    return { shouldSend: true, reason: 'Tracking number assigned or updated' };
+  }
+  if (targetStatus === 'Shipped' && String(params.lastNotifiedStatus || '').trim() !== 'Shipped') {
+    return { shouldSend: true, reason: 'Order status transitioned to Shipped' };
+  }
+  if (nextTrack && !params.trackingNotifiedAt) {
+    return { shouldSend: true, reason: 'Initial tracking notification' };
+  }
+  if (
+    params.notifyOnDelivered &&
+    targetStatus === 'Delivered' &&
+    String(params.lastNotifiedStatus || '').trim() !== 'Delivered'
+  ) {
+    return { shouldSend: true, reason: 'Order status transitioned to Delivered' };
+  }
+  return {
+    shouldSend: false,
+    reason: 'Duplicate prevented: customer already notified for this status and tracking number',
+  };
+}
+
+app.get('/api/orders', (_req, res) => {
+  res.json({ success: true, orders: Array.isArray(storeDb.orders) ? storeDb.orders : [] });
+});
+
+app.post('/api/orders/notify', async (req, res) => {
+  try {
+    if (!isServerAdminAuthorized(req)) {
+      res.status(403).json({ success: false, sent: false, error: 'Unauthorized: Admin authentication required' });
+      return;
+    }
+
+    const body = req.body || {};
+    const orderId = String(body.orderId || '').trim();
+    if (!orderId) {
+      res.status(400).json({ success: false, sent: false, error: 'orderId is required' });
+      return;
+    }
+
+    if (!Array.isArray(storeDb.orders)) storeDb.orders = [];
+    const idx = storeDb.orders.findIndex((o: any) => String(o.id) === orderId);
+    const baseOrder = idx >= 0 ? storeDb.orders[idx] : body.orderSnapshot || null;
+
+    if (!baseOrder) {
+      res.status(404).json({ success: false, sent: false, error: `Order #${orderId} not found` });
+      return;
+    }
+
+    const prevTracking = String(
+      body.previousTrackingNumber !== undefined
+        ? body.previousTrackingNumber
+        : baseOrder.trackingNumber || ''
+    ).trim();
+    const prevStatus = String(baseOrder.fulfillmentStatus || baseOrder.status || 'Processing').trim();
+    const nextTracking =
+      body.trackingNumber !== undefined ? String(body.trackingNumber).trim() : String(baseOrder.trackingNumber || '').trim();
+    const nextCarrier =
+      body.carrier !== undefined ? String(body.carrier).trim() : String(baseOrder.carrier || '').trim();
+    const nextTrackingUrl =
+      body.trackingUrl !== undefined ? String(body.trackingUrl).trim() : String(baseOrder.trackingUrl || '').trim();
+    const nextStatus = String(body.fulfillmentStatus || body.status || prevStatus).trim();
+
+    const triggerCheck = shouldSendServerFulfillmentEmail({
+      prevTracking,
+      nextTracking,
+      prevStatus,
+      nextStatus,
+      lastNotifiedStatus: String(baseOrder.lastNotifiedStatus || ''),
+      trackingNotifiedAt: String(baseOrder.trackingNotifiedAt || ''),
+      notifyOnDelivered: Boolean(body.notifyOnDelivered),
+      forceResend: Boolean(body.forceResend),
+    });
+
+    if (!triggerCheck.shouldSend) {
+      res.json({
+        success: true,
+        sent: false,
+        skipped: true,
+        reason: triggerCheck.reason,
+        lastNotifiedStatus: baseOrder.lastNotifiedStatus || null,
+        trackingNotifiedAt: baseOrder.trackingNotifiedAt || null,
+      });
+      return;
+    }
+
+    const customerEmail = String(body.customerEmail || baseOrder.email || baseOrder.customerInfo?.email || '').trim();
+    if (!customerEmail || !customerEmail.includes('@')) {
+      res.status(400).json({ success: false, sent: false, error: 'Valid customer email is missing on this order' });
+      return;
+    }
+
+    const emailPayload = buildOrderFulfillmentEmail({
+      ...baseOrder,
+      id: orderId,
+      email: customerEmail,
+      status: nextStatus,
+      fulfillmentStatus: nextStatus,
+      trackingNumber: nextTracking,
+      carrier: nextCarrier || 'Express Courier',
+      trackingUrl: nextTrackingUrl,
+    });
+
+    const sendInfo = await sendOrderFulfillmentViaZohoEnv({
+      to: customerEmail,
+      subject: emailPayload.subject,
+      html: emailPayload.html,
+      text: emailPayload.text,
+    });
+
+    const notifiedAt = new Date().toISOString();
+    const notifiedStatus = nextStatus === 'Delivered' ? 'Delivered' : 'Shipped';
+
+    if (idx >= 0) {
+      storeDb.orders[idx] = {
+        ...storeDb.orders[idx],
+        status: nextStatus,
+        fulfillmentStatus: nextStatus,
+        trackingNumber: nextTracking,
+        carrier: nextCarrier,
+        trackingUrl: nextTrackingUrl,
+        lastNotifiedStatus: notifiedStatus,
+        trackingNotifiedAt: notifiedAt,
+        trackingUpdatedAt: notifiedAt,
+      };
+      saveStoreDatabase();
+    }
+
+    res.json({
+      success: true,
+      sent: true,
+      to: customerEmail,
+      orderId,
+      status: nextStatus,
+      trackingNumber: nextTracking,
+      lastNotifiedStatus: notifiedStatus,
+      trackingNotifiedAt: notifiedAt,
+      method: sendInfo.method,
+    });
+  } catch (err: any) {
+    console.error('[/api/orders/notify error]:', err);
+    res.status(500).json({
+      success: false,
+      sent: false,
+      error: err?.message || 'Failed to dispatch tracking notification email',
+    });
+  }
+});
+
+app.put('/api/orders/:id', async (req, res) => {
+  try {
+    if (!isServerAdminAuthorized(req)) {
+      res.status(403).json({ success: false, error: 'Unauthorized: Admin authentication required' });
+      return;
+    }
+
+    const id = decodeURIComponent(String(req.params.id || '')).trim();
+    const body = req.body || {};
+    if (!id) {
+      res.status(400).json({ success: false, error: 'Order ID is required' });
+      return;
+    }
+
+    if (!Array.isArray(storeDb.orders)) storeDb.orders = [];
+    const idx = storeDb.orders.findIndex((o: any) => String(o.id) === id);
+    const existingOrder = idx >= 0 ? storeDb.orders[idx] : body.orderSnapshot || null;
+
+    const prevTracking = String(existingOrder?.trackingNumber || '').trim();
+    const prevStatus = String(existingOrder?.fulfillmentStatus || existingOrder?.status || 'Processing').trim();
+    const lastNotifiedStatus = String(existingOrder?.lastNotifiedStatus || '');
+    const trackingNotifiedAt = String(existingOrder?.trackingNotifiedAt || '');
+
+    const nextStatus = String(body.fulfillmentStatus ?? body.status ?? prevStatus).trim();
+    const nextTracking =
+      body.trackingNumber !== undefined ? String(body.trackingNumber).trim() : prevTracking;
+    const nextCarrier =
+      body.carrier !== undefined ? String(body.carrier).trim() : String(existingOrder?.carrier || '').trim();
+    const nextTrackingUrl =
+      body.trackingUrl !== undefined
+        ? String(body.trackingUrl).trim()
+        : String(existingOrder?.trackingUrl || '').trim();
+
+    const updatedOrder = {
+      ...(existingOrder || { id }),
+      id,
+      status: nextStatus,
+      fulfillmentStatus: nextStatus,
+      trackingNumber: nextTracking,
+      carrier: nextCarrier,
+      trackingUrl: nextTrackingUrl,
+      trackingUpdatedAt: new Date().toISOString(),
+    };
+
+    if (idx >= 0) {
+      storeDb.orders[idx] = updatedOrder;
+    } else if (body.orderSnapshot) {
+      storeDb.orders.unshift(updatedOrder);
+    }
+    saveStoreDatabase();
+
+    let notification: any = {
+      triggered: false,
+      sent: false,
+      skipped: true,
+      reason: 'Notification disabled',
+    };
+
+    if (body.sendNotification !== false) {
+      const triggerCheck = shouldSendServerFulfillmentEmail({
+        prevTracking,
+        nextTracking,
+        prevStatus,
+        nextStatus,
+        lastNotifiedStatus,
+        trackingNotifiedAt,
+        notifyOnDelivered: Boolean(body.notifyOnDelivered),
+        forceResend: Boolean(body.forceResend),
+      });
+
+      if (!triggerCheck.shouldSend) {
+        notification = {
+          triggered: false,
+          sent: false,
+          skipped: true,
+          reason: triggerCheck.reason,
+          lastNotifiedStatus: lastNotifiedStatus || undefined,
+          trackingNotifiedAt: trackingNotifiedAt || undefined,
+        };
+      } else {
+        const customerEmail = String(
+          body.customerEmail || updatedOrder.email || updatedOrder.customerInfo?.email || ''
+        ).trim();
+        if (!customerEmail || !customerEmail.includes('@')) {
+          notification = {
+            triggered: true,
+            sent: false,
+            error: 'Valid customer email not found on order',
+          };
+        } else {
+          try {
+            const emailPayload = buildOrderFulfillmentEmail({
+              ...updatedOrder,
+              email: customerEmail,
+              carrier: nextCarrier || 'Express Courier',
+            });
+            await sendOrderFulfillmentViaZohoEnv({
+              to: customerEmail,
+              subject: emailPayload.subject,
+              html: emailPayload.html,
+              text: emailPayload.text,
+            });
+            const notifiedAt = new Date().toISOString();
+            const notifiedStatus = nextStatus === 'Delivered' ? 'Delivered' : 'Shipped';
+            updatedOrder.lastNotifiedStatus = notifiedStatus;
+            updatedOrder.trackingNotifiedAt = notifiedAt;
+
+            const savedIdx = storeDb.orders.findIndex((o: any) => String(o.id) === id);
+            if (savedIdx >= 0) {
+              storeDb.orders[savedIdx] = updatedOrder;
+              saveStoreDatabase();
+            }
+
+            notification = {
+              triggered: true,
+              sent: true,
+              to: customerEmail,
+              lastNotifiedStatus: notifiedStatus,
+              trackingNotifiedAt: notifiedAt,
+            };
+          } catch (mailErr: any) {
+            notification = {
+              triggered: true,
+              sent: false,
+              to: customerEmail,
+              error: mailErr?.message || 'SMTP send failed',
+            };
+          }
+        }
+      }
+    }
+
+    res.json({ success: true, order: updatedOrder, notification });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to update order' });
   }
 });
 

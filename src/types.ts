@@ -173,10 +173,13 @@ export interface Order {
   total: number;
   currency: Currency;
   status: 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled';
+  fulfillmentStatus?: 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled';
   trackingNumber: string;
   carrier?: string;
   trackingUrl?: string;
   trackingUpdatedAt?: string;
+  lastNotifiedStatus?: string;
+  trackingNotifiedAt?: string;
   paymentMethod: 'card' | 'paypal' | 'applepay' | 'googlepay';
   paypalTransactionId?: string;
   applePayTransactionId?: string;

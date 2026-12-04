@@ -1,0 +1,357 @@
+import type { Product } from '../types';
+import {
+  extractAsinFromTextOrUrl,
+  getRememberedProductAmazonUrl,
+  normalizeAmazonUrlOrAsinInput,
+} from './productScraper';
+
+export const SUPPLIER_VAULT_STORAGE_KEY = 'supplier_vault';
+export const SUPPLIER_VAULT_SETTINGS_KEY = 'supplier_vault_settings';
+
+export interface SupplierVaultEntry {
+  product_id: string;
+  source_url: string;
+  supplier_price: number | null;
+  tax_fee_override_percent?: number | null;
+  extra_shipping_cost?: number | null;
+  source_platform?: string;
+  updated_at: string;
+}
+
+export interface SupplierVaultSettings {
+  globalTaxFeePercent: number;
+}
+
+export interface SupplierProfitCalculation {
+  hasCost: boolean;
+  sellingPrice: number;
+  supplierPrice: number | null;
+  effectiveTaxPct: number;
+  taxAmount: number;
+  extraShipping: number;
+  totalTaxAndFees: number;
+  netProfit: number | null;
+  marginPercent: number | null;
+}
+
+const DEFAULT_SETTINGS: SupplierVaultSettings = {
+  globalTaxFeePercent: 10,
+};
+
+export function normalizeExternalUrl(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^\/\/.+/.test(trimmed)) return `https:${trimmed}`;
+  if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  const asAmazon = normalizeAmazonUrlOrAsinInput(trimmed);
+  if (asAmazon) return asAmazon;
+  return trimmed;
+}
+
+export function detectPlatformBadgeFromUrl(rawUrl?: string | null, fallbackPlatform?: string): string {
+  const u = (rawUrl || '').toLowerCase();
+  if (u.includes('amazon.') || u.includes('amzn.to') || u.includes('a.co/')) return 'Amazon';
+  if (u.includes('ebay.')) return 'eBay';
+  if (u.includes('aliexpress.')) return 'AliExpress';
+  if (u.includes('alibaba.')) return 'Alibaba';
+  if (u.includes('temu.')) return 'Temu';
+  if (fallbackPlatform) {
+    const fp = fallbackPlatform.toLowerCase();
+    if (fp === 'amazon') return 'Amazon';
+    if (fp === 'ebay') return 'eBay';
+    if (fp === 'aliexpress') return 'AliExpress';
+    if (fp === 'alibaba') return 'Alibaba';
+    if (fp === 'temu') return 'Temu';
+  }
+  return u ? 'Supplier' : 'Unlinked';
+}
+
+export function resolveProductSourceUrlFallback(product: Partial<Product> | null | undefined): string {
+  if (!product) return '';
+  const p: any = product;
+  const remembered = p.id ? getRememberedProductAmazonUrl(p.id) : '';
+  const candidates: string[] = [
+    p.sourceUrl,
+    p.source_url,
+    p.metadata?.sourceUrl,
+    p.metadata?.source_url,
+    p.metadata?.amazonUrl,
+    p.metadata?.url,
+    remembered,
+  ].filter((v) => typeof v === 'string' && v.trim().length > 0);
+
+  for (const c of candidates) {
+    const norm = normalizeExternalUrl(c);
+    if (norm && /^https?:\/\//i.test(norm)) return norm;
+  }
+
+  // Fallback: check specs or description for ASIN or Amazon/eBay/Alibaba URL
+  const specsList = Array.isArray(p.specs) ? p.specs.map(String) : [];
+  const blocks = [
+    ...specsList,
+    typeof p.description === 'string' ? p.description : '',
+    typeof p.description_en === 'string' ? p.description_en : '',
+  ].filter(Boolean);
+
+  for (const block of blocks) {
+    const urlMatch = block.match(/https?:\/\/(?:www\.)?(?:amazon\.[a-z.]+|ebay\.[a-z.]+|aliexpress\.[a-z.]+|alibaba\.com|temu\.com)\/[^\s"'<>)]+/i);
+    if (urlMatch?.[0]) return urlMatch[0];
+    const asin = extractAsinFromTextOrUrl(block);
+    if (asin) return `https://www.amazon.com/dp/${asin}`;
+  }
+
+  return '';
+}
+
+export function loadSupplierVault(): Record<string, SupplierVaultEntry> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(SUPPLIER_VAULT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    const out: Record<string, SupplierVaultEntry> = {};
+
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (item && item.product_id) {
+          out[String(item.product_id)] = {
+            product_id: String(item.product_id),
+            source_url: typeof item.source_url === 'string' ? item.source_url : '',
+            supplier_price:
+              typeof item.supplier_price === 'number' && Number.isFinite(item.supplier_price)
+                ? item.supplier_price
+                : null,
+            tax_fee_override_percent:
+              typeof item.tax_fee_override_percent === 'number' && Number.isFinite(item.tax_fee_override_percent)
+                ? item.tax_fee_override_percent
+                : null,
+            extra_shipping_cost:
+              typeof item.extra_shipping_cost === 'number' && Number.isFinite(item.extra_shipping_cost)
+                ? item.extra_shipping_cost
+                : null,
+            source_platform: typeof item.source_platform === 'string' ? item.source_platform : undefined,
+            updated_at: typeof item.updated_at === 'string' ? item.updated_at : new Date().toISOString(),
+          };
+        }
+      }
+      return out;
+    }
+
+    if (parsed && typeof parsed === 'object') {
+      for (const [key, val] of Object.entries(parsed)) {
+        const entry: any = val;
+        if (entry && typeof entry === 'object') {
+          const pid = String(entry.product_id || key);
+          out[pid] = {
+            product_id: pid,
+            source_url: typeof entry.source_url === 'string' ? entry.source_url : '',
+            supplier_price:
+              typeof entry.supplier_price === 'number' && Number.isFinite(entry.supplier_price)
+                ? entry.supplier_price
+                : null,
+            tax_fee_override_percent:
+              typeof entry.tax_fee_override_percent === 'number' && Number.isFinite(entry.tax_fee_override_percent)
+                ? entry.tax_fee_override_percent
+                : null,
+            extra_shipping_cost:
+              typeof entry.extra_shipping_cost === 'number' && Number.isFinite(entry.extra_shipping_cost)
+                ? entry.extra_shipping_cost
+                : null,
+            source_platform: typeof entry.source_platform === 'string' ? entry.source_platform : undefined,
+            updated_at: typeof entry.updated_at === 'string' ? entry.updated_at : new Date().toISOString(),
+          };
+        }
+      }
+      return out;
+    }
+
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveSupplierVault(vault: Record<string, SupplierVaultEntry>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(SUPPLIER_VAULT_STORAGE_KEY, JSON.stringify(vault));
+  } catch (err) {
+    console.warn('Could not persist supplier_vault to localStorage:', err);
+  }
+}
+
+export function loadSupplierVaultSettings(): SupplierVaultSettings {
+  if (typeof window === 'undefined') return DEFAULT_SETTINGS;
+  try {
+    const raw = localStorage.getItem(SUPPLIER_VAULT_SETTINGS_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw);
+    const pct = Number(parsed?.globalTaxFeePercent);
+    return {
+      globalTaxFeePercent: Number.isFinite(pct) && pct >= 0 && pct <= 100 ? pct : DEFAULT_SETTINGS.globalTaxFeePercent,
+    };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+export function saveSupplierVaultSettings(settings: SupplierVaultSettings): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(SUPPLIER_VAULT_SETTINGS_KEY, JSON.stringify(settings));
+  } catch (err) {
+    console.warn('Could not persist supplier_vault_settings:', err);
+  }
+}
+
+export function syncProductsToSupplierVault(
+  products: Product[],
+  existingVault?: Record<string, SupplierVaultEntry>
+): { vault: Record<string, SupplierVaultEntry>; changed: boolean } {
+  const base = existingVault ? { ...existingVault } : loadSupplierVault();
+  let changed = false;
+  const nowIso = new Date().toISOString();
+
+  for (const prod of products) {
+    if (!prod || !prod.id) continue;
+    const pid = String(prod.id);
+    const current = base[pid];
+    const fallbackUrl = resolveProductSourceUrlFallback(prod);
+    const metaSupplierPrice =
+      typeof prod.metadata?.supplierPrice === 'number' && Number.isFinite(prod.metadata.supplierPrice)
+        ? prod.metadata.supplierPrice
+        : null;
+
+    if (!current) {
+      base[pid] = {
+        product_id: pid,
+        source_url: fallbackUrl,
+        supplier_price: metaSupplierPrice,
+        tax_fee_override_percent: null,
+        extra_shipping_cost: null,
+        source_platform: prod.sourcePlatform || prod.metadata?.sourcePlatform || undefined,
+        updated_at: nowIso,
+      };
+      changed = true;
+    } else {
+      let entryChanged = false;
+      const nextEntry = { ...current };
+      if (!nextEntry.source_url && fallbackUrl) {
+        nextEntry.source_url = fallbackUrl;
+        entryChanged = true;
+      }
+      if (
+        (nextEntry.supplier_price === null || nextEntry.supplier_price === undefined) &&
+        metaSupplierPrice !== null
+      ) {
+        nextEntry.supplier_price = metaSupplierPrice;
+        entryChanged = true;
+      }
+      if (!nextEntry.source_platform && (prod.sourcePlatform || prod.metadata?.sourcePlatform)) {
+        nextEntry.source_platform = prod.sourcePlatform || prod.metadata?.sourcePlatform;
+        entryChanged = true;
+      }
+      if (entryChanged) {
+        nextEntry.updated_at = nowIso;
+        base[pid] = nextEntry;
+        changed = true;
+      }
+    }
+  }
+
+  if (changed) {
+    saveSupplierVault(base);
+  }
+
+  return { vault: base, changed };
+}
+
+export function upsertSupplierVaultEntry(
+  productId: string,
+  patch: Partial<SupplierVaultEntry>,
+  existingVault?: Record<string, SupplierVaultEntry>
+): Record<string, SupplierVaultEntry> {
+  const base = existingVault ? { ...existingVault } : loadSupplierVault();
+  const prev = base[productId] || {
+    product_id: productId,
+    source_url: '',
+    supplier_price: null,
+    tax_fee_override_percent: null,
+    extra_shipping_cost: null,
+    updated_at: new Date().toISOString(),
+  };
+
+  const nextEntry: SupplierVaultEntry = {
+    ...prev,
+    ...patch,
+    product_id: productId,
+    updated_at: new Date().toISOString(),
+  };
+
+  const nextVault = {
+    ...base,
+    [productId]: nextEntry,
+  };
+  saveSupplierVault(nextVault);
+  return nextVault;
+}
+
+export function calculateSupplierProfit(params: {
+  sellingPrice: number;
+  supplierPrice: number | null | undefined;
+  globalTaxFeePercent: number;
+  taxFeeOverridePercent?: number | null;
+  extraShippingCost?: number | null;
+}): SupplierProfitCalculation {
+  const sellingPrice = Math.max(0, Number(params.sellingPrice) || 0);
+  const hasCost =
+    params.supplierPrice !== null &&
+    params.supplierPrice !== undefined &&
+    Number.isFinite(Number(params.supplierPrice));
+  const supplierPrice = hasCost ? Math.max(0, Number(params.supplierPrice)) : null;
+
+  const hasOverride =
+    params.taxFeeOverridePercent !== null &&
+    params.taxFeeOverridePercent !== undefined &&
+    Number.isFinite(Number(params.taxFeeOverridePercent));
+
+  const effectiveTaxPct = hasOverride
+    ? Math.max(0, Number(params.taxFeeOverridePercent))
+    : Math.max(0, Number(params.globalTaxFeePercent) || 0);
+
+  const taxAmount = Math.round(sellingPrice * (effectiveTaxPct / 100) * 100) / 100;
+  const extraShipping =
+    params.extraShippingCost !== null &&
+    params.extraShippingCost !== undefined &&
+    Number.isFinite(Number(params.extraShippingCost))
+      ? Math.max(0, Number(params.extraShippingCost))
+      : 0;
+
+  const totalTaxAndFees = Math.round((taxAmount + extraShipping) * 100) / 100;
+
+  const netProfit =
+    hasCost && supplierPrice !== null
+      ? Math.round((sellingPrice - supplierPrice - totalTaxAndFees) * 100) / 100
+      : null;
+
+  const marginPercent =
+    netProfit !== null && sellingPrice > 0
+      ? Math.round((netProfit / sellingPrice) * 1000) / 10
+      : null;
+
+  return {
+    hasCost,
+    sellingPrice,
+    supplierPrice,
+    effectiveTaxPct,
+    taxAmount,
+    extraShipping,
+    totalTaxAndFees,
+    netProfit,
+    marginPercent,
+  };
+}

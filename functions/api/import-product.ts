@@ -220,6 +220,12 @@ export async function onRequestPost(context: any) {
             title: stripAlibabaSuffix(String(preParsed.title || 'Imported Product')),
             category: String(preParsed.category || 'Electronics'),
             price: Number(preParsed.price) || 0,
+            supplierPrice:
+              typeof preParsed.supplierPrice === 'number' && preParsed.supplierPrice > 0
+                ? Number(preParsed.supplierPrice)
+                : Number(preParsed.price) > 0
+                ? Number(preParsed.price)
+                : undefined,
             origPrice: preParsed.origPrice ? Number(preParsed.origPrice) : undefined,
             currency: String(preParsed.currency || 'USD'),
             description: String(preParsed.description || ''),
@@ -245,7 +251,10 @@ export async function onRequestPost(context: any) {
         if (baseData.origPrice && baseData.origPrice > 0) {
           baseData.origPrice = convertToUsd(baseData.origPrice, baseData.currency);
         }
+        baseData.supplierPrice = baseData.price;
         baseData.currency = 'USD';
+      } else if (!baseData.supplierPrice && baseData.price > 0) {
+        baseData.supplierPrice = baseData.price;
       }
 
       if (platform === 'ebay') {
@@ -347,6 +356,9 @@ Context: ${contextText.slice(0, 4000)}`;
           }
           if (baseData.price <= 0 && typeof parsedAi.priceUsd === 'number' && parsedAi.priceUsd > 0) {
             baseData.price = Math.round(parsedAi.priceUsd * 100) / 100;
+            if (!baseData.supplierPrice) {
+              baseData.supplierPrice = baseData.price;
+            }
           }
           if (!baseData.origPrice && typeof parsedAi.origPriceUsd === 'number' && parsedAi.origPriceUsd > baseData.price) {
             baseData.origPrice = Math.round(parsedAi.origPriceUsd * 100) / 100;

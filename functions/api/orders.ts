@@ -1,3 +1,10 @@
+import {
+  ensureOrdersNotificationColumns,
+  getOrderCorsHeaders,
+  normalizeOrderRecord,
+  persistOrderUpdate,
+  verifyAdminRequest,
+} from '../_helpers/ordersDb';
 
 export interface EventContext<Env = any> {
   request: Request;
@@ -8,96 +15,102 @@ export interface EventContext<Env = any> {
 
 export type PagesFunction<Env = any> = (context: EventContext<Env>) => Promise<Response> | Response;
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Slug',
-  'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
-};
-
-function jsonResponse(data: any, status = 200) {
+function jsonResponse(data: any, status = 200, corsHeaders: Record<string, string> = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json',
-      ...CORS_HEADERS,
+      ...corsHeaders,
     },
   });
 }
 
 export const onRequest: PagesFunction<any> = async (context) => {
   const { request, env } = context;
+  const corsHeaders = getOrderCorsHeaders(request);
 
   if (request.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: CORS_HEADERS });
+    return new Response(null, { status: 204, headers: corsHeaders });
   }
 
   if (!env || !env.DB || typeof env.DB.prepare !== 'function') {
-    return jsonResponse({ success: false, error: 'Database connection unavailable' }, 500);
+    return jsonResponse({ success: false, error: 'Database connection unavailable' }, 500, corsHeaders);
   }
 
   try {
-    // GET: Fetch all orders with their items
+    // GET: Fetch all orders with their items (normalized cleanly)
     if (request.method === 'GET') {
-      const ordersRes = await env.DB.prepare('SELECT * FROM orders ORDER BY created_at DESC').all();
-      const orders = Array.isArray(ordersRes?.results) ? ordersRes.results : [];
-      
-      const orderItemsRes = await env.DB.prepare('SELECT * FROM order_items').all();
-      const orderItems = Array.isArray(orderItemsRes?.results) ? orderItemsRes.results : [];
+      const cols = await ensureOrdersNotificationColumns(env.DB);
+      let result: any[] = [];
 
-      const result = orders.map(order => ({
-        ...order,
-        items: orderItems.filter(item => item.order_id === order.id)
-      }));
+      if (cols.size > 0) {
+        const ordersRes = await env.DB.prepare('SELECT * FROM orders ORDER BY created_at DESC')
+          .all()
+          .catch(() => ({ results: [] }));
+        const orders = Array.isArray(ordersRes?.results) ? ordersRes.results : [];
 
-      return jsonResponse({ success: true, orders: result });
+        let orderItems: any[] = [];
+        try {
+          const orderItemsRes = await env.DB.prepare('SELECT * FROM order_items').all();
+          orderItems = Array.isArray(orderItemsRes?.results) ? orderItemsRes.results : [];
+        } catch {
+          orderItems = [];
+        }
+
+        result = orders.map((order: any) =>
+          normalizeOrderRecord(
+            order,
+            orderItems.filter((item: any) => String(item.order_id) === String(order.id))
+          )
+        );
+      }
+
+      if (result.length === 0) {
+        try {
+          const kvRow: any = await env.DB.prepare("SELECT value FROM store_kv WHERE key = 'orders'")
+            .first()
+            .catch(() => null);
+          if (kvRow?.value) {
+            const parsed = JSON.parse(kvRow.value);
+            if (Array.isArray(parsed)) {
+              result = parsed.map((o: any) => normalizeOrderRecord(o));
+            }
+          }
+        } catch {}
+      }
+
+      return jsonResponse({ success: true, orders: result }, 200, corsHeaders);
     }
 
-    // UPDATE: Update order status or tracking
+    // UPDATE: Update order status or tracking (when called directly on /api/orders/:id fallback)
     if (request.method === 'PUT' || request.method === 'POST') {
+      const isAdmin = await verifyAdminRequest(request, env);
+      if (!isAdmin) {
+        return jsonResponse({ success: false, error: 'Unauthorized' }, 403, corsHeaders);
+      }
+
       const url = new URL(request.url);
       const id = url.pathname.split('/').pop();
       const body = await request.json<any>().catch(() => null);
 
-      if (!id || !body) {
-        return jsonResponse({ success: false, error: 'Invalid request' }, 400);
+      if (!id || id === 'orders' || !body) {
+        return jsonResponse({ success: false, error: 'Invalid request' }, 400, corsHeaders);
       }
 
-      const updateFields: string[] = [];
-      const values: any[] = [];
+      await persistOrderUpdate(env.DB, id, {
+        status: body.status,
+        fulfillmentStatus: body.fulfillmentStatus ?? body.status,
+        trackingNumber: body.trackingNumber,
+        carrier: body.carrier,
+        trackingUrl: body.trackingUrl,
+      });
 
-      if (body.status) {
-        updateFields.push('status = ?');
-        values.push(body.status);
-      }
-      if (body.trackingNumber !== undefined) {
-        updateFields.push('tracking_number = ?');
-        values.push(body.trackingNumber);
-      }
-      if (body.carrier !== undefined) {
-        updateFields.push('carrier = ?');
-        values.push(body.carrier);
-      }
-      if (body.trackingUrl !== undefined) {
-        updateFields.push('tracking_url = ?');
-        values.push(body.trackingUrl);
-      }
-
-      if (updateFields.length === 0) {
-        return jsonResponse({ success: false, error: 'No fields to update' }, 400);
-      }
-
-      values.push(id);
-      await env.DB.prepare(`UPDATE orders SET ${updateFields.join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
-        .bind(...values)
-        .run();
-
-      return jsonResponse({ success: true });
+      return jsonResponse({ success: true }, 200, corsHeaders);
     }
 
-    return jsonResponse({ success: false, error: 'Method Not Allowed' }, 405);
+    return jsonResponse({ success: false, error: 'Method Not Allowed' }, 405, corsHeaders);
   } catch (err: any) {
-    return jsonResponse({ success: false, error: err.message }, 500);
+    return jsonResponse({ success: false, error: err.message }, 500, corsHeaders);
   }
 };
 
