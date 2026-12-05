@@ -186,6 +186,45 @@ export function saveSupplierVault(vault: Record<string, SupplierVaultEntry>): vo
   }
 }
 
+export async function fetchSupplierVaultFromCloud(adminHeaders: Record<string, string>): Promise<Record<string, SupplierVaultEntry> | null> {
+  if (typeof window === 'undefined') return null;
+  try {
+    const res = await fetch('/api/admin/supplier-vault', {
+      headers: { ...adminHeaders, 'Cache-Control': 'no-store' },
+    });
+    if (res.ok) {
+      const data = await res.json() as any;
+      if (data && data.success && data.vault && typeof data.vault === 'object') {
+        saveSupplierVault(data.vault);
+        return data.vault;
+      }
+    }
+  } catch (err) {
+    console.warn('[SupplierVault] Failed to fetch from D1 Cloud:', err);
+  }
+  return null;
+}
+
+export async function saveSupplierVaultToCloud(vault: Record<string, SupplierVaultEntry>, adminHeaders: Record<string, string>): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  saveSupplierVault(vault);
+  try {
+    const res = await fetch('/api/admin/supplier-vault', {
+      method: 'POST',
+      headers: { ...adminHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      body: JSON.stringify({ vaultEntries: Object.values(vault) }),
+    });
+    if (res.ok) {
+      const data = await res.json() as any;
+      return Boolean(data?.success);
+    }
+  } catch (err) {
+    console.warn('[SupplierVault] Failed to sync to D1 Cloud:', err);
+  }
+  return false;
+}
+
+
 export function loadSupplierVaultSettings(): SupplierVaultSettings {
   if (typeof window === 'undefined') return DEFAULT_SETTINGS;
   try {

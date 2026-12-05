@@ -1119,12 +1119,49 @@
         "2"
       ],
       "updatedAt": "2026-11-07T19:47:16.059Z"
+    },
+    "lashaarsiashvili@gmail.com": {
+      "cart": [
+        {
+          "product": {
+            "id": "prod-1789155706235-izasbyx",
+            "name": "Ember Temperature Control Smart Mug 2, 14 Oz - White",
+            "title": "Ember Temperature Control Smart Mug 2, 14 Oz - White",
+            "titleKa": "Ember Smart Mug 2 ჭკვიანი თერმო-ჭიქა 14 Oz - თეთრი",
+            "title_en": "Ember Temperature Control Smart Mug 2, 14 Oz - White",
+            "title_ka": null,
+            "description": "Designed for home or office, Ember Mug 2 allows you to set your exact drinking temperature (120°F - 145°F) with app control and 80-minute battery life.",
+            "descriptionKa": "ჭკვიანი თერმო-ჭიქა გაძლევთ საშუალებას დააყენოთ სასურველი ტემპერატურა (120°F - 145°F) მობილური აპლიკაციით. ელემენტის ხანგრძლივობა: 80 წუთი.",
+            "description_en": "Designed for home or office, Ember Mug 2 allows you to set your exact drinking temperature (120°F - 145°F) with app control and 80-minute battery life.",
+            "description_ka": "ჭკვიანი თერმო-ჭიქა გაძლევთ საშუალებას დააყენოთ სასურველი ტემპერატურა (120°F - 145°F) მობილური აპლიკაციით. ელემენტის ხანგრძლივობა: 80 წუთი.",
+            "price": 99.99,
+            "original_price": 129.99,
+            "origPrice": 129.99,
+            "category": "tech",
+            "stock": 10,
+            "badge": "New",
+            "image": "https://pub-27ddbcb3c0b9415685d441c14a264005.r2.dev/products/ember-temperature-control-smart-mug-2-14-1791736359184-8j2co.jpg",
+            "images": [
+              "https://pub-27ddbcb3c0b9415685d441c14a264005.r2.dev/products/ember-temperature-control-smart-mug-2-14-1791736359184-8j2co.jpg"
+            ],
+            "rating": 5,
+            "reviewsCount": 0,
+            "isDeal": true,
+            "created_at": "2026-10-09 16:47:20",
+            "updated_at": "2026-10-09 16:47:20",
+            "views": 11
+          },
+          "quantity": 1
+        }
+      ],
+      "wishlist": [],
+      "updatedAt": "2026-12-05T09:20:56.863Z"
     }
   },
   "users": {},
   "userProfiles": {},
   "userSessions": {},
-  "lastUpdated": "2026-11-12T19:22:14.869Z",
+  "lastUpdated": "2026-12-05T09:20:56.863Z",
   "dbVersion": "2026_v7_clean_real_catalog",
   "smtpConfig": {
     "host": "smtp.zoho.eu",

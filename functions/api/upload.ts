@@ -89,6 +89,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     if (contentType.includes('multipart/form-data')) {
       const formData = await request.formData();
       productTitle = (formData.get('title') as string) || (formData.get('name') as string) || '';
+      const rawPrefix = String((formData.get('folder') as string) || (formData.get('prefix') as string) || 'products').trim();
+      const cleanPrefix = rawPrefix === 'promo-videos' ? 'promo-videos' : 'products';
 
       const fileEntries = formData.getAll('files').concat(formData.getAll('file')).filter((f): f is File => f instanceof File && f.size > 0);
 
@@ -120,8 +122,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         const fileBuffer = new Uint8Array(arrayBuf);
 
         const { fileName } = generateCleanFileName(originalFilename, productTitle, mimeType);
-        const objectKey = `products/${fileName}`;
-        const publicUrl = `https://pub-27ddbcb3c0b9415685d441c14a264005.r2.dev/products/${fileName}`;
+        const objectKey = `${cleanPrefix}/${fileName}`;
+        const publicUrl = `https://pub-27ddbcb3c0b9415685d441c14a264005.r2.dev/${cleanPrefix}/${fileName}`;
 
         await r2Bucket.put(objectKey, fileBuffer, {
           httpMetadata: {

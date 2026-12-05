@@ -76,18 +76,56 @@ function jsonResponse(data: any, status = 200) {
   });
 }
 
-// Security Helper: Hash passwords on server using Web Crypto API (SHA-256)
-async function hashPasswordServer(password: string): Promise<string> {
-  if (!password) return '';
-  if (password.startsWith('h_') || (password.length === 64 && /^[0-9a-f]{64}$/i.test(password))) {
-    return password;
-  }
+// Security Helper: Hash passwords on server using Web Crypto API PBKDF2 (>=100,000 iterations, random salt)
+async function hashPasswordServer(password: string, existingSalt?: string): Promise<{ passwordHash: string; passwordSalt: string }> {
+  if (!password) return { passwordHash: '', passwordSalt: '' };
+  
   const encoder = new TextEncoder();
-  const data = encoder.encode(password + 'dbuy_security_hash_salt_2026_x89');
-  const hashBuffer = await crypto.subtle.digest('SHA-256', data);
-  const hashArray = Array.from(new Uint8Array(hashBuffer));
-  const hex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
-  return `h_${hex.substring(0, 16)}`;
+  let saltBytes: Uint8Array;
+  if (existingSalt) {
+    try {
+      saltBytes = Uint8Array.from(atob(existingSalt), c => c.charCodeAt(0));
+    } catch {
+      saltBytes = crypto.getRandomValues(new Uint8Array(16));
+    }
+  } else {
+    saltBytes = crypto.getRandomValues(new Uint8Array(16));
+  }
+  
+  const passwordKey = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(password),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits', 'deriveKey']
+  );
+
+  const derivedBits = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes,
+      iterations: 100000,
+      hash: 'SHA-256',
+    },
+    passwordKey,
+    256
+  );
+
+  const hashArray = Array.from(new Uint8Array(derivedBits));
+  const passwordHash = hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+  const passwordSalt = btoa(String.fromCharCode(...saltBytes));
+
+  return { passwordHash, passwordSalt };
+}
+
+async function verifyPasswordServer(password: string, storedHash: string, storedSalt: string): Promise<boolean> {
+  if (!password || !storedHash || !storedSalt) return false;
+  try {
+    const { passwordHash } = await hashPasswordServer(password, storedSalt);
+    return passwordHash === storedHash;
+  } catch {
+    return false;
+  }
 }
 
 // Security Helper: Data minimization & sensitive credential stripping
@@ -786,11 +824,15 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         const existing = registeredUsers[cleanEmail] || {};
         const finalProvider = authProvider || provider || existing.authProvider || existing.provider || 'email';
 
-        let finalPasswordHash = passwordHash || '';
-        if (!finalPasswordHash && reqBody.password) {
-          finalPasswordHash = await hashPasswordServer(reqBody.password);
-        } else if (finalPasswordHash) {
-          finalPasswordHash = await hashPasswordServer(finalPasswordHash);
+        let finalPasswordHash = existing.passwordHash || '';
+        let finalPasswordSalt = existing.passwordSalt || '';
+        if (reqBody.password) {
+          const hashed = await hashPasswordServer(reqBody.password, existing.passwordSalt);
+          finalPasswordHash = hashed.passwordHash;
+          finalPasswordSalt = hashed.passwordSalt;
+        } else if (passwordHash) {
+          finalPasswordHash = passwordHash;
+          finalPasswordSalt = passwordSalt || finalPasswordSalt;
         }
 
         const updatedUser = {
@@ -809,7 +851,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           updatedAt: new Date().toISOString(),
           role: (cleanEmail === 'lashaarsiashvili@gmail.com' || existing.role === 'admin') ? 'admin' : 'customer',
           passwordHash: finalPasswordHash,
-          passwordSalt: passwordSalt || existing.passwordSalt || '',
+          passwordSalt: finalPasswordSalt,
         };
 
         registeredUsers[cleanEmail] = updatedUser;

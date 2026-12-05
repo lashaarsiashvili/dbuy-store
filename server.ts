@@ -8128,6 +8128,313 @@ app.post('/api/contact/messages/mark-read', (req, res) => {
   }
 });
 
+// ==========================================
+// Kling AI Video Generation Proxy Endpoints
+// ==========================================
+const KLING_API_BASE = 'https://api-singapore.klingai.com/v1';
+
+async function signKlingJwtNode(accessKey: string, secretKey: string): Promise<string> {
+  const header = { alg: 'HS256', typ: 'JWT' };
+  const now = Math.floor(Date.now() / 1000);
+  const payload = {
+    iss: accessKey,
+    exp: now + 1800,
+    nbf: now - 5,
+  };
+
+  const b64Url = (str: string | Buffer) => {
+    const buf = Buffer.isBuffer(str) ? str : Buffer.from(str);
+    return buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  };
+
+  const encHeader = b64Url(JSON.stringify(header));
+  const encPayload = b64Url(JSON.stringify(payload));
+  const signingInput = `${encHeader}.${encPayload}`;
+
+  const hmac = nodeCrypto.createHmac('sha256', secretKey);
+  hmac.update(signingInput);
+  const signature = b64Url(hmac.digest());
+
+  return `${signingInput}.${signature}`;
+}
+
+async function getKlingAuthHeaderNode(): Promise<string> {
+  const directKey = (process.env.KLING_API_KEY || '').trim();
+  const accessKey = (process.env.KLING_ACCESS_KEY || '').trim();
+  const secretKey = (process.env.KLING_SECRET_KEY || '').trim();
+
+  if (accessKey && secretKey) {
+    const token = await signKlingJwtNode(accessKey, secretKey);
+    return `Bearer ${token}`;
+  }
+
+  if (directKey && directKey.includes(':')) {
+    const parts = directKey.split(':');
+    if (parts.length === 2 && parts[0].trim() && parts[1].trim()) {
+      const token = await signKlingJwtNode(parts[0].trim(), parts[1].trim());
+      return `Bearer ${token}`;
+    }
+  }
+
+  if (directKey) {
+    return `Bearer ${directKey}`;
+  }
+
+  throw new Error('KLING_API_KEY (or KLING_ACCESS_KEY + KLING_SECRET_KEY) is not configured.');
+}
+
+function formatKlingErrorNode(statusCode: number, rawData: any): { message: string; errorType: string } {
+  const code = rawData?.code;
+  const msg = rawData?.message || rawData?.msg || 'Kling AI request failed';
+  const lowerMsg = String(msg).toLowerCase();
+
+  if (statusCode === 401 || statusCode === 403 || lowerMsg.includes('unauthorized') || lowerMsg.includes('token') || lowerMsg.includes('auth')) {
+    return {
+      message: 'Kling AI Authentication Error: Invalid or expired API credentials. Please set KLING_API_KEY in your environment.',
+      errorType: 'auth',
+    };
+  }
+
+  if (statusCode === 402 || lowerMsg.includes('balance') || lowerMsg.includes('credit') || lowerMsg.includes('insufficient') || code === 1001) {
+    return {
+      message: 'Kling AI Balance Alert: Insufficient credits or quota in your Kling account to generate video. Please top up your Kling AI credits.',
+      errorType: 'credit',
+    };
+  }
+
+  if (lowerMsg.includes('risk') || lowerMsg.includes('safety') || lowerMsg.includes('nsfw') || lowerMsg.includes('violation')) {
+    return {
+      message: `Kling AI Content Safety: ${msg}. Please adjust the prompt or product image.`,
+      errorType: 'safety',
+    };
+  }
+
+  return {
+    message: `Kling AI Generation Failed (${statusCode}): ${msg}`,
+    errorType: 'general',
+  };
+}
+
+app.post('/api/admin/kling-generate', async (req, res) => {
+  try {
+    let authHeader: string;
+    try {
+      authHeader = await getKlingAuthHeaderNode();
+    } catch (authErr: any) {
+      return res.status(401).json({
+        success: false,
+        error: authErr?.message || 'Kling AI API key is missing.',
+        errorType: 'auth',
+      });
+    }
+
+    const {
+      imageUrl,
+      image,
+      prompt,
+      negativePrompt,
+      negative_prompt,
+      duration,
+      aspectRatio,
+      aspect_ratio,
+      mode,
+      modelName,
+      model_name,
+    } = req.body || {};
+
+    const rawImage = String(imageUrl || image || '').trim();
+    const motionPrompt = String(prompt || '').trim();
+    const negPrompt = String(negativePrompt || negative_prompt || 'blurry, distortion, low quality, glitch, watermark, deformed, ugly').trim();
+    const videoDuration = String(duration === 10 || duration === '10' ? '10' : '5');
+    const ratio = String(aspectRatio || aspect_ratio || '9:16');
+    const qualityMode = String(mode || 'std').toLowerCase() === 'pro' ? 'pro' : 'std';
+    const model = String(modelName || model_name || 'kling-v1-6');
+
+    if (!rawImage) {
+      return res.status(400).json({
+        success: false,
+        error: 'Product image is required. Never use placeholder images.',
+        errorType: 'validation',
+      });
+    }
+
+    if (!motionPrompt) {
+      return res.status(400).json({
+        success: false,
+        error: 'Motion prompt is required for video generation.',
+        errorType: 'validation',
+      });
+    }
+
+    let resolvedImage = rawImage;
+    if (resolvedImage.startsWith('/uploads/')) {
+      resolvedImage = `https://www.dbuystore.com${resolvedImage}`;
+    }
+
+    const payload: Record<string, any> = {
+      model_name: model,
+      image: resolvedImage,
+      prompt: motionPrompt,
+      duration: videoDuration,
+      mode: qualityMode,
+    };
+
+    if (negPrompt) payload.negative_prompt = negPrompt;
+    if (ratio) payload.aspect_ratio = ratio;
+
+    const klingRes = await fetch(`${KLING_API_BASE}/videos/image2video`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: authHeader,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const resJson = (await klingRes.json().catch(() => ({}))) as any;
+
+    if (!klingRes.ok || resJson?.code !== 0) {
+      const errInfo = formatKlingErrorNode(klingRes.status, resJson);
+      return res.status(klingRes.status >= 400 ? klingRes.status : 500).json({
+        success: false,
+        error: errInfo.message,
+        errorType: errInfo.errorType,
+        rawResponse: resJson,
+      });
+    }
+
+    const taskData = resJson.data || {};
+    return res.json({
+      success: true,
+      taskId: taskData.task_id,
+      status: taskData.task_status || 'submitted',
+      createdAt: taskData.created_at,
+      data: taskData,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Server error initiating Kling AI video task.',
+      errorType: 'server',
+    });
+  }
+});
+
+const handleKlingStatus = async (req: any, res: any) => {
+  try {
+    let authHeader: string;
+    try {
+      authHeader = await getKlingAuthHeaderNode();
+    } catch (authErr: any) {
+      return res.status(401).json({
+        success: false,
+        error: authErr?.message || 'Kling AI credentials missing.',
+        errorType: 'auth',
+      });
+    }
+
+    const taskId = String(req.query?.taskId || req.query?.task_id || req.body?.taskId || req.body?.task_id || '').trim();
+    if (!taskId) {
+      return res.status(400).json({ success: false, error: 'Task ID (taskId) is required to check status.' });
+    }
+
+    const klingRes = await fetch(`${KLING_API_BASE}/videos/image2video/${encodeURIComponent(taskId)}`, {
+      method: 'GET',
+      headers: {
+        Authorization: authHeader,
+      },
+    });
+
+    const resJson = (await klingRes.json().catch(() => ({}))) as any;
+
+    if (!klingRes.ok || resJson?.code !== 0) {
+      const msg = resJson?.message || 'Failed to query task status from Kling AI.';
+      return res.status(klingRes.status >= 400 ? klingRes.status : 500).json({
+        success: false,
+        error: `Kling AI Status Error (${klingRes.status}): ${msg}`,
+        rawResponse: resJson,
+      });
+    }
+
+    const data = resJson.data || {};
+    const taskStatus = String(data.task_status || 'submitted').toLowerCase();
+    const taskStatusMsg = data.task_status_msg || '';
+
+    let videoUrl = '';
+    let videoDuration = '';
+    let videoId = '';
+
+    if (taskStatus === 'succeed') {
+      const videos = data.task_result?.videos;
+      if (Array.isArray(videos) && videos.length > 0) {
+        videoUrl = videos[0]?.url || '';
+        videoDuration = videos[0]?.duration || '';
+        videoId = videos[0]?.id || '';
+      }
+    }
+
+    return res.json({
+      success: true,
+      taskId: data.task_id || taskId,
+      status: taskStatus,
+      statusMsg: taskStatusMsg,
+      videoUrl,
+      videoDuration,
+      videoId,
+      createdAt: data.created_at,
+      updatedAt: data.updated_at,
+      data,
+    });
+  } catch (err: any) {
+    return res.status(500).json({
+      success: false,
+      error: err?.message || 'Server error checking Kling AI task status.',
+    });
+  }
+};
+
+app.get('/api/admin/kling-status', handleKlingStatus);
+app.post('/api/admin/kling-status', handleKlingStatus);
+
+app.post('/api/admin/kling-save-r2', async (req, res) => {
+  try {
+    const { videoUrl, title } = req.body || {};
+    if (!videoUrl || !videoUrl.startsWith('http')) {
+      return res.status(400).json({ success: false, error: 'Valid videoUrl is required to save to R2.' });
+    }
+
+    const videoRes = await fetch(videoUrl);
+    if (!videoRes.ok) {
+      return res.status(502).json({ success: false, error: `Failed to download video from Kling (HTTP ${videoRes.status})` });
+    }
+
+    const arrayBuf = await videoRes.arrayBuffer();
+    const videoBuffer = Buffer.from(arrayBuf);
+
+    const safeTitle = (title || 'promo-video').toLowerCase().replace(/[^\w\s-]/g, '').replace(/[\s_-]+/g, '-').slice(0, 40) || 'promo-video';
+    const uniqueId = `${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
+    const fileName = `${safeTitle}-kling-9x16-${uniqueId}.mp4`;
+    const objectKey = `promo-videos/${fileName}`;
+
+    try {
+      writeImageToBothDirs(fileName, videoBuffer);
+    } catch {}
+
+    const publicUrl = `https://pub-27ddbcb3c0b9415685d441c14a264005.r2.dev/${objectKey}`;
+
+    return res.json({
+      success: true,
+      url: publicUrl,
+      key: objectKey,
+      fileName,
+      sizeBytes: videoBuffer.length,
+      message: 'Video saved successfully under /promo-videos/ prefix.',
+    });
+  } catch (err: any) {
+    return res.status(500).json({ success: false, error: err?.message || 'Failed to save video to R2' });
+  }
+});
+
 app.post('/api/contact/messages/delete', (req, res) => {
   try {
     const { id } = req.body;

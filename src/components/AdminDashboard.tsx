@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useStore, generateProductSlug } from '../context/StoreContext';
 import { GeminiChat } from './GeminiChat';
 import { smartApiFetch } from '../lib/api';
@@ -26,6 +26,8 @@ import {
   normalizeExternalUrl,
   getSmartSupplierLink,
   getItemSmartSupplierLink,
+  fetchSupplierVaultFromCloud,
+  saveSupplierVaultToCloud,
 } from '../utils/supplierVault';
 import {
   ScrapedProductData,
@@ -115,6 +117,7 @@ import {
 } from 'lucide-react';
 import { SocialShareModal } from './SocialShareModal';
 import { YouTubeShortsModal } from './YouTubeShortsModal';
+import { KlingAiVideoStudio } from './KlingAiVideoStudio';
 import { YouTubeShortsLogo } from './YouTubeLogo';
 import { formatInstagramUrl, getInstagramHandle } from '../utils/instagram';
 import { InstagramOriginalLogo } from './InstagramLogo';
@@ -243,7 +246,7 @@ export const AdminDashboard: React.FC = () => {
   }, [inspectingUser?.email]);
 
   // Tabs
-  const [activeTab, setActiveTab] = useState<'homepage' | 'analytics' | 'products' | 'billboards' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault'>('homepage');
+  const [activeTab, setActiveTab] = useState<'homepage' | 'analytics' | 'products' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault'>('homepage');
 
   // Supplier Vault & Net Profit Calculator State (Frontend localStorage isolated from D1/R2)
   const [supplierVault, setSupplierVault] = useState<Record<string, SupplierVaultEntry>>(() => loadSupplierVault());
@@ -257,14 +260,36 @@ export const AdminDashboard: React.FC = () => {
     });
   }, [products]);
 
+  const adminHeaders = useMemo(() => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Admin-Slug': adminSecretSlug || 'dashboard',
+    };
+    const token = typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') : '';
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    return headers;
+  }, [adminSecretSlug]);
+
+  useEffect(() => {
+    fetchSupplierVaultFromCloud(adminHeaders).then((cloudVault) => {
+      if (cloudVault && Object.keys(cloudVault).length > 0) {
+        setSupplierVault(cloudVault);
+      }
+    });
+  }, [adminSecretSlug]);
+
   const handleGlobalTaxFeePercentChange = useCallback((pct: number) => {
     setGlobalTaxFeePercent(pct);
     saveSupplierVaultSettings({ globalTaxFeePercent: pct });
   }, []);
 
   const handleUpdateSupplierVaultEntry = useCallback((productId: string, patch: Partial<SupplierVaultEntry>) => {
-    setSupplierVault((prev) => upsertSupplierVaultEntry(productId, patch, prev));
-  }, []);
+    setSupplierVault((prev) => {
+      const next = upsertSupplierVaultEntry(productId, patch, prev);
+      saveSupplierVaultToCloud(next, adminHeaders);
+      return next;
+    });
+  }, [adminHeaders]);
 
   const handleJumpToSupplierVault = useCallback((productId: string) => {
     setHighlightedVaultProductId(productId);
@@ -521,6 +546,15 @@ export const AdminDashboard: React.FC = () => {
   const handleOpenYouTubeShorts = (prod: Product) => {
     setYoutubeShortsProduct(prod);
     setIsYouTubeShortsOpen(true);
+  };
+
+  // Kling AI Video Studio Modal
+  const [klingStudioProduct, setKlingStudioProduct] = useState<Product | null>(null);
+  const [isKlingStudioOpen, setIsKlingStudioOpen] = useState(false);
+
+  const handleOpenKlingStudio = (prod?: Product | null) => {
+    setKlingStudioProduct(prod || null);
+    setIsKlingStudioOpen(true);
   };
 
   // Dedicated "Import Reviews" Flow & Compact Modal State (Strictly Reviews Only)
@@ -3055,23 +3089,6 @@ export const AdminDashboard: React.FC = () => {
           </button>
 
           <button
-            onClick={() => setActiveTab('billboards')}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
-              activeTab === 'billboards'
-                ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-400 shadow-sm border border-slate-200/80 dark:border-slate-700'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:text-white dark:hover:text-slate-100 hover:bg-white/50 dark:hover:bg-slate-800/50'
-            }`}
-          >
-            <Layers className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-            <span>{isKa ? 'ბილბორდები & ბანერები' : 'Billboards & Banners'}</span>
-            <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
-              activeTab === 'billboards' ? 'bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-300' : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
-            }`}>
-              {billboards.length}
-            </span>
-          </button>
-
-          <button
             onClick={() => setActiveTab('theme')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
               activeTab === 'theme'
@@ -3329,6 +3346,15 @@ export const AdminDashboard: React.FC = () => {
 
                 {/* Right Action Buttons */}
                 <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => handleOpenKlingStudio(null)}
+                    className="px-3 py-2 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-pink-600 hover:opacity-95 text-white text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-all cursor-pointer"
+                    title={isKa ? 'Kling AI 9:16 ვიდეო სტუდია' : 'Kling AI 9:16 Video Studio'}
+                  >
+                    <Video className="w-3.5 h-3.5 text-amber-300" />
+                    <span>{isKa ? 'Kling AI ვიდეო' : 'Kling AI Video'}</span>
+                  </button>
+
                   <button
                     onClick={() => setIsImportModalOpen(true)}
                     className="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold flex items-center space-x-1.5 transition-colors cursor-pointer"
@@ -3599,6 +3625,14 @@ export const AdminDashboard: React.FC = () => {
                               >
                                 <YouTubeShortsLogo size="xs" showHoverEffect={false} />
                                 <span className="hidden xl:inline">Shorts</span>
+                              </button>
+                              <button
+                                onClick={() => handleOpenKlingStudio(prod)}
+                                className="px-2 py-1 rounded-lg text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950/40 hover:bg-purple-100 dark:hover:bg-purple-900/60 transition-colors cursor-pointer inline-flex items-center gap-1 text-[11px] font-bold"
+                                title={isKa ? 'Kling AI 9:16 ვიდეო გენერატორი' : 'Generate 9:16 Video with Kling AI'}
+                              >
+                                <Video className="w-3.5 h-3.5" />
+                                <span className="hidden xl:inline">Kling AI</span>
                               </button>
                               <button
                                 onClick={() => handleOpenEditProduct(prod)}
@@ -6427,6 +6461,15 @@ export const AdminDashboard: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    onClick={() => handleOpenKlingStudio(editingProduct)}
+                    className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-pink-600 hover:opacity-95 text-white text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-all cursor-pointer"
+                    title={isKa ? 'Kling AI 9:16 ვიდეო გენერატორი' : 'Generate 9:16 Video with Kling AI'}
+                  >
+                    <Video className="w-3.5 h-3.5 text-amber-300" />
+                    <span>Kling AI Video</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleImportReviewsButtonClick(editingProduct)}
                     disabled={isAutoFetchingProductReviews}
                     className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:opacity-95 disabled:opacity-60 text-white text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-all cursor-pointer"
@@ -7839,6 +7882,46 @@ export const AdminDashboard: React.FC = () => {
         }}
         isKa={isKa}
       />
+
+      {/* Kling AI Video Studio Modal */}
+      {isKlingStudioOpen && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="relative w-full max-w-5xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-850/50 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-purple-600 via-indigo-600 to-pink-500 flex items-center justify-center text-white shadow-xs shrink-0">
+                  <Video className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+                    {isKa ? 'Kling AI ვიდეო სტუდია' : 'Kling AI Video Studio'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {isKa
+                      ? '9:16 ვერტიკალური ვიდეოს გენერირება Cloudflare R2 ინტეგრაციით'
+                      : 'Generate 9:16 vertical short videos directly from genuine product photos'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsKlingStudioOpen(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                title={isKa ? 'დახურვა' : 'Close'}
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto">
+              <KlingAiVideoStudio
+                initialProduct={klingStudioProduct}
+                onClose={() => setIsKlingStudioOpen(false)}
+                isKa={isKa}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Compact "Import Reviews" Modal (Extracts ONLY Amazon Reviews & Attaches Strictly to Product ID) */}
       {isImportReviewsModalOpen && importReviewsProduct && (

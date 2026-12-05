@@ -1,5 +1,11 @@
 /*
   Cache-Control: no-cache, no-store, must-revalidate
+  Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: DENY
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-XSS-Protection: 1; mode=block
+  Content-Security-Policy: default-src 'self' https: data: blob: 'unsafe-inline' 'unsafe-eval'; connect-src 'self' https: wss:; img-src 'self' https: data: blob:; style-src 'self' https: 'unsafe-inline'; font-src 'self' https: data:; frame-src 'self' https://www.paypal.com https://www.sandbox.paypal.com https://pay.google.com https://applepay.apple.com;
 
 /index.html
   Cache-Control: no-cache, no-store, must-revalidate

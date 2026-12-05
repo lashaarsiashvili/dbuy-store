@@ -23,6 +23,7 @@ import {
 import { YouTubeShortsLogo } from './YouTubeLogo';
 import { CommercialVideoStudio } from './CommercialVideoStudio';
 import { ProVeoCommercialTab } from './ProVeoCommercialTab';
+import { KlingAiVideoStudio } from './KlingAiVideoStudio';
 import {
   GeneratedCoverResult,
   renderHighCtrProductCover,
@@ -44,7 +45,7 @@ import {
 } from '../utils/youtubeApi';
 import { PromoVideoGenerationResult } from '../utils/tiktokVideoGenerator';
 
-type ShortsStudioTab = 'standard' | 'pro_veo' | 'cover';
+type ShortsStudioTab = 'standard' | 'pro_veo' | 'kling_ai' | 'cover';
 
 interface YouTubeShortsModalProps {
   isOpen: boolean;
@@ -660,15 +661,15 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
             </div>
           </div>
 
-          {/* Unified 3-Mode Studio Switcher */}
-          <div className="grid grid-cols-1 sm:grid-cols-3 p-1.5 bg-slate-100 dark:bg-slate-800/90 rounded-2xl gap-1.5 border border-slate-200 dark:border-slate-700/70">
+          {/* Unified 4-Mode Studio Switcher */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 p-1.5 bg-slate-100 dark:bg-slate-800/90 rounded-2xl gap-1.5 border border-slate-200 dark:border-slate-700/70">
             <button
               type="button"
               onClick={() => {
                 setStudioTab('standard');
                 setStatusAlert(null);
               }}
-              className={`py-2.5 px-3 rounded-xl font-bold text-xs flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
+              className={`py-2 px-2.5 rounded-xl font-bold text-xs flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
                 studioTab === 'standard'
                   ? 'bg-gradient-to-r from-[#FF0000] via-[#F97316] to-[#EF4444] text-white shadow-md font-extrabold'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
@@ -676,9 +677,9 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
             >
               <span className="flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5 shrink-0" />
-                <span>Mode 1: Standard Short</span>
+                <span>Mode 1: Standard</span>
               </span>
-              <span className="text-[10px] opacity-85 font-medium">Fast 9:16 Slideshow + Synced Captions</span>
+              <span className="text-[10px] opacity-85 font-medium truncate max-w-full">Slideshow + Captions</span>
             </button>
 
             <button
@@ -687,7 +688,7 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
                 setStudioTab('pro_veo');
                 setStatusAlert(null);
               }}
-              className={`py-2.5 px-3 rounded-xl font-bold text-xs flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
+              className={`py-2 px-2.5 rounded-xl font-bold text-xs flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
                 studioTab === 'pro_veo'
                   ? 'bg-gradient-to-r from-rose-600 via-red-600 to-amber-600 text-white shadow-md font-extrabold'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
@@ -695,9 +696,28 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
             >
               <span className="flex items-center gap-1.5">
                 <Film className="w-3.5 h-3.5 shrink-0" />
-                <span>Mode 2: Pro AI Commercial</span>
+                <span>Mode 2: Google Veo</span>
               </span>
-              <span className="text-[10px] opacity-85 font-medium">Real Veo Video + AI Voice + Music (≤15s)</span>
+              <span className="text-[10px] opacity-85 font-medium truncate max-w-full">Veo Video + Voice</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setStudioTab('kling_ai');
+                setStatusAlert(null);
+              }}
+              className={`py-2 px-2.5 rounded-xl font-bold text-xs flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
+                studioTab === 'kling_ai'
+                  ? 'bg-gradient-to-r from-purple-600 via-indigo-600 to-pink-600 text-white shadow-md font-extrabold'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-1.5">
+                <Video className="w-3.5 h-3.5 shrink-0" />
+                <span>Mode 3: Kling AI</span>
+              </span>
+              <span className="text-[10px] opacity-85 font-medium truncate max-w-full">9:16 Video (5s/10s)</span>
             </button>
 
             <button
@@ -706,7 +726,7 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
                 setStudioTab('cover');
                 setStatusAlert(null);
               }}
-              className={`py-2.5 px-3 rounded-xl font-bold text-xs flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
+              className={`py-2 px-2.5 rounded-xl font-bold text-xs flex flex-col items-center justify-center text-center transition-all cursor-pointer ${
                 studioTab === 'cover'
                   ? 'bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md font-extrabold'
                   : 'text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
@@ -714,9 +734,9 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
             >
               <span className="flex items-center gap-1.5">
                 <ImageIcon className="w-3.5 h-3.5 shrink-0" />
-                <span>Mode 3: Cover / Thumbnail</span>
+                <span>Mode 4: Cover</span>
               </span>
-              <span className="text-[10px] opacity-85 font-medium">High-CTR 9:16 Shorts & 16:9 YouTube</span>
+              <span className="text-[10px] opacity-85 font-medium truncate max-w-full">High-CTR Thumbnail</span>
             </button>
           </div>
 
@@ -746,7 +766,28 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
             />
           )}
 
-          {/* Mode 3: High-CTR Cover / Thumbnail Generator */}
+          {/* Mode 3: Kling AI 9:16 Promotional Video */}
+          {studioTab === 'kling_ai' && (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden">
+              <KlingAiVideoStudio
+                initialProduct={product}
+                isKa={isKa}
+                onVideoGenerated={async ({ videoUrl }) => {
+                  try {
+                    const resp = await fetch(videoUrl);
+                    const blob = await resp.blob();
+                    const file = new File([blob], `kling-${product?.id || 'promo'}-9x16.mp4`, { type: 'video/mp4' });
+                    handleSelectVideoFile(file);
+                  } catch {
+                    setVideoPreviewUrl(videoUrl);
+                    setGeneratedByStudio(true);
+                  }
+                }}
+              />
+            </div>
+          )}
+
+          {/* Mode 4: High-CTR Cover / Thumbnail Generator */}
           {studioTab === 'cover' && (
             <YouTubeThumbnailGenerator
               embeddedProduct={product}
