@@ -1,4 +1,5 @@
 import express from 'express';
+import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import dns from 'dns';
@@ -10267,15 +10268,47 @@ async function setupFrontend() {
     return;
   }
 
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const isHmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+        hmr: isHmrDisabled ? false : { server: httpServer },
       },
       appType: 'spa',
     });
+
+    if (isHmrDisabled) {
+      app.get('/@vite/client', async (_req, res, next) => {
+        try {
+          const transformed = await vite.transformRequest('/@vite/client');
+          if (!transformed?.code) {
+            return next();
+          }
+          const patched = transformed.code
+            .replace(
+              'ws.send(JSON.stringify(data));',
+              'if (ws && ws.readyState === 1) { ws.send(JSON.stringify(data)); }'
+            )
+            .replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              '/* HMR disabled: WebSocket transport suppressed */'
+            );
+          res.setHeader('Content-Type', 'text/javascript; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          if (transformed.etag) {
+            res.setHeader('ETag', transformed.etag);
+          }
+          res.send(patched);
+        } catch {
+          next();
+        }
+      });
+    }
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
@@ -10291,11 +10324,11 @@ async function setupFrontend() {
     });
   }
 
-  const server = app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`DBUY Store server running at http://0.0.0.0:${PORT}`);
   });
 
-  server.on('error', (err: any) => {
+  httpServer.on('error', (err: any) => {
     console.error(`[SERVER-ERROR] Express server error on port ${PORT}:`, err?.message || err);
   });
 }
