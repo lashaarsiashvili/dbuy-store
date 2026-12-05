@@ -11,6 +11,10 @@ import {
   renderProMotionCommercialVideo,
   prepareProductImagesForAi,
 } from './motionGraphicsCompositor';
+import {
+  enforceShortVoiceoverScript,
+  SUBSCRIBE_CTA_VOICEOVER,
+} from './videoPromptOptimizer';
 
 export interface YouTubeAdPlan {
   dominantColors: {
@@ -186,7 +190,14 @@ export async function requestYouTubeAdPlan(
         ratingScore: Number(plan.ratingScore) || 4.9,
         ratingReviewCount: Number(plan.ratingReviewCount) || 1280,
         scenes: Array.isArray(plan.scenes) ? plan.scenes : [],
-        fullVoiceoverScript: plan.fullVoiceoverScript || '',
+        fullVoiceoverScript: enforceShortVoiceoverScript(
+          String(plan.fullVoiceoverScript || ''),
+          {
+            title: product.title,
+            description: product.description,
+            features: extractedFeatures,
+          }
+        ),
         youtubeTitle: plan.youtubeTitle || `${product.title} — Official Commercial ⚡ #Shorts`,
         youtubeDescription,
         youtubeTags: Array.isArray(plan.youtubeTags) ? plan.youtubeTags : ['dbuy', 'shorts', 'tech'],
@@ -224,7 +235,7 @@ export async function requestYouTubeAdPlan(
     ),
     youtubeTags: ['dbuy', 'dbuystore', 'tech', 'gadgets', 'shorts', 'review', 'shopping'],
     ctaText: 'Shop Now at DBUYStore.com',
-    fullVoiceoverScript: `Upgrade your daily setup with ${product.title.slice(0, 35)}. Engineered with ${f1.slice(0, 40)} for peak performance. Grab yours now at DBUY Store for only ${priceDisplay}.`,
+    fullVoiceoverScript: `Upgrade your daily setup with ${product.title.slice(0, 35)}. Engineered with ${f1.slice(0, 40)} for peak performance. ${SUBSCRIBE_CTA_VOICEOVER}`,
     scenes: [
       {
         sceneNumber: 1,
@@ -277,7 +288,7 @@ export async function requestYouTubeAdPlan(
         subheadline: `Now available for ${priceDisplay} at DBUY Store`,
         calloutBadge: discountTag,
         specDetail: 'Free Worldwide Shipping Available',
-        voiceoverLine: `Grab yours now at DBUY Store for only ${priceDisplay}.`,
+        voiceoverLine: SUBSCRIBE_CTA_VOICEOVER,
         visualPrompt: 'Closing showcase with price tag and official store badge',
         negativePrompt: '',
         cameraMotion: 'zoom_punch',

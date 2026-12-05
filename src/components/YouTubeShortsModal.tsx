@@ -362,7 +362,7 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
         : result.engineUsed === 'google-veo'
         ? 'Google Veo AI'
         : 'AI';
-    const outroSuffix = result.hasBrandedOutro ? ' + 2.5s DBuy Outro' : '';
+    const outroSuffix = result.hasBrandedOutro ? ' + 3s DBuy Outro' : '';
     const formatExt = result.file.type.includes('webm') ? 'WebM' : 'MP4';
     setStatusAlert({
       type: 'success',
@@ -827,9 +827,11 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
                 <div
-                  className={`sm:col-span-5 rounded-xl overflow-hidden bg-black ${
-                    generatedMeta?.aspectRatio === '16:9' ? 'aspect-video' : 'aspect-[9/16] max-h-64'
-                  } mx-auto w-full flex items-center justify-center border border-slate-700`}
+                  className={`sm:col-span-5 rounded-xl overflow-hidden ${
+                    generatedMeta?.aspectRatio === '16:9'
+                      ? 'aspect-video w-full mx-auto bg-black'
+                      : 'aspect-[9/16] w-full max-w-[360px] mx-auto bg-black'
+                  } flex items-center justify-center border border-slate-700`}
                 >
                   {videoPreviewUrl ? (
                     <video
@@ -852,7 +854,11 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
                           message: 'Unable to decode video preview in browser. Try regenerating or downloading the MP4.',
                         });
                       }}
-                      className="w-full h-full object-contain"
+                      className={
+                        generatedMeta?.aspectRatio === '16:9'
+                          ? 'w-full h-full object-contain'
+                          : 'aspect-[9/16] w-full max-w-[360px] mx-auto object-cover bg-black'
+                      }
                     />
                   ) : (
                     <Play className="w-8 h-8 text-slate-500" />
@@ -870,7 +876,7 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
                           : 'AI Commercial'}{' '}
                         {generatedMeta?.aspectRatio || '9:16'}
                         {generatedMeta?.hasVoiceover ? ' · Voiceover + Auto-Duck Beat' : ''}
-                        {generatedMeta?.hasBrandedOutro ? ' + 2.5s DBuy Outro' : ''}
+                        {generatedMeta?.hasBrandedOutro ? ' + 3s DBuy Outro' : ''}
                       </span>
                     </span>
                   )}

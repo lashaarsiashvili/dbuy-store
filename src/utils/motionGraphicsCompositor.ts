@@ -23,9 +23,13 @@ import {
   isBrowserSpeechSynthesisSupported,
   stopBrowserSpeechSynthesis,
 } from './tiktokVideoGenerator';
-import { extractProductCutout, render1080x19203dStageScene } from './product3dStageRenderer';
+import {
+  drawPromoVideoFrame,
+  extractProductCutout,
+  render1080x19203dStageScene,
+} from './product3dStageRenderer';
 
-export const DBUY_OUTRO_DURATION_SEC = 2.5;
+export const DBUY_OUTRO_DURATION_SEC = 3.0;
 const TARGET_FPS = 60;
 const SAMPLE_RATE = 44100;
 const CHANNELS = 2;
@@ -2558,11 +2562,11 @@ export async function renderProMotionCommercialVideo(
   const targetWidth =
     aspectRatio === '16:9'
       ? resolution === '1080p' ? 1920 : 1280
-      : resolution === '1080p' ? 1080 : 720;
+      : 1080;
   const targetHeight =
     aspectRatio === '16:9'
       ? resolution === '1080p' ? 1080 : 720
-      : resolution === '1080p' ? 1920 : 1280;
+      : 1920;
 
   const bpmMap: Record<CommercialMusicMood, number> = {
     upbeat_tech: 118,
@@ -2622,8 +2626,8 @@ export async function renderProMotionCommercialVideo(
     progressPct: 24,
     message: 'Mixing Voiceover & 17% Auto-Ducked Beat + Transition SFX...',
     detail: params.voiceoverAudioBase64
-      ? 'Layering English Studio Voiceover + Beat + Whoosh Cuts + DBuy Outro Chime'
-      : 'Synthesizing Studio Beat + Whoosh Cuts + 2.5s DBuy Outro Chime',
+      ? 'Layering English Studio Voiceover + Beat + Whoosh Cuts + 3s DBuy Outro Chime'
+      : 'Synthesizing Studio Beat + Whoosh Cuts + 3s DBuy Outro Chime',
   });
 
   // Decode voiceover WAV separately for exact AudioBuffer RMS speech-envelope word timing (0ms subtitle drift!)
@@ -2653,16 +2657,18 @@ export async function renderProMotionCommercialVideo(
     outroDurationSec: DBUY_OUTRO_DURATION_SEC,
   });
 
-  // Keep tight high-converting ~12s pacing (~9.5s main + 2.5s DBuy Outro) or expand smoothly up to 15s total
-  const targetMainDurationSec = initialAudio.hasVoiceover
+  // Sync total video duration so the voiceover Subscribe CTA finishes right inside the final 3-second outro
+  const totalDurationSec = initialAudio.hasVoiceover
     ? Math.max(
-        8.5,
-        Math.min(12.5, Math.ceil((0.45 + initialAudio.voiceDurationSec + 0.3) * 10) / 10)
+        9.0,
+        Math.min(18.0, Math.ceil((0.4 + initialAudio.voiceDurationSec + 0.35) * 10) / 10)
       )
-    : Math.max(9.2, Math.min(11.0, Math.round(rawSceneDuration * 10) / 10));
+    : Math.round((Math.max(8.5, Math.min(11.0, rawSceneDuration)) + DBUY_OUTRO_DURATION_SEC) * 10) / 10;
 
-  const totalDurationSec =
-    Math.round((targetMainDurationSec + DBUY_OUTRO_DURATION_SEC) * 10) / 10;
+  const targetMainDurationSec = Math.max(
+    4.5,
+    Math.round((totalDurationSec - DBUY_OUTRO_DURATION_SEC) * 10) / 10
+  );
 
   const finalAudio =
     Math.abs(initialAudio.finalDurationSec - totalDurationSec) > 0.15
@@ -2685,7 +2691,7 @@ export async function renderProMotionCommercialVideo(
 
   // Measure active speech window in decoded Gemini TTS AudioBuffer (starts at 0.4s in mix)
   let speechStartInMix = 0.4;
-  let speechEndInMix = targetMainDurationSec - 0.25;
+  let speechEndInMix = totalDurationSec - 0.25;
   const wordWeightsPerScene: number[][] = [];
   let speechEnergyCdf: number[] = [];
 
@@ -2722,7 +2728,7 @@ export async function renderProMotionCommercialVideo(
     while (lastFrame > firstFrame && rmsFrames[lastFrame] < speechThreshold) lastFrame--;
 
     speechStartInMix = 0.4 + firstFrame * 0.02;
-    speechEndInMix = Math.min(targetMainDurationSec - 0.1, 0.4 + (lastFrame + 1) * 0.02);
+    speechEndInMix = Math.min(totalDurationSec - 0.1, 0.4 + (lastFrame + 1) * 0.02);
 
     // Build cumulative voiced weight between firstFrame..lastFrame so silent pauses don't advance words prematurely
     const activeSlice = rmsFrames.slice(firstFrame, lastFrame + 1);
@@ -2847,6 +2853,8 @@ export async function renderProMotionCommercialVideo(
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
+    canvas.setAttribute('width', String(w));
+    canvas.setAttribute('height', String(h));
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Failed to initialize 2D motion graphics canvas.');
 
@@ -2912,8 +2920,9 @@ export async function renderProMotionCommercialVideo(
             nextCutout: prevCutout ? activeCutout : null,
             cutoutTransition: prevCutout ? easeWhipOut(transProgress) : 0,
             accentColorHex: params.accentColorHex,
+            rawProductImage: current.photo.img,
           },
-          current.scene.role === 'cta' || masterElapsedSec >= Math.max(0, totalDurationSec - 2.5)
+          current.scene.role === 'cta' || masterElapsedSec >= Math.max(0, totalDurationSec - DBUY_OUTRO_DURATION_SEC)
         );
         return;
       }
@@ -3130,6 +3139,12 @@ export async function renderProMotionCommercialVideo(
 
     const drawFrameAt = (t: number) => {
       if (aspectRatio === '9:16') {
+        const outroStart = Math.max(0, totalDurationSec - DBUY_OUTRO_DURATION_SEC);
+        if (t >= outroStart) {
+          const lastScene = scheduledScenes[scheduledScenes.length - 1] || scheduledScenes[0];
+          drawPromoVideoFrame(ctx, lastScene.photo.img, t, totalDurationSec);
+          return;
+        }
         let current = scheduledScenes[scheduledScenes.length - 1];
         for (const s of scheduledScenes) {
           if (t >= s.startSec && t < s.endSec) {
@@ -3189,7 +3204,7 @@ export async function renderProMotionCommercialVideo(
     stage: 'rendering',
     progressPct: 33,
     message: `Rendering ${aspectRatio} 60fps Pro Motion Graphics...`,
-    detail: `${targetWidth}×${targetHeight} @ ${TARGET_FPS}fps · ${totalDurationSec.toFixed(1)}s Commercial + 2.5s DBuy Outro`,
+    detail: `${targetWidth}×${targetHeight} @ ${TARGET_FPS}fps · ${totalDurationSec.toFixed(1)}s Commercial + 3s DBuy Outro`,
   });
 
   let finalWidth = targetWidth;
@@ -3273,10 +3288,10 @@ export async function renderProMotionCommercialVideo(
       );
       encoderUsed = 'webcodecs-mp4';
     } catch (err1080) {
-      if (resolution === '1080p') {
+      if (resolution === '1080p' && aspectRatio !== '9:16') {
         try {
-          finalWidth = aspectRatio === '16:9' ? 1280 : 720;
-          finalHeight = aspectRatio === '16:9' ? 720 : 1280;
+          finalWidth = 1280;
+          finalHeight = 720;
           const hdRenderer = createFrameRenderer(finalWidth, finalHeight);
           blob = await encode60fpsWithWebCodecs(
             hdRenderer.canvas,
@@ -3311,8 +3326,8 @@ export async function renderProMotionCommercialVideo(
   // Seamless MediaRecorder 60fps fallback if offline WebCodecs also failed
   if (!blob) {
     encoderUsed = 'mediarecorder-fallback';
-    finalWidth = aspectRatio === '9:16' ? targetWidth : 1280;
-    finalHeight = aspectRatio === '9:16' ? targetHeight : 720;
+    finalWidth = aspectRatio === '9:16' ? 1080 : 1280;
+    finalHeight = aspectRatio === '9:16' ? 1920 : 720;
     const mrRenderer = createFrameRenderer(finalWidth, finalHeight);
     blob = await encode60fpsWithMediaRecorder(
       mrRenderer.canvas,
@@ -3353,7 +3368,7 @@ export async function renderProMotionCommercialVideo(
     message: `60fps AI Commercial Ready (${finalVideoDuration.toFixed(1)}s ${aspectRatio})`,
     detail: `${(file.size / (1024 * 1024)).toFixed(2)} MB · ${finalWidth}×${finalHeight} @ ${TARGET_FPS}fps · ${
       finalAudio.hasVoiceover ? 'Voiceover (17% Duck)' : 'Studio Beat'
-    } + 2.5s DBuy Outro`,
+    } + 3s DBuy Outro`,
   });
 
   return {

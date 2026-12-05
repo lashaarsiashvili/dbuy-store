@@ -1,5 +1,9 @@
 import { Product } from '../types';
 
+export type RawProductImageSource = (HTMLImageElement | HTMLCanvasElement | ImageBitmap) & {
+  _cleanCanvas?: HTMLCanvasElement;
+};
+
 export interface StageRenderOptions {
   progress?: number;
   globalTimeSec?: number;
@@ -11,6 +15,7 @@ export interface StageRenderOptions {
   nextCutout?: HTMLCanvasElement | HTMLImageElement | ImageBitmap | null;
   cutoutTransition?: number;
   accentColorHex?: string;
+  rawProductImage?: RawProductImageSource | null;
 }
 
 interface RimLayerCache {
@@ -32,6 +37,264 @@ function getSourceDimensions(
     return { w: src.naturalWidth, h: src.naturalHeight };
   }
   return { w: src.width || 400, h: src.height || 400 };
+}
+
+// ============================================================================
+// Unified 9:16 Promotional Video Engine for www.dbuystore.com
+// ============================================================================
+
+// Step A: Strip solid white/near-white background from product image before 3D rendering
+export function createTransparentProductCanvas(
+  img: HTMLImageElement | HTMLCanvasElement | ImageBitmap
+): HTMLCanvasElement {
+  const offscreen = document.createElement("canvas");
+  offscreen.width = ("naturalWidth" in img ? img.naturalWidth : 0) || img.width;
+  offscreen.height = ("naturalHeight" in img ? img.naturalHeight : 0) || img.height;
+  const oCtx = offscreen.getContext("2d")!;
+  oCtx.drawImage(img, 0, 0);
+
+  try {
+    const imgData = oCtx.getImageData(0, 0, offscreen.width, offscreen.height);
+    const data = imgData.data;
+    // Sample top-left corner to check if image has a light/white studio background
+    const isLightBg = data[0] > 230 && data[1] > 230 && data[2] > 230;
+
+    if (isLightBg) {
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        // Smooth alpha feathering for near-white pixels
+        if (r > 240 && g > 240 && b > 240) {
+          data[i + 3] = 0;
+        } else if (r > 222 && g > 222 && b > 222) {
+          const avg = (r + g + b) / 3;
+          data[i + 3] = Math.max(0, Math.min(255, (245 - avg) * 11));
+        }
+      }
+      oCtx.putImageData(imgData, 0, 0);
+    }
+  } catch (e) {
+    // Fallback cleanly if CORS restricts pixel read
+  }
+  return offscreen;
+}
+
+// Step B: Render 3D Rotating Perspective Podium
+export function render3DRotatingPodium(
+  ctx: CanvasRenderingContext2D,
+  time: number,
+  centerX: number,
+  podiumY: number,
+  width: number
+) {
+  ctx.save();
+  ctx.translate(centerX, podiumY);
+
+  // Outer rotating neon ring (3D foreshortened ellipse)
+  ctx.save();
+  ctx.scale(1, 0.28);
+  ctx.rotate(time * 0.9);
+  ctx.strokeStyle = "rgba(245, 158, 11, 0.75)";
+  ctx.lineWidth = 5;
+  ctx.setLineDash([42, 18, 12, 18]);
+  ctx.beginPath();
+  ctx.arc(0, 0, width * 0.36, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // Middle counter-rotating cyan energy ring
+  ctx.save();
+  ctx.scale(1, 0.26);
+  ctx.rotate(-time * 1.3);
+  ctx.strokeStyle = "rgba(56, 189, 248, 0.9)";
+  ctx.lineWidth = 6;
+  ctx.setLineDash([65, 22]);
+  ctx.beginPath();
+  ctx.arc(0, 0, width * 0.29, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
+
+  // Solid 3D glowing podium disc
+  ctx.save();
+  ctx.scale(1, 0.25);
+  const discGrad = ctx.createRadialGradient(0, 0, 10, 0, 0, width * 0.26);
+  discGrad.addColorStop(0, "rgba(30, 58, 138, 0.95)");
+  discGrad.addColorStop(0.75, "rgba(15, 23, 42, 0.98)");
+  discGrad.addColorStop(1, "rgba(56, 189, 248, 0.85)");
+  ctx.fillStyle = discGrad;
+  ctx.beginPath();
+  ctx.arc(0, 0, width * 0.26, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.restore();
+}
+
+// Step C: Render 3D Floating Product with Extrusion, Dynamic Shadow & Gloss
+export function render3DProductShowcase(
+  ctx: CanvasRenderingContext2D,
+  cleanProductCanvas: HTMLCanvasElement,
+  time: number,
+  width: number,
+  height: number
+) {
+  ctx.save();
+
+  const floatY = Math.sin(time * 2.4) * 14;
+  const tiltAngle = Math.sin(time * 1.6) * 0.045;
+  const scalePulse = 1 + Math.sin(time * 2.0) * 0.025;
+
+  const centerX = width * 0.5;
+  const podiumY = height * 0.72;
+  const centerY = height * 0.55 + floatY;
+
+  // Render 3D Podium first
+  render3DRotatingPodium(ctx, time, centerX, podiumY, width);
+
+  const maxDim = width * 0.58;
+  const aspect = cleanProductCanvas.width / cleanProductCanvas.height;
+  const drawW = aspect >= 1 ? maxDim : maxDim * aspect;
+  const drawH = aspect >= 1 ? maxDim / aspect : maxDim;
+
+  // Dynamic Contact Shadow on Podium
+  const shadowScale = 1 - (floatY + 14) / 90;
+  ctx.save();
+  ctx.translate(centerX, podiumY);
+  ctx.scale(shadowScale, shadowScale * 0.26);
+  const shadowGrad = ctx.createRadialGradient(0, 0, 10, 0, 0, drawW * 0.52);
+  shadowGrad.addColorStop(0, "rgba(0, 0, 0, 0.85)");
+  shadowGrad.addColorStop(0.65, "rgba(56, 189, 248, 0.2)");
+  shadowGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = shadowGrad;
+  ctx.beginPath();
+  ctx.arc(0, 0, drawW * 0.52, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  // 3D Product Transform
+  ctx.translate(centerX, centerY);
+  ctx.rotate(tiltAngle);
+  ctx.scale(scalePulse, scalePulse);
+
+  // 3D Extruded Depth Thickness Layer
+  ctx.save();
+  ctx.globalAlpha = 0.35;
+  ctx.filter = "brightness(0.4) blur(2px)";
+  ctx.drawImage(cleanProductCanvas, -drawW / 2 + 9, -drawH / 2 + 11, drawW, drawH);
+  ctx.restore();
+
+  // Main Crisp Product + Studio Rim Glow
+  ctx.shadowColor = "rgba(56, 189, 248, 0.5)";
+  ctx.shadowBlur = 30;
+  ctx.drawImage(cleanProductCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
+
+  // Specular Light Sweep across Product
+  ctx.globalCompositeOperation = "source-atop";
+  const sweepX = ((time * 260) % (drawW * 2.4)) - drawW * 1.2;
+  const glossGrad = ctx.createLinearGradient(sweepX - 80, -drawH / 2, sweepX + 80, drawH / 2);
+  glossGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
+  glossGrad.addColorStop(0.5, "rgba(255, 255, 255, 0.24)");
+  glossGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
+  ctx.fillStyle = glossGrad;
+  ctx.fillRect(-drawW / 2, -drawH / 2, drawW, drawH);
+
+  ctx.restore();
+}
+
+// Step D: Render Restored www.dbuystore.com Outro Screen (Final 3 Seconds)
+export function renderWebsiteOutro(
+  ctx: CanvasRenderingContext2D,
+  outroProgress: number,
+  width: number,
+  height: number
+) {
+  // outroProgress goes from 0.0 to 1.0 during the last 3 seconds
+  ctx.save();
+  ctx.textBaseline = "alphabetic";
+  const alpha = Math.min(1, outroProgress * 3.5);
+  ctx.globalAlpha = alpha;
+
+  // Deep studio radial background
+  const bgGrad = ctx.createRadialGradient(width / 2, height / 2, 40, width / 2, height / 2, height * 0.7);
+  bgGrad.addColorStop(0, "#0f172a");
+  bgGrad.addColorStop(0.6, "#090d16");
+  bgGrad.addColorStop(1, "#030508");
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, width, height);
+
+  const zoom = 0.92 + Math.sin(Math.min(1, outroProgress * 1.5) * (Math.PI / 2)) * 0.08;
+  ctx.translate(width / 2, height / 2);
+  ctx.scale(zoom, zoom);
+
+  // Brand Title: DBuy Store
+  ctx.textAlign = "center";
+  ctx.shadowColor = "rgba(245, 158, 11, 0.6)";
+  ctx.shadowBlur = 24;
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "900 84px Inter, system-ui, sans-serif";
+  ctx.fillText("DBuy Store", 0, -90);
+
+  // Website URL Pill: www.dbuystore.com
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
+  ctx.strokeStyle = "#38bdf8";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.roundRect(-290, -35, 580, 76, 38);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = "#38bdf8";
+  ctx.font = "700 40px Inter, system-ui, sans-serif";
+  ctx.fillText("www.dbuystore.com", 0, 16);
+
+  // Animated Subscribe CTA Badge
+  const pulse = 1 + Math.sin(outroProgress * Math.PI * 6) * 0.04;
+  ctx.save();
+  ctx.translate(0, 125);
+  ctx.scale(pulse, pulse);
+  ctx.fillStyle = "#ef4444";
+  ctx.shadowColor = "rgba(239, 68, 68, 0.65)";
+  ctx.shadowBlur = 22;
+  ctx.beginPath();
+  ctx.roundRect(-220, -36, 440, 72, 18);
+  ctx.fill();
+
+  ctx.shadowBlur = 0;
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "800 34px Inter, system-ui, sans-serif";
+  ctx.fillText("SUBSCRIBE FOR MORE DEALS", 0, 11);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+// Step E: Master Frame Draw Loop (Full 9:16 1080x1920 Frame)
+export function drawPromoVideoFrame(
+  ctx: CanvasRenderingContext2D,
+  rawProductImg: RawProductImageSource,
+  currentTime: number,
+  totalDuration: number
+) {
+  const width = 1080;
+  const height = 1920;
+  const outroDuration = 3.0;
+  const outroStart = Math.max(0, totalDuration - outroDuration);
+
+  // Cache transparent product once
+  if (!rawProductImg._cleanCanvas) {
+    rawProductImg._cleanCanvas = createTransparentProductCanvas(rawProductImg);
+  }
+
+  if (currentTime < outroStart) {
+    // Main 3D Product Showcase Scene (keep existing header/price badge overlays, replace product/podium render)
+    render3DProductShowcase(ctx, rawProductImg._cleanCanvas, currentTime, width, height);
+  } else {
+    // Final 3 Seconds: Restored www.dbuystore.com Outro
+    const outroProgress = (currentTime - outroStart) / outroDuration;
+    renderWebsiteOutro(ctx, outroProgress, width, height);
+  }
 }
 
 /**
@@ -537,8 +800,12 @@ function drawWhiteCheckShoppingBag(
  * Pre-renders the static 1080x1920 background, perspective floor grid,
  * 2 volumetric spotlight cones, and multi-tiered 3D circular stage pedestal onto an offscreen canvas.
  */
-function getOrBuildStaticStageBackdrop(W = 1080, H = 1920): HTMLCanvasElement {
-  const key = `${W}x${H}`;
+function getOrBuildStaticStageBackdrop(
+  W = 1080,
+  H = 1920,
+  includePedestal = true
+): HTMLCanvasElement {
+  const key = `${W}x${H}:${includePedestal ? 'ped' : 'noped'}`;
   const cached = staticStageCache.get(key);
   if (cached) return cached;
 
@@ -670,8 +937,9 @@ function getOrBuildStaticStageBackdrop(W = 1080, H = 1920): HTMLCanvasElement {
   ctx.restore();
 
   // 4. Exact Multi-Tiered Dark-Navy 3D Circular Stage Pedestal (Y = 1180 to 1450)
-  ctx.save();
-  const cx = W / 2;
+  if (includePedestal) {
+    ctx.save();
+    const cx = W / 2;
 
   // Soft wide stage floor backdrop halo/shadow
   const floorHalo = ctx.createRadialGradient(cx, 1340, 80, cx, 1340, 560);
@@ -832,7 +1100,8 @@ function getOrBuildStaticStageBackdrop(W = 1080, H = 1920): HTMLCanvasElement {
   ctx.stroke();
   ctx.restore();
 
-  ctx.restore();
+    ctx.restore();
+  }
 
   staticStageCache.set(key, off);
   return off;
@@ -949,8 +1218,19 @@ export function render1080x19203dStageScene(
   const t = opts.globalTimeSec ?? progress * 4.0;
   const totalDur = opts.totalDurationSec ?? 0;
 
-  // 1. Static Stage Backdrop (Navy gradient, Floor grid, 2 Volumetric Spotlights, 3D Multi-tier Pedestal)
-  const staticBackdrop = getOrBuildStaticStageBackdrop(W, H);
+  const outroDuration = 3.0;
+  const outroStart = totalDur > 0 ? Math.max(0, totalDur - outroDuration) : Number.POSITIVE_INFINITY;
+  const rawImg = (opts.rawProductImage || productCutout) as RawProductImageSource | null;
+
+  // Final 3 Seconds of Video: Restored www.dbuystore.com Outro
+  if (!isStaticCover && totalDur > 0 && t >= outroStart && rawImg) {
+    drawPromoVideoFrame(ctx, rawImg, t, totalDur);
+    ctx.restore();
+    return;
+  }
+
+  // 1. Static Stage Backdrop (Navy gradient, Floor grid, 2 Volumetric Spotlights)
+  const staticBackdrop = getOrBuildStaticStageBackdrop(W, H, isStaticCover);
   ctx.drawImage(staticBackdrop, 0, 0, W, H);
 
   // Subtle animated spotlight beam shimmer during video playback
@@ -987,52 +1267,59 @@ export function render1080x19203dStageScene(
   }
   ctx.restore();
 
-  // 3. Extracted Product 3D Cutout Standing Directly on Upper Stage Tier (Y ≈ 1240..1260)
-  const stageCenterX = W / 2;
-  const pedestalRestY = 1258; // Rests naturally right on the upper stage tier surface
-  const floatOffsetY = isStaticCover ? 0 : Math.sin(t * 1.85) * 6;
-  const parallaxX = isStaticCover ? 0 : Math.sin(t * 1.15) * 6;
-  const yawScaleX = isStaticCover ? 1 : 1 - Math.abs(Math.sin(t * 0.95)) * 0.022;
-  const skewY = isStaticCover ? 0 : Math.cos(t * 0.95) * 0.008;
+  // 3. Product & 3D Podium Render
+  if (!isStaticCover && rawImg) {
+    // Unified 3D Product Showcase + Auto Background Removal + Rotating Perspective Podium
+    const effectiveTotal = totalDur > 0 ? totalDur : t + outroDuration + 1.0;
+    drawPromoVideoFrame(ctx, rawImg, t, effectiveTotal);
+  } else {
+    // Static Cover Fallback (YouTubeThumbnailGenerator)
+    const stageCenterX = W / 2;
+    const pedestalRestY = 1258;
+    const floatOffsetY = 0;
+    const parallaxX = 0;
+    const yawScaleX = 1;
+    const skewY = 0;
 
-  const trans = clamp(opts.cutoutTransition ?? 0, 0, 1);
-  if (opts.nextCutout && trans > 0.01) {
-    drawProductHeroOnPedestal(
-      ctx,
-      opts.nextCutout,
-      stageCenterX,
-      pedestalRestY,
-      floatOffsetY,
-      parallaxX + (1 - trans) * 36,
-      yawScaleX,
-      skewY,
-      trans
-    );
-    if (productCutout) {
+    const trans = clamp(opts.cutoutTransition ?? 0, 0, 1);
+    if (opts.nextCutout && trans > 0.01) {
+      drawProductHeroOnPedestal(
+        ctx,
+        opts.nextCutout,
+        stageCenterX,
+        pedestalRestY,
+        floatOffsetY,
+        parallaxX + (1 - trans) * 36,
+        yawScaleX,
+        skewY,
+        trans
+      );
+      if (productCutout) {
+        drawProductHeroOnPedestal(
+          ctx,
+          productCutout,
+          stageCenterX,
+          pedestalRestY,
+          floatOffsetY,
+          parallaxX - trans * 36,
+          yawScaleX,
+          skewY,
+          1 - trans
+        );
+      }
+    } else if (productCutout) {
       drawProductHeroOnPedestal(
         ctx,
         productCutout,
         stageCenterX,
         pedestalRestY,
         floatOffsetY,
-        parallaxX - trans * 36,
+        parallaxX,
         yawScaleX,
         skewY,
-        1 - trans
+        1.0
       );
     }
-  } else if (productCutout) {
-    drawProductHeroOnPedestal(
-      ctx,
-      productCutout,
-      stageCenterX,
-      pedestalRestY,
-      floatOffsetY,
-      parallaxX,
-      yawScaleX,
-      skewY,
-      1.0
-    );
   }
 
   // 4. Exact Typography & Safe-Zone Coordinates (1080x1920)

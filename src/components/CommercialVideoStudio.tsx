@@ -244,7 +244,7 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
     if (aspectRatio === '16:9') {
       return resolution === '1080p' ? '1920×1080' : '1280×720';
     }
-    return resolution === '1080p' ? '1080×1920' : '720×1280';
+    return '1080×1920';
   }, [aspectRatio, resolution]);
 
   const heroImageUrl = selectedImages[0] || images[0] || '';
@@ -586,7 +586,7 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
             </h4>
             <p className="text-[11px] text-slate-400">
               {aspectRatio === '9:16'
-                ? '1080×1920 3D Stage Cutout · Spotlights, Pedestal, Pricing Block & Pulsing Subscribe CTA'
+                ? '1080×1920 3D Rotating Podium · Auto-Cutout Gloss Showcase & 3s www.dbuystore.com Outro'
                 : `16:9 Widescreen Studio · Audio-Synced Captions & ${DBUY_OUTRO_DURATION_SEC}s DBuy Outro`}
             </p>
           </div>
@@ -843,7 +843,7 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
             </span>
             <span
               className={`font-bold tabular-nums shrink-0 ${
-                wordCount >= 14 && wordCount <= 42 ? 'text-emerald-400' : 'text-amber-300'
+                wordCount >= 14 && wordCount <= 48 ? 'text-emerald-400' : 'text-amber-300'
               }`}
             >
               {wordCount} words · ~{estimatedSpeechSec}s speech
@@ -1133,7 +1133,7 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
               className="mt-0.5 rounded border-slate-600 bg-slate-900 text-cyan-500 focus:ring-cyan-500"
             />
             <span className="leading-snug">
-              Show DBuy corner logo + 2.5s animated Outro (
+              Show DBuy corner logo + 3s animated Outro (
               <code className="text-slate-300">www.dbuystore.com</code>)
             </span>
           </label>

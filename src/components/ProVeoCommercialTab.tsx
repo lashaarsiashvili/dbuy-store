@@ -260,7 +260,7 @@ export const ProVeoCommercialTab: React.FC<ProVeoCommercialTabProps> = ({
       setCurrentStep(4);
       setProgressPct(74);
       setStatusMessage(WORKFLOW_STEPS[3].label);
-      setStatusDetail('Compositing real Veo motion + voiceover + music + 2.5s DBuy Outro...');
+      setStatusDetail('Compositing real Veo motion + voiceover + music + 3s DBuy Outro...');
 
       const result = await composeVeoCommercialVideo(
         {

@@ -35,6 +35,7 @@ import {
   optimizeCommercialVisualPrompt,
   sanitizeCommercialCopy,
   sanitizeSpokenVoiceoverScript,
+  SUBSCRIBE_CTA_VOICEOVER,
 } from './src/utils/videoPromptOptimizer';
 import {
   parseProductHtml,
@@ -8847,14 +8848,14 @@ ${
 }
 
 # PART 1: PUNCHY 12-SECOND COMMERCIAL SCRIPT ("fullVoiceoverScript")
-- Structure strictly as: Hook -> Key Benefit -> Proof/Demo -> Urgency CTA.
-- Target 22 to 34 words total (3 to 4 crisp, energetic sentences) tailored to a "${voiceTone}" voice delivery.
+- Structure strictly as: Hook -> Key Benefit -> Proof/Demo -> Subscribe & Shop CTA.
+- Target 26 to 42 words total (3 to 4 crisp, energetic sentences) tailored to a "${voiceTone}" voice delivery.
 - Sound like a viral high-converting social brand ad — natural, vivid, scroll-stopping, and benefit-led.
-- Close with a short urgency CTA mentioning DBuy Store (e.g., "Grab yours today at DBuy Store.").
-- Distribute the spoken lines cleanly across the 4 scenes' "voiceoverLine" fields so word-by-word subtitles stay perfectly synced.
+- MUST end with this exact closing sentence synced to the final 3-second outro: "Subscribe to our channel for more amazing deals and shop now at www.dbuystore.com!"
+- Distribute the spoken lines cleanly across the 4 scenes' "voiceoverLine" fields so word-by-word subtitles stay perfectly synced (Scene 4 MUST deliver the subscribe call-to-action).
 
 # PART 2: SCENE-BY-SCENE KINETIC TYPOGRAPHY & MOTION CHOREOGRAPHY ("scenes")
-- Output exactly 4 scenes with roles: "hook", "showcase", "benefit", "cta" totaling ~9.6 seconds (followed by a 2.5s DBuy Branded Outro = ~12.1s total).
+- Output exactly 4 scenes with roles: "hook", "showcase", "benefit", "cta" totaling ~9.6 seconds (followed by a 3s DBuy Branded Outro = ~12.6s total).
 - For EACH scene, craft:
   * "calloutBadge": A punchy 2-4 word feature pill badge tailored to this exact product (examples: "Apple Find My Ready", "Zero Monthly Fees", "Track Anywhere", "Fast USB-C Charge", "Instant Setup").
   * "headline": Ultra-crisp kinetic display title (2-4 words, punchy).
@@ -8903,7 +8904,7 @@ Product Details: ${rawDescriptionInput}`;
         fullVoiceoverScript: {
           type: Type.STRING,
           description:
-            'Punchy 12-15 second (22-36 word) Hook -> Key Benefit -> Urgency CTA commercial script.',
+            'Punchy 12-15 second (26-44 word) Hook -> Key Benefit -> Subscribe CTA commercial script ending with "Subscribe to our channel for more amazing deals and shop now at www.dbuystore.com!".',
         },
         scenes: {
           type: Type.ARRAY,
@@ -8989,10 +8990,13 @@ Product Details: ${rawDescriptionInput}`;
       );
 
       const fallbackLine =
-        scriptSentences[idx] ||
-        (idx === 3 ? scriptSentences[scriptSentences.length - 1] || fullVoiceoverScript : '');
+        idx === 3
+          ? SUBSCRIBE_CTA_VOICEOVER
+          : scriptSentences[idx] || '';
       const syncedLine =
-        sanitizeSpokenVoiceoverScript(String(src.voiceoverLine || '')).slice(0, 140) || fallbackLine;
+        idx === 3
+          ? SUBSCRIBE_CTA_VOICEOVER
+          : sanitizeSpokenVoiceoverScript(String(src.voiceoverLine || '')).slice(0, 200) || fallbackLine;
       const headline =
         sanitizeCommercialCopy(String(src.headline || '')).slice(0, 44) ||
         VIDEO_AD_ROLE_LABELS[expectedRole];
@@ -9094,7 +9098,7 @@ app.post('/api/video-ad/voiceover', async (req, res) => {
     }
 
     const body = req.body || {};
-    const cleanedScript = sanitizeSpokenVoiceoverScript(String(body.script || '')).slice(0, 400);
+    const cleanedScript = sanitizeSpokenVoiceoverScript(String(body.script || '')).slice(0, 600);
     if (!cleanedScript || countWords(cleanedScript) < 3) {
       res.status(400).json({
         success: false,
@@ -9772,7 +9776,7 @@ function buildServerFallbackYouTubePlan(
       subheadline: `Now available for ${priceDisplay} at DBUY Store`,
       calloutBadge: discountTag,
       specDetail: 'Free Worldwide Shipping Available',
-      voiceover: `Grab yours now at DBUY Store for only ${priceDisplay}.`,
+      voiceover: SUBSCRIBE_CTA_VOICEOVER,
       cameraChoreography: 'zoom_punch',
     },
   ];
@@ -9791,7 +9795,7 @@ function buildServerFallbackYouTubePlan(
     youtubeDescription,
     youtubeTags: ['dbuy', 'dbuystore', 'tech', 'gadgets', 'shorts', 'review', 'shopping'],
     ctaText: 'Shop Now at DBUYStore.com',
-    fullVoiceoverScript: `Upgrade your daily setup with ${title.slice(0, 35)}. Engineered with ${f1.slice(0, 40)} for peak performance. Grab yours now at DBUY Store for only ${priceDisplay}.`,
+    fullVoiceoverScript: `Upgrade your daily setup with ${title.slice(0, 35)}. Engineered with ${f1.slice(0, 40)} for peak performance. ${SUBSCRIBE_CTA_VOICEOVER}`,
     scenes,
     estimatedDurationSec: 17.7,
     modelUsed: 'deterministic-fallback',
@@ -9908,9 +9912,9 @@ Analyze the product and return a structured JSON commercial plan:
    - subheadline: 4 to 8 words describing the benefit
    - calloutBadge: Glassmorphism spec badge (e.g. "TITANIUM FRAME", "40H PLAYTIME", "IPX8 WATERPROOF")
    - specDetail: Concise spec specification (e.g. "Bluetooth 5.3 · Ultra-Low Latency")
-   - voiceover: 1 natural, conversational spoken English sentence (strictly under 14 words)
+   - voiceover: 1 natural, conversational spoken English sentence (for Scene 4 CTA, MUST be exactly "${SUBSCRIBE_CTA_VOICEOVER}" synced to the final 3-second outro)
    - cameraChoreography: one of ["tilt_3d", "parallax_float", "light_sweep", "dof_blur_whip", "zoom_punch"]
-7. fullVoiceoverScript: A seamless 35–48 word English commercial script combining the spoken sentences.
+7. fullVoiceoverScript: A seamless 30–48 word English commercial script combining the spoken sentences and closing with "${SUBSCRIBE_CTA_VOICEOVER}".
 8. youtubeTitle: Catchy YouTube title (under 70 chars) with hashtags (e.g. "${title.slice(0, 35)} — Studio Commercial ⚡ #Shorts #DBUY").
 9. youtubeDescription: Strictly 5 clean lines for YouTube's clickable hyperlink parser (no walls of text):
    Line 1: Attention-grabbing 1-sentence YouTuber hook + emoji (e.g. "The ultimate ${title.slice(0, 30)} is finally here! 🔥").
@@ -10082,8 +10086,8 @@ Analyze the product and return a structured JSON commercial plan:
         subheadline: String(src.subheadline || title).slice(0, 80),
         calloutBadge: String(src.calloutBadge || def.badge).toUpperCase().slice(0, 28),
         specDetail: String(src.specDetail || features[idx] || '').slice(0, 60),
-        voiceover: String(src.voiceover || '').slice(0, 150),
-        voiceoverLine: String(src.voiceover || '').slice(0, 150),
+        voiceover: idx === 3 ? SUBSCRIBE_CTA_VOICEOVER : String(src.voiceover || '').slice(0, 200),
+        voiceoverLine: idx === 3 ? SUBSCRIBE_CTA_VOICEOVER : String(src.voiceover || '').slice(0, 200),
         cameraChoreography: validCam,
         cameraMotion: validCam,
       };
@@ -10091,6 +10095,10 @@ Analyze the product and return a structured JSON commercial plan:
 
     const totalDurationSec = Math.round(timeAccum * 10) / 10;
     const discountTag = String(parsed.discountTag || computeDiscountTag(price, origPrice)).slice(0, 24);
+    const fullVoiceoverScript = enforceShortVoiceoverScript(
+      String(parsed.fullVoiceoverScript || ''),
+      { title, features }
+    );
 
     const plan = {
       dominantColors: {
@@ -10103,7 +10111,7 @@ Analyze the product and return a structured JSON commercial plan:
       ratingScore: Number(parsed.ratingScore) || 4.9,
       ratingReviewCount: Number(parsed.ratingReviewCount) || 1280,
       scenes,
-      fullVoiceoverScript: String(parsed.fullVoiceoverScript || '').trim(),
+      fullVoiceoverScript,
       youtubeTitle: String(
         parsed.youtubeTitle || `${title.slice(0, 40)} — Official Showcase ⚡ #Shorts #DBUY`
       ).trim().slice(0, 100),

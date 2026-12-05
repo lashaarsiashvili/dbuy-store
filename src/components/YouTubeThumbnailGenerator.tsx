@@ -871,15 +871,26 @@ export const YouTubeThumbnailGenerator: React.FC<YouTubeThumbnailGeneratorProps>
               </span>
             </h3>
 
-            <canvas ref={canvasRef} className="hidden" />
+            <canvas
+              ref={canvasRef}
+              width={aspectRatio === '16:9' ? 1280 : 1080}
+              height={aspectRatio === '16:9' ? 720 : 1920}
+              className="hidden"
+            />
 
             <div
-              className={`relative mx-auto rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 shadow-2xl flex items-center justify-center ${
-                aspectRatio === '16:9' ? 'w-full aspect-video' : 'w-full max-w-[290px] aspect-[9/16]'
+              className={`relative mx-auto rounded-2xl overflow-hidden border border-slate-800 shadow-2xl flex items-center justify-center ${
+                aspectRatio === '16:9'
+                  ? 'w-full aspect-video bg-slate-950'
+                  : 'aspect-[9/16] w-full max-w-[360px] mx-auto bg-black'
               }`}
             >
               {previewImageUrl ? (
-                <img src={previewImageUrl} alt="Cover Preview" className="w-full h-full object-contain" />
+                <img
+                  src={previewImageUrl}
+                  alt="Cover Preview"
+                  className={aspectRatio === '16:9' ? 'w-full h-full object-contain' : 'w-full h-full object-cover'}
+                />
               ) : (
                 <div className="p-8 text-center space-y-2">
                   <Sparkles className="w-8 h-8 text-blue-400 animate-pulse mx-auto" />

@@ -12,8 +12,9 @@ import {
   PromoVideoGenerationResult,
   renderCommercialAudioMix,
 } from './tiktokVideoGenerator';
+import { renderWebsiteOutro } from './product3dStageRenderer';
 
-export const DBUY_OUTRO_DURATION_SEC = 2.5;
+export const DBUY_OUTRO_DURATION_SEC = 3.0;
 const FPS = 30;
 const SAMPLE_RATE = 44100;
 const CHANNELS = 2;
@@ -1058,7 +1059,15 @@ async function encodeCompositedWithWebCodecs(
     throw new Error('WebCodecs VideoEncoder is not available.');
   }
 
-  const videoCodecs = ['avc1.640028', 'avc1.4d0028', 'avc1.420028', 'avc1.42001f'];
+  const videoCodecs = [
+    'avc1.64002a',
+    'avc1.640032',
+    'avc1.4d002a',
+    'avc1.640028',
+    'avc1.4d0028',
+    'avc1.420028',
+    'avc1.42001f',
+  ];
   let chosenVideoCodec: string | null = null;
   for (const codec of videoCodecs) {
     try {
@@ -1066,7 +1075,7 @@ async function encodeCompositedWithWebCodecs(
         codec,
         width,
         height,
-        bitrate: width > 1000 ? 5_800_000 : 4_800_000,
+        bitrate: width >= 1080 || height >= 1920 ? 6_500_000 : 4_800_000,
         framerate: FPS,
       });
       if (support?.supported) {
@@ -1308,16 +1317,16 @@ export async function composeVeoCommercialVideo(
   onProgress?: (progress: PromoVideoGenerationProgress) => void
 ): Promise<PromoVideoGenerationResult> {
   const aspectRatio: CommercialAspectRatio = params.aspectRatio === '16:9' ? '16:9' : '9:16';
-  const width = aspectRatio === '16:9' ? 1280 : 720;
-  const height = aspectRatio === '16:9' ? 720 : 1280;
+  const width = aspectRatio === '16:9' ? 1280 : 1080;
+  const height = aspectRatio === '16:9' ? 720 : 1920;
 
   onProgress?.({
     stage: 'audio',
     progressPct: 68,
     message: 'Decoding Veo Clip & Mixing Auto-Ducked Studio Audio (17% Bed)...',
     detail: params.voiceoverAudioBase64
-      ? 'Layering English AI Voiceover + Studio Beat + 2.5s DBuy Outro Sting'
-      : 'Synthesizing Studio Beat + Synced Captions + 2.5s DBuy Outro',
+      ? 'Layering English AI Voiceover + Studio Beat + 3s DBuy Outro Sting'
+      : 'Synthesizing Studio Beat + Synced Captions + 3s DBuy Outro',
   });
 
   const { video, objectUrl, durationSec: veoRawDurationSec } = await loadVideoElementFromBlob(
@@ -1325,7 +1334,7 @@ export async function composeVeoCommercialVideo(
   );
 
   try {
-    // First pass: decode voiceover duration to align Veo clip cleanly before the 2.5s DBuy Outro
+    // First pass: decode voiceover duration to align Veo clip cleanly so the CTA finishes inside the 3s DBuy Outro
     const initialAudio = await renderCommercialAudioMix({
       musicMood: params.musicMood,
       requestedDurationSec: veoRawDurationSec + DBUY_OUTRO_DURATION_SEC,
@@ -1333,17 +1342,16 @@ export async function composeVeoCommercialVideo(
       outroDurationSec: DBUY_OUTRO_DURATION_SEC,
     });
 
-    // Main commercial video spans at least the Veo clip (typically 8s) and caps at 12.5s so total with 2.5s DBuy Outro is <= 15.0s max
-    const targetMainDurationSec = initialAudio.hasVoiceover
+    const totalDurationSec = initialAudio.hasVoiceover
       ? Math.max(
-          Math.min(12.5, veoRawDurationSec),
-          Math.min(12.5, Math.ceil((0.4 + initialAudio.voiceDurationSec + 0.3) * 10) / 10)
+          Math.min(15.0, veoRawDurationSec + DBUY_OUTRO_DURATION_SEC),
+          Math.min(18.0, Math.ceil((0.4 + initialAudio.voiceDurationSec + 0.35) * 10) / 10)
         )
-      : Math.max(7.5, Math.min(12.5, veoRawDurationSec));
+      : Math.max(10.5, Math.min(15.5, veoRawDurationSec + DBUY_OUTRO_DURATION_SEC));
 
-    const totalDurationSec = Math.min(
-      15.0,
-      Math.round((targetMainDurationSec + DBUY_OUTRO_DURATION_SEC) * 10) / 10
+    const targetMainDurationSec = Math.max(
+      4.5,
+      Math.round((totalDurationSec - DBUY_OUTRO_DURATION_SEC) * 10) / 10
     );
 
     // Re-render audio if exact total duration changed by > 0.15s
@@ -1359,7 +1367,7 @@ export async function composeVeoCommercialVideo(
         : initialAudio;
 
     const captionSpanSec = finalAudio.hasVoiceover
-      ? Math.min(targetMainDurationSec, 0.4 + Math.max(2, finalAudio.voiceDurationSec) + 0.35)
+      ? Math.min(totalDurationSec - 0.2, 0.4 + Math.max(2, finalAudio.voiceDurationSec))
       : targetMainDurationSec;
     const captions = buildSyncedCaptionTimeline(
       params.voiceoverScript,
@@ -1379,6 +1387,8 @@ export async function composeVeoCommercialVideo(
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
+    canvas.setAttribute('width', String(width));
+    canvas.setAttribute('height', String(height));
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) {
       throw new Error('Failed to initialize 2D compositing canvas.');
@@ -1431,35 +1441,47 @@ export async function composeVeoCommercialVideo(
         const timeBeforeOutro = targetMainDurationSec - t;
         if (timeBeforeOutro < outroCrossfadeSec) {
           const outroBlend = easeInOutCubic(1 - timeBeforeOutro / outroCrossfadeSec);
+          if (aspectRatio === '9:16') {
+            ctx.save();
+            ctx.globalAlpha = outroBlend;
+            renderWebsiteOutro(ctx, outroBlend * 0.1, width, height);
+            ctx.restore();
+          } else {
+            renderDBuyBrandedOutroCard(
+              ctx,
+              width,
+              height,
+              outroBlend * 0.25,
+              DBUY_OUTRO_DURATION_SEC,
+              priceBannerText,
+              outroBlend
+            );
+          }
+        }
+      } else {
+        // Restored 3-second Branded DBuy Outro Screen
+        const outroT = clamp(t - targetMainDurationSec, 0, DBUY_OUTRO_DURATION_SEC);
+        if (aspectRatio === '9:16') {
+          const outroProgress = clamp(outroT / DBUY_OUTRO_DURATION_SEC, 0, 1);
+          renderWebsiteOutro(ctx, outroProgress, width, height);
+        } else {
           renderDBuyBrandedOutroCard(
             ctx,
             width,
             height,
-            outroBlend * 0.25,
+            outroT,
             DBUY_OUTRO_DURATION_SEC,
             priceBannerText,
-            outroBlend
+            1
           );
         }
-      } else {
-        // Crisp 2.5-second Branded DBuy Outro Card
-        const outroT = clamp(t - targetMainDurationSec, 0, DBUY_OUTRO_DURATION_SEC);
-        renderDBuyBrandedOutroCard(
-          ctx,
-          width,
-          height,
-          outroT,
-          DBUY_OUTRO_DURATION_SEC,
-          priceBannerText,
-          1
-        );
       }
     };
 
     onProgress?.({
       stage: 'rendering',
       progressPct: 73,
-      message: `Compositing ${aspectRatio} Google Veo Video + 2.5s DBuy Outro...`,
+      message: `Compositing ${aspectRatio} Google Veo Video + 3s DBuy Outro...`,
       detail: `Encoding ${totalDurationSec.toFixed(1)}s MP4 (${width}×${height} @ ${FPS}fps)`,
     });
 
@@ -1528,7 +1550,7 @@ export async function composeVeoCommercialVideo(
       message: `Google Veo Commercial Ready (${totalDurationSec.toFixed(1)}s ${aspectRatio})`,
       detail: `${(file.size / (1024 * 1024)).toFixed(2)} MB · ${params.veoClip.modelUsed} + ${
         finalAudio.hasVoiceover ? 'Voiceover (17% Duck)' : 'Studio Beat'
-      } + 2.5s DBuy Outro`,
+      } + 3s DBuy Outro`,
     });
 
     return {

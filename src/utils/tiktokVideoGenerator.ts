@@ -1,6 +1,10 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { Product } from '../types';
-import { extractProductCutout, render1080x19203dStageScene } from './product3dStageRenderer';
+import {
+  drawPromoVideoFrame,
+  extractProductCutout,
+  render1080x19203dStageScene,
+} from './product3dStageRenderer';
 import {
   buildCombinedActionVideoPrompt,
   buildProductBoundInitialScript,
@@ -27,6 +31,7 @@ import {
   optimizeCommercialVisualPrompt,
   sanitizeCommercialCopy,
   sanitizeSpokenVoiceoverScript,
+  SUBSCRIBE_CTA_VOICEOVER,
 } from './videoPromptOptimizer';
 
 export {
@@ -654,7 +659,7 @@ function buildProductBoundDefaultScenes(
       durationSec: 2.8,
       headline: 'Built To Perform',
       subheadline: firstFeature,
-      voiceoverLine: '',
+      voiceoverLine: sentences[2] || '',
       visualPrompt: optimizeCommercialVisualPrompt(
         `Macro detail slow zoom-in with parallax depth on key visual features of ${cleanTitle}`,
         visualTheme,
@@ -670,7 +675,7 @@ function buildProductBoundDefaultScenes(
       durationSec: 2.4,
       headline: shortTitle,
       subheadline: 'Available now at DBUY Store',
-      voiceoverLine: sentences[1] || sentences[0] || '',
+      voiceoverLine: SUBSCRIBE_CTA_VOICEOVER,
       visualPrompt: optimizeCommercialVisualPrompt(
         `Clean studio hero slow zoom-in with subtle parallax on ${cleanTitle}`,
         visualTheme,
@@ -1132,12 +1137,11 @@ export async function renderCommercialAudioMix(params: {
   }
 
   const voiceStartOffsetSec = 0.4;
-  const outroSec = params.outroDurationSec ?? 0;
   const voiceDurationSec = decodedVoice ? decodedVoice.duration : 0;
   const computedDurationSec = decodedVoice
     ? Math.max(
         params.requestedDurationSec || 10.5,
-        Math.min(18, Math.ceil((voiceStartOffsetSec + decodedVoice.duration + Math.max(1.8, outroSec + 0.4)) * 10) / 10)
+        Math.min(18, Math.ceil((voiceStartOffsetSec + decodedVoice.duration + 0.45) * 10) / 10)
       )
     : Math.max(9.5, Math.min(16, params.requestedDurationSec || 10.5));
 
@@ -1577,6 +1581,10 @@ function renderMotionCommercialFrame(
   const sceneProgress = clamp(localTime / Math.max(0.01, activeSlice.durationSec), 0, 1);
 
   if (!isLandscape && width === 1080 && height === 1920) {
+    if (t >= Math.max(0, totalDuration - 3.0)) {
+      drawPromoVideoFrame(ctx, activeSlice.frame.img, t, totalDuration);
+      return;
+    }
     const prevSlice =
       activeSliceIdx > 0 && localTime < CROSSFADE_SEC ? timeline[activeSliceIdx - 1] : null;
     const mix = prevSlice ? easeInOutCubic(localTime / CROSSFADE_SEC) : 0;
@@ -1595,8 +1603,9 @@ function renderMotionCommercialFrame(
         isStaticCover: false,
         nextCutout: prevCutout ? activeCutout : null,
         cutoutTransition: prevCutout ? mix : 0,
+        rawProductImage: activeSlice.frame.img,
       },
-      activeSlice.scene.role === 'cta' || t >= Math.max(0, totalDuration - 2.5)
+      activeSlice.scene.role === 'cta' || t >= Math.max(0, totalDuration - 3.0)
     );
     return;
   }
@@ -2183,6 +2192,8 @@ export async function generateTikTokPromoVideo(
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
+  canvas.setAttribute('width', String(width));
+  canvas.setAttribute('height', String(height));
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) {
     throw new Error('Failed to initialize 2D rendering context.');
@@ -2273,5 +2284,6 @@ export async function generateTikTokPromoVideo(
     encoderUsed,
     hasVoiceover,
     autoDucked,
+    hasBrandedOutro: aspectRatio === '9:16',
   };
 }

@@ -17,6 +17,7 @@ import {
   optimizeCommercialVisualPrompt,
   sanitizeCommercialCopy,
   sanitizeSpokenVoiceoverScript,
+  SUBSCRIBE_CTA_VOICEOVER,
 } from '../../../src/utils/videoPromptOptimizer';
 
 const CORS_HEADERS = {
@@ -184,14 +185,14 @@ ${
 }
 
 # PART 1: PUNCHY 12-SECOND COMMERCIAL SCRIPT ("fullVoiceoverScript")
-- Structure strictly as: Hook -> Key Benefit -> Proof/Demo -> Urgency CTA.
-- Target 22 to 34 words total (3 to 4 crisp, energetic sentences) tailored to a "${voiceTone}" voice delivery.
+- Structure strictly as: Hook -> Key Benefit -> Proof/Demo -> Subscribe & Shop CTA.
+- Target 26 to 42 words total (3 to 4 crisp, energetic sentences) tailored to a "${voiceTone}" voice delivery.
 - Sound like a viral high-converting social brand ad — natural, vivid, scroll-stopping, and benefit-led.
-- Close with a short urgency CTA mentioning DBuy Store (e.g., "Grab yours today at DBuy Store.").
-- Distribute the spoken lines cleanly across the 4 scenes' "voiceoverLine" fields for narration voiceover.
+- MUST end with this exact closing sentence synced to the final 3-second outro: "${SUBSCRIBE_CTA_VOICEOVER}"
+- Distribute the spoken lines cleanly across the 4 scenes' "voiceoverLine" fields for narration voiceover (Scene 4 MUST deliver the subscribe call-to-action).
 
 # PART 2: SCENE-BY-SCENE KINETIC TYPOGRAPHY & MOTION CHOREOGRAPHY ("scenes")
-- Output exactly 4 scenes with roles: "hook", "showcase", "benefit", "cta" totaling ~9.6 seconds (followed by a 2.5s DBuy Branded Outro = ~12.1s total).
+- Output exactly 4 scenes with roles: "hook", "showcase", "benefit", "cta" totaling ~9.6 seconds (followed by a 3s DBuy Branded Outro = ~12.6s total).
 - For EACH scene, craft:
   * "calloutBadge": A punchy 2-4 word feature pill badge tailored to this exact product (examples: "Apple Find My Ready", "Zero Monthly Fees", "Track Anywhere", "Fast USB-C Charge", "Instant Setup").
   * "headline": Ultra-crisp kinetic display title (2-4 words, punchy).
@@ -241,7 +242,7 @@ Product Details: ${rawDescriptionInput}`;
         fullVoiceoverScript: {
           type: Type.STRING,
           description:
-            'Punchy 12-15 second (22-36 word) Hook -> Key Benefit -> Urgency CTA commercial script.',
+            'Punchy 12-15 second (26-44 word) Hook -> Key Benefit -> Subscribe CTA commercial script ending with "Subscribe to our channel for more amazing deals and shop now at www.dbuystore.com!".',
         },
         scenes: {
           type: Type.ARRAY,
@@ -326,10 +327,13 @@ Product Details: ${rawDescriptionInput}`;
       );
 
       const fallbackLine =
-        scriptSentences[idx] ||
-        (idx === 3 ? scriptSentences[scriptSentences.length - 1] || fullVoiceoverScript : '');
+        idx === 3
+          ? SUBSCRIBE_CTA_VOICEOVER
+          : scriptSentences[idx] || '';
       const syncedLine =
-        sanitizeSpokenVoiceoverScript(String(src.voiceoverLine || '')).slice(0, 140) || fallbackLine;
+        idx === 3
+          ? SUBSCRIBE_CTA_VOICEOVER
+          : sanitizeSpokenVoiceoverScript(String(src.voiceoverLine || '')).slice(0, 200) || fallbackLine;
       const headline =
         sanitizeCommercialCopy(String(src.headline || '')).slice(0, 44) ||
         ROLE_LABELS[expectedRole];

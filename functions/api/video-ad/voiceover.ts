@@ -40,7 +40,7 @@ export async function onRequestPost(context: any) {
     }
 
     const body = await context.request.json();
-    const cleanedScript = sanitizeSpokenVoiceoverScript(String(body?.script || '')).slice(0, 400);
+    const cleanedScript = sanitizeSpokenVoiceoverScript(String(body?.script || '')).slice(0, 600);
     if (!cleanedScript || countWords(cleanedScript) < 3) {
       return new Response(
         JSON.stringify({

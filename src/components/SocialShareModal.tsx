@@ -2324,9 +2324,11 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
                       <div
-                        className={`sm:col-span-5 rounded-xl overflow-hidden bg-black ${
-                          ttGeneratedMeta?.aspectRatio === '16:9' ? 'aspect-video' : 'aspect-[9/16] max-h-60'
-                        } mx-auto w-full flex items-center justify-center border border-slate-700`}
+                        className={`sm:col-span-5 rounded-xl overflow-hidden ${
+                          ttGeneratedMeta?.aspectRatio === '16:9'
+                            ? 'aspect-video w-full mx-auto bg-black'
+                            : 'aspect-[9/16] w-full max-w-[360px] mx-auto bg-black'
+                        } flex items-center justify-center border border-slate-700`}
                       >
                         {ttVideoPreviewUrl ? (
                           <video
@@ -2334,7 +2336,11 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
                             src={ttVideoPreviewUrl}
                             controls
                             playsInline
-                            className="w-full h-full object-contain"
+                            className={
+                              ttGeneratedMeta?.aspectRatio === '16:9'
+                                ? 'w-full h-full object-contain'
+                                : 'aspect-[9/16] w-full max-w-[360px] mx-auto object-cover bg-black'
+                            }
                           />
                         ) : (
                           <Play className="w-8 h-8 text-slate-500" />
@@ -2424,12 +2430,12 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
                     </div>
                   )}
                   {ttVideoUrlInput.trim().startsWith('https://') && (
-                    <div className="rounded-xl overflow-hidden bg-black max-h-48 flex items-center justify-center border border-slate-700">
+                    <div className="aspect-[9/16] w-full max-w-[360px] mx-auto rounded-xl overflow-hidden bg-black flex items-center justify-center border border-slate-700">
                       <video
                         src={ttVideoUrlInput.trim()}
                         controls
                         playsInline
-                        className="max-h-48 w-full object-contain"
+                        className="aspect-[9/16] w-full max-w-[360px] mx-auto object-cover bg-black"
                       />
                     </div>
                   )}

@@ -394,9 +394,12 @@ export function verifyVoiceoverBindsProduct(
   return false;
 }
 
+export const SUBSCRIBE_CTA_VOICEOVER =
+  'Subscribe to our channel for more amazing deals and shop now at www.dbuystore.com!';
+
 /**
  * Builds a punchy, high-converting 10–15 second commercial voiceover script
- * (Hook -> Value/Demo -> Call to Action, ~22–32 words) derived strictly from the product.
+ * (Hook -> Value/Demo -> Subscribe CTA, ~22–38 words) derived strictly from the product.
  */
 export function buildProductBoundInitialScript(product: {
   title?: string;
@@ -436,20 +439,20 @@ export function buildProductBoundInitialScript(product: {
     : 'sleek modern design built for daily life';
 
   const candidate = sanitizeSpokenVoiceoverScript(
-    `Ready to upgrade with ${shortName}? Experience ${lowerPrimary}, paired with ${lowerSecondary}. Order yours today at DBuy Store.`
+    `Ready to upgrade with ${shortName}? Experience ${lowerPrimary}, paired with ${lowerSecondary}. ${SUBSCRIBE_CTA_VOICEOVER}`
   );
-  if (countWords(candidate) <= 40) {
+  if (countWords(candidate) <= 46) {
     return candidate;
   }
   return sanitizeSpokenVoiceoverScript(
-    `Meet ${shortName}. Built for ${lowerPrimary} and effortless daily performance. Order yours today at DBuy Store.`
+    `Meet ${shortName}. Built for ${lowerPrimary} and effortless daily performance. ${SUBSCRIBE_CTA_VOICEOVER}`
   );
 }
 
 /**
- * Enforces clean 10–15 second commercial voiceover rules:
+ * Enforces clean 10–15 second commercial voiceover rules synced to the 3s outro:
  * - Sanitized of all meta-instructions, accents, SKUs, dimensions, shipping terms
- * - 2 to 4 punchy sentences (12 to 44 words total, ideal for 10–15s pacing)
+ * - Keeps body concise (1–3 sentences, max 30 words) and always closes with SUBSCRIBE_CTA_VOICEOVER
  */
 export function enforceShortVoiceoverScript(
   rawScript: string,
@@ -460,30 +463,48 @@ export function enforceShortVoiceoverScript(
     return buildProductBoundInitialScript(product);
   }
 
-  // Keep up to 4 crisp sentences for Hook -> Value/Demo -> CTA pacing
-  const sentences = cleaned
+  const allSentences = cleaned
     .split(/(?<=[.!?])\s+/)
     .map((s) => s.trim())
-    .filter(Boolean)
-    .slice(0, 4);
+    .filter(Boolean);
 
-  let joined = sentences.join(' ').trim();
+  const bodySentences = allSentences.filter((s, idx) => {
+    const isLast = idx === allSentences.length - 1;
+    if (!isLast) return true;
+    const lower = s.toLowerCase();
+    if (lower.includes('subscribe to our channel') || lower.includes('www.dbuystore.com')) {
+      return false;
+    }
+    if (/^(?:order|grab|get|shop)\s+yours\b.*\bdbuy\s*store\b/i.test(lower)) {
+      return false;
+    }
+    return true;
+  });
 
-  if (countWords(joined) > 44) {
-    const tokens = joined
+  let bodyText = bodySentences.slice(0, 3).join(' ').trim();
+
+  if (countWords(bodyText) > 30) {
+    const tokens = bodyText
       .split(/\s+/)
       .filter((t) => Boolean(t) && !/^[—–-]+$/.test(t));
     const trailingStop = new Set(['for', 'and', 'or', 'with', 'the', 'a', 'an', 'to', 'of', 'in', 'on']);
-    let kept = tokens.slice(0, 36);
+    let kept = tokens.slice(0, 28);
     while (
-      kept.length > 10 &&
+      kept.length > 8 &&
       trailingStop.has(kept[kept.length - 1].toLowerCase().replace(/[.,;:!?]+$/, ''))
     ) {
       kept.pop();
     }
-    const trimmed = kept.join(' ').replace(/[,.;:!?—–-]+$/, '');
-    joined = trimmed ? `${trimmed}. Order yours today at DBuy Store.` : buildProductBoundInitialScript(product);
+    bodyText = kept.join(' ').replace(/[,.;:!?—–-]+$/, '');
   }
+
+  if (bodyText && !/[.!?]$/.test(bodyText)) {
+    bodyText = `${bodyText}.`;
+  }
+
+  const joined = bodyText
+    ? `${bodyText} ${SUBSCRIBE_CTA_VOICEOVER}`
+    : buildProductBoundInitialScript(product);
 
   const productContext = [
     product.description || '',
@@ -776,7 +797,7 @@ export function generateFallbackSpeechWav(script: string): string {
 
 /**
  * Generates clean, product-bound 4-scene kinetic callout & motion storyboard defaults
- * (~9.6s main + 2.5s DBuy Outro = ~12.1s total) before or alongside Gemini Director planning.
+ * (~9.6s main + 3s DBuy Outro = ~12.6s total) before or alongside Gemini Director planning.
  */
 export function buildDirectorFallbackScenes(
   product: {
@@ -888,8 +909,7 @@ export function buildDirectorFallbackScenes(
       subheadline: `${priceTag} · Fast Worldwide Dispatch`,
       calloutBadge: priceTag,
       highlightWord: 'TODAY',
-      voiceoverLine:
-        sentences[sentences.length - 1] || 'Order yours today at DBuy Store.',
+      voiceoverLine: SUBSCRIBE_CTA_VOICEOVER,
       visualPrompt: optimizeCommercialVisualPrompt(
         `Studio light sweep closing hero shot of ${cleanTitle}`,
         visualTheme,

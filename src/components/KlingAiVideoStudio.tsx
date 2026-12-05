@@ -766,7 +766,7 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
             </div>
 
             {/* 9:16 Vertical Container */}
-            <div className="relative w-full max-w-[280px] aspect-[9/16] rounded-2xl overflow-hidden bg-slate-950 border border-slate-800 shadow-lg flex items-center justify-center">
+            <div className="relative aspect-[9/16] w-full max-w-[360px] mx-auto rounded-2xl overflow-hidden bg-black border border-slate-800 shadow-lg flex items-center justify-center">
               {generatedVideoUrl ? (
                 <>
                   <video
@@ -778,7 +778,7 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
                     autoPlay
                     onPlay={() => setIsPlaying(true)}
                     onPause={() => setIsPlaying(false)}
-                    className="w-full h-full object-cover"
+                    className="aspect-[9/16] w-full max-w-[360px] mx-auto object-cover bg-black"
                   />
                   {/* Subtle watermarking indicator */}
                   <div className="absolute top-3 left-3 px-2 py-0.5 rounded-md bg-black/60 backdrop-blur-xs text-[10px] font-mono text-white/90">
