@@ -843,10 +843,12 @@ function renderKineticDiscountAndPriceBadge(
   y: number,
   discountTag: string,
   priceText: string,
+  origPriceText: string,
   alpha: number,
   scale: number,
   scaleFactor: number,
-  accentRgb: [number, number, number]
+  accentRgb: [number, number, number],
+  timeSec: number
 ) {
   if (alpha <= 0) return;
   ctx.save();
@@ -854,59 +856,131 @@ function renderKineticDiscountAndPriceBadge(
   ctx.translate(x, y);
   ctx.scale(scale, scale);
 
-  ctx.font = `900 ${Math.round(18 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
-  const discW = discountTag ? ctx.measureText(discountTag).width + 28 * scaleFactor : 0;
-  ctx.font = `900 ${Math.round(22 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
-  const priceW = ctx.measureText(priceText).width + 30 * scaleFactor;
-  const totalW = (discW > 0 ? discW + 12 * scaleFactor : 0) + priceW;
-  const badgeH = 50 * scaleFactor;
+  const hasDiscount = Boolean(origPriceText && origPriceText !== priceText);
 
-  let startX = -totalW / 2;
+  const origFont = `700 ${Math.round(15 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+  const discFont = `900 ${Math.round(14 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
+  const saleFont = `900 ${Math.round(30 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
 
-  if (discountTag && discW > 0) {
-    // Glowing discount pill (e.g. -28% OFF)
-    ctx.shadowColor = 'rgba(239, 68, 68, 0.55)';
-    ctx.shadowBlur = 20 * scaleFactor;
-    const discGrad = ctx.createLinearGradient(startX, 0, startX + discW, 0);
-    discGrad.addColorStop(0, '#DC2626');
-    discGrad.addColorStop(1, '#EF4444');
-    ctx.fillStyle = discGrad;
-    drawRoundedRect(ctx, startX, -badgeH / 2, discW, badgeH, 15 * scaleFactor);
-    ctx.fill();
-    ctx.shadowBlur = 0;
+  ctx.font = origFont;
+  const origW = hasDiscount ? ctx.measureText(origPriceText).width : 0;
+  ctx.font = discFont;
+  const discW = hasDiscount && discountTag ? ctx.measureText(discountTag).width + 24 * scaleFactor : 0;
+  ctx.font = saleFont;
+  const saleW = ctx.measureText(priceText).width + 36 * scaleFactor;
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
-    ctx.lineWidth = 1.6 * scaleFactor;
-    drawRoundedRect(ctx, startX, -badgeH / 2, discW, badgeH, 15 * scaleFactor);
-    ctx.stroke();
+  const topRowW = hasDiscount ? origW + 12 * scaleFactor + discW : 0;
+  const badgeW = Math.max(saleW, topRowW + 28 * scaleFactor, 240 * scaleFactor);
+  const badgeH = hasDiscount ? 84 * scaleFactor : 56 * scaleFactor;
 
-    ctx.fillStyle = '#FFFFFF';
-    ctx.font = `900 ${Math.round(17 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(discountTag, startX + discW / 2, 1 * scaleFactor);
+  const startX = -badgeW / 2;
+  const startY = -badgeH / 2;
 
-    startX += discW + 12 * scaleFactor;
-  }
-
-  // Price Card
-  ctx.shadowColor = rgbStr(accentRgb, 0.45);
-  ctx.shadowBlur = 24 * scaleFactor;
-  ctx.fillStyle = 'rgba(8, 15, 32, 0.92)';
-  drawRoundedRect(ctx, startX, -badgeH / 2, priceW, badgeH, 15 * scaleFactor);
+  // Frosted dark glass backing with warm golden-amber outer glow
+  const pulse = Math.sin(timeSec * 6) * 0.15 + 0.85;
+  ctx.shadowColor = 'rgba(250, 204, 21, 0.58)';
+  ctx.shadowBlur = (28 + pulse * 8) * scaleFactor;
+  ctx.fillStyle = 'rgba(7, 13, 26, 0.95)';
+  drawRoundedRect(ctx, startX, startY, badgeW, badgeH, 18 * scaleFactor);
   ctx.fill();
   ctx.shadowBlur = 0;
 
-  ctx.strokeStyle = rgbStr(accentRgb, 0.75);
+  // Golden-amber border
+  ctx.strokeStyle = 'rgba(250, 204, 21, 0.85)';
   ctx.lineWidth = 2 * scaleFactor;
-  drawRoundedRect(ctx, startX, -badgeH / 2, priceW, badgeH, 15 * scaleFactor);
+  drawRoundedRect(ctx, startX, startY, badgeW, badgeH, 18 * scaleFactor);
   ctx.stroke();
 
-  ctx.fillStyle = '#38BDF8';
-  ctx.font = `900 ${Math.round(22 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, sans-serif`;
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(priceText, startX + priceW / 2, 1 * scaleFactor);
+  // Soft specular light sweep across price badge
+  const sweepProgress = (timeSec * 1.4) % 2;
+  if (sweepProgress >= 0 && sweepProgress <= 1) {
+    ctx.save();
+    ctx.beginPath();
+    drawRoundedRect(ctx, startX, startY, badgeW, badgeH, 18 * scaleFactor);
+    ctx.clip();
+    const sweepX = startX + sweepProgress * (badgeW * 2) - badgeW * 0.5;
+    const sweepGrad = ctx.createLinearGradient(sweepX - 60, startY, sweepX + 60, startY + badgeH);
+    sweepGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    sweepGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.42)');
+    sweepGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = sweepGrad;
+    ctx.fillRect(startX, startY, badgeW, badgeH);
+    ctx.restore();
+  }
+
+  if (hasDiscount) {
+    // Top Row inside price block
+    const topRowY = startY + 22 * scaleFactor;
+    const rowContentW = origW + 12 * scaleFactor + discW;
+    let currX = -rowContentW / 2;
+
+    // Original Price in muted silver/white with sharp vibrant red diagonal strikethrough line
+    ctx.font = origFont;
+    ctx.fillStyle = '#CBD5E1';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(origPriceText, currX, topRowY);
+
+    ctx.strokeStyle = '#EF4444';
+    ctx.lineWidth = 2.4 * scaleFactor;
+    ctx.beginPath();
+    ctx.moveTo(currX - 3 * scaleFactor, topRowY + 5 * scaleFactor);
+    ctx.lineTo(currX + origW + 3 * scaleFactor, topRowY - 7 * scaleFactor);
+    ctx.stroke();
+
+    currX += origW + 12 * scaleFactor;
+
+    // Bold red/amber discount pill with subtle 60fps attention pulse animation
+    if (discountTag) {
+      const pillScale = 1 + Math.sin(timeSec * 8) * 0.04;
+      ctx.save();
+      ctx.translate(currX + discW / 2, topRowY);
+      ctx.scale(pillScale, pillScale);
+
+      ctx.shadowColor = 'rgba(239, 68, 68, 0.65)';
+      ctx.shadowBlur = 16 * scaleFactor;
+      const discGrad = ctx.createLinearGradient(-discW / 2, 0, discW / 2, 0);
+      discGrad.addColorStop(0, '#DC2626');
+      discGrad.addColorStop(1, '#EF4444');
+      ctx.fillStyle = discGrad;
+      drawRoundedRect(ctx, -discW / 2, -14 * scaleFactor, discW, 28 * scaleFactor, 12 * scaleFactor);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.lineWidth = 1.5 * scaleFactor;
+      drawRoundedRect(ctx, -discW / 2, -14 * scaleFactor, discW, 28 * scaleFactor, 12 * scaleFactor);
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = discFont;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(discountTag, 0, 1 * scaleFactor);
+      ctx.restore();
+    }
+
+    // Main focal point directly below: new sale price at 2x larger font size in ultra-bold crisp white with warm golden-amber outer glow
+    const saleY = startY + 56 * scaleFactor;
+    ctx.shadowColor = 'rgba(250, 204, 21, 0.75)';
+    ctx.shadowBlur = 22 * scaleFactor;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = saleFont;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(priceText, 0, saleY);
+    ctx.shadowBlur = 0;
+  } else {
+    // Single centered large glowing price pill without empty discount tag
+    ctx.shadowColor = 'rgba(250, 204, 21, 0.75)';
+    ctx.shadowBlur = 22 * scaleFactor;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = saleFont;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(priceText, 0, 0);
+    ctx.shadowBlur = 0;
+  }
 
   ctx.restore();
 }
@@ -1000,28 +1074,77 @@ function renderAnimatedProductStage(
   const isLandscape = width > height;
   const scaleFactor = Math.min(width, height) / 720;
   const beatPhase = (sceneTimeSec * (bpm / 60)) % 1;
-  const beatHit = Math.pow(1 - beatPhase, 4);
+  const beatPulse = Math.pow(1 - beatPhase, 4);
 
-  // Stage container geometry (zoomed-out framing in 9:16 + clears right 18% & bottom 25% Safe Zones)
+  // Stage container geometry
   const stageCenterX = isLandscape ? width / 2 : width * 0.45;
   const stageCenterY = isLandscape ? height * 0.48 : height * 0.39;
+  const floorY = height * (isLandscape ? 0.72 : 0.60);
+
+  // 1. Overhead Volumetric Stage Spotlights shining from top corners
+  ctx.save();
+  ctx.globalAlpha = 0.24 * transitionAlpha;
+  // Top-Left Spotlight Beam
+  const tlBeam = ctx.createLinearGradient(0, 0, stageCenterX, floorY);
+  tlBeam.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
+  tlBeam.addColorStop(0.4, rgbStr(accentRgb, 0.55));
+  tlBeam.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = tlBeam;
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(width * 0.28, 0);
+  ctx.lineTo(stageCenterX + width * 0.18, floorY);
+  ctx.lineTo(stageCenterX - width * 0.28, floorY);
+  ctx.closePath();
+  ctx.fill();
+
+  // Top-Right Spotlight Beam (Warm Amber & Cool Blue pulse)
+  const trBeam = ctx.createLinearGradient(width, 0, stageCenterX, floorY);
+  trBeam.addColorStop(0, 'rgba(255, 255, 255, 0.75)');
+  trBeam.addColorStop(0.4, `rgba(56, 189, 248, ${0.45 + beatPulse * 0.22})`);
+  trBeam.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = trBeam;
+  ctx.beginPath();
+  ctx.moveTo(width, 0);
+  ctx.lineTo(width * 0.72, 0);
+  ctx.lineTo(stageCenterX + width * 0.28, floorY);
+  ctx.lineTo(stageCenterX - width * 0.18, floorY);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // 2. 3D Glowing Studio Pedestal & Floor Reflection
   const maxStageW = isLandscape ? width * 0.46 : width * 0.64;
   const maxStageH = isLandscape ? height * 0.62 : height * 0.36;
-
   const photoAspect = photo.aspect;
-  let cardW = maxStageW;
-  let cardH = cardW / Math.max(0.55, Math.min(1.85, photoAspect));
-  if (cardH > maxStageH) {
-    cardH = maxStageH;
-    cardW = cardH * Math.max(0.55, Math.min(1.85, photoAspect));
+  let pedW = maxStageW;
+  let pedH = pedW / Math.max(0.55, Math.min(1.85, photoAspect));
+  if (pedH > maxStageH) {
+    pedH = maxStageH;
+    pedW = pedH * Math.max(0.55, Math.min(1.85, photoAspect));
   }
-  // Keep a sleek balanced minimum aspect ratio so cards feel sculptural
-  cardW = Math.max(cardW, maxStageW * 0.72);
-  cardH = Math.max(cardH, maxStageH * 0.68);
+  pedW = Math.max(pedW, maxStageW * 0.72);
+  pedH = Math.max(pedH, maxStageH * 0.68);
 
-  const cornerR = 32 * scaleFactor;
+  const pedestalRadiusX = pedW * 0.64;
+  const pedestalRadiusY = pedestalRadiusX * 0.28;
+  const pedestalCenterY = floorY + 12 * scaleFactor;
+  const hoverOffsetY = Math.sin(sceneTimeSec * 2.6) * 8 * scaleFactor;
 
-  // Compute dynamic 2.5D / 3D transform parameters per motionStyle
+  renderGlowingStudioPedestal(
+    ctx,
+    stageCenterX,
+    pedestalCenterY,
+    pedestalRadiusX,
+    pedestalRadiusY,
+    accentRgb,
+    [30, 41, 59],
+    beatPulse,
+    hoverOffsetY,
+    scaleFactor
+  );
+
+  // 3. Product Transform & Motion Choreography (3D Perspective Parallax Tilt + Cinematic Zoom-in)
   let tx = 0;
   let ty = Math.sin(sceneTimeSec * 2.6) * 8 * scaleFactor;
   let scaleX = 1;
@@ -1029,79 +1152,45 @@ function renderAnimatedProductStage(
   let rotRad = 0;
   let skewX = 0;
   let skewY = 0;
-  let shadowOffsetX = 0;
-  let shadowOffsetY = 26 * scaleFactor;
-  let ghostStrength = 0;
-  let shockwaveProgress = -1;
-  let lightSweepProgress = -1;
 
   const enterT = clamp(sceneTimeSec / 0.44, 0, 1);
+  const pushIn = lerp(0.92, 1.08, easeOutQuart(sceneProgress));
 
   if (motionStyle === 'zoom_punch') {
     const punch = easeSpringOvershoot(enterT);
-    const punchScale = lerp(0.58, 1.0, punch) + sceneProgress * 0.045 + beatHit * 0.022;
+    const punchScale = (lerp(0.58, 1.0, punch) + sceneProgress * 0.045 + beatPulse * 0.025) * pushIn;
     scaleX = punchScale;
     scaleY = punchScale;
     ty += (1 - easeWhipOut(enterT)) * 45 * scaleFactor;
     rotRad = lerp(-0.045, 0.012, easeWhipOut(enterT)) + Math.sin(sceneTimeSec * 1.9) * 0.01;
-    shockwaveProgress = clamp(sceneTimeSec / 0.65, 0, 1);
-  } else if (motionStyle === 'whip_pan') {
-    const whip = easeWhipOut(enterT);
-    const direction = 1;
-    tx = (1 - whip) * width * 0.85 * direction + lerp(-12, 16, sceneProgress) * scaleFactor;
-    const velocity = Math.max(0, 1 - enterT * 1.65);
-    skewX = -velocity * 0.22 * direction;
-    scaleX = 1 + velocity * 0.08 + sceneProgress * 0.035;
-    scaleY = 1 - velocity * 0.03 + sceneProgress * 0.035;
-    ghostStrength = velocity;
   } else if (motionStyle === 'tilt_3d') {
     const enter = easeWhipOut(enterT);
     const tiltWave = Math.sin(sceneProgress * Math.PI * 1.4 - 0.55);
-    const tiltAngle = tiltWave * 0.36; // simulated ~20 deg Y-axis 3D rotation
-    scaleX = lerp(0.82, 1.02, enter) * (1 - Math.abs(tiltAngle) * 0.16);
-    scaleY = lerp(0.84, 1.02, enter) * (1 + Math.abs(tiltAngle) * 0.02);
+    const tiltAngle = tiltWave * 0.36;
+    scaleX = (lerp(0.82, 1.04, enter) * (1 - Math.abs(tiltAngle) * 0.16)) * pushIn;
+    scaleY = (lerp(0.84, 1.04, enter) * (1 + Math.abs(tiltAngle) * 0.02)) * pushIn;
     skewY = tiltAngle * 0.14;
     rotRad = tiltAngle * 0.07;
     tx = tiltWave * 18 * scaleFactor;
     ty += (1 - enter) * 60 * scaleFactor;
-    shadowOffsetX = -tiltWave * 36 * scaleFactor;
-    shadowOffsetY = 30 * scaleFactor;
-    lightSweepProgress = clamp((sceneProgress - 0.1) / 0.8, 0, 1);
   } else if (motionStyle === 'parallax_float') {
     const enter = easeWhipOut(enterT);
     const floatWave = Math.sin(sceneTimeSec * 1.8);
     const floatCos = Math.cos(sceneTimeSec * 1.4);
-    scaleX = lerp(0.88, 1.0, enter) + Math.sin(sceneProgress * Math.PI) * 0.04;
+    scaleX = (lerp(0.88, 1.02, enter) + Math.sin(sceneProgress * Math.PI) * 0.04) * pushIn;
     scaleY = scaleX;
     tx = floatCos * 22 * scaleFactor;
     ty += (1 - enter) * 45 * scaleFactor + floatWave * 14 * scaleFactor;
     rotRad = floatCos * 0.028;
-    skewY = floatCos * 0.04;
-    shadowOffsetX = -floatCos * 20 * scaleFactor;
-    shadowOffsetY = (26 + floatWave * 8) * scaleFactor;
-    lightSweepProgress = clamp((sceneProgress - 0.15) / 0.75, 0, 1);
-  } else if (motionStyle === 'dof_blur_whip') {
-    const whip = easeWhipOut(enterT);
-    const velocity = Math.max(0, 1 - enterT * 1.8);
-    tx = (1 - whip) * width * 0.78 + lerp(-10, 14, sceneProgress) * scaleFactor;
-    ty += (1 - whip) * 22 * scaleFactor;
-    skewX = -velocity * 0.28;
-    scaleX = 1 + velocity * 0.12 + sceneProgress * 0.035;
-    scaleY = 1 - velocity * 0.04 + sceneProgress * 0.035;
-    ghostStrength = velocity * 1.35;
-    lightSweepProgress = clamp((sceneTimeSec - 0.1) / 1.0, 0, 1);
   } else {
-    // light_sweep
     const enter = easeWhipOut(enterT);
-    const baseS = lerp(0.92, 1.04, enter) + Math.sin(sceneProgress * Math.PI) * 0.03;
+    const baseS = (lerp(0.92, 1.06, enter) + Math.sin(sceneProgress * Math.PI) * 0.03) * pushIn;
     scaleX = baseS;
     scaleY = baseS;
     tx = Math.sin(sceneProgress * Math.PI * 1.2) * 14 * scaleFactor;
     rotRad = lerp(0.025, -0.02, sceneProgress);
-    lightSweepProgress = clamp((sceneTimeSec - 0.15) / 1.4, 0, 1);
   }
 
-  // Outgoing whip-cut exit animation
   if (isOutgoing) {
     const outEase = easeWhipIn(outgoingProgress);
     tx -= outEase * width * 0.72;
@@ -1110,141 +1199,68 @@ function renderAnimatedProductStage(
     scaleY *= lerp(1, 0.88, outEase);
   }
 
-  // Expanding beat shockwave ring behind hero product (Zoom-Punch / Cut Hit)
-  if (!isOutgoing && shockwaveProgress >= 0 && shockwaveProgress < 1) {
+  const cutoutCanvas = photo.cutoutCanvas || photo.img;
+  const rimCanvas = photo.rimSilhouetteCanvas || cutoutCanvas;
+  const imgW = cutoutCanvas.width || 400;
+  const imgH = cutoutCanvas.height || 400;
+
+  const maxW = isLandscape ? width * 0.44 : width * 0.62;
+  const maxH = isLandscape ? height * 0.52 : height * 0.35;
+  const fitScale = Math.min(maxW / imgW, maxH / imgH);
+  const prodCenterY = stageCenterY - pedH * 0.2 + ty;
+
+  // 4. Grounded Contact Shadow & Inverted Reflection on Glossy Floor
+  ctx.save();
+  ctx.translate(stageCenterX + tx, pedestalCenterY);
+  ctx.scale(fitScale * scaleX, -fitScale * scaleY * 0.38);
+  ctx.globalAlpha = 0.24 * transitionAlpha;
+  ctx.drawImage(cutoutCanvas, -imgW / 2, -(pedestalCenterY - prodCenterY));
+  ctx.restore();
+
+  // 5. Standalone 3D Hero Object with Rim Highlight & Zero Bounding Box
+  ctx.save();
+  ctx.globalAlpha = clamp(transitionAlpha, 0, 1);
+  ctx.translate(stageCenterX + tx, prodCenterY);
+  ctx.rotate(rotRad);
+  ctx.transform(1, skewY, skewX, 1, 0, 0);
+  ctx.scale(fitScale * scaleX, fitScale * scaleY);
+
+  // Soft ambient back glow / drop shadow behind standalone cutout
+  ctx.save();
+  ctx.shadowColor = rgbStr(accentRgb, 0.85);
+  ctx.shadowBlur = 42 * scaleFactor;
+  ctx.globalAlpha = 0.75;
+  ctx.drawImage(rimCanvas, -imgW / 2, -imgH / 2, imgW, imgH);
+  ctx.restore();
+
+  // Top-down rim highlight silhouette
+  ctx.save();
+  ctx.shadowColor = 'rgba(255, 255, 255, 0.95)';
+  ctx.shadowBlur = 24 * scaleFactor;
+  ctx.globalAlpha = 0.70;
+  ctx.drawImage(rimCanvas, -imgW / 2, -imgH / 2, imgW, imgH);
+  ctx.restore();
+
+  // Draw clean product cutout with zero bounding box
+  ctx.drawImage(cutoutCanvas, -imgW / 2, -imgH / 2, imgW, imgH);
+
+  // Specular light sweep across standalone product
+  const sweepProg = clamp((sceneTimeSec / Math.max(0.1, photo.aspect)) * 2.2 - 0.4, -0.4, 1.4);
+  if (sweepProg >= 0 && sweepProg <= 1) {
     ctx.save();
-    const ringRadius = lerp(cardW * 0.35, Math.max(cardW, cardH) * 0.88, easeOutQuart(shockwaveProgress));
-    ctx.globalAlpha = (1 - shockwaveProgress) * 0.55 * transitionAlpha;
-    ctx.strokeStyle = rgbStr(accentRgb, 1);
-    ctx.lineWidth = (1 - shockwaveProgress) * 10 * scaleFactor;
-    ctx.beginPath();
-    ctx.arc(stageCenterX, stageCenterY, ringRadius, 0, Math.PI * 2);
-    ctx.stroke();
+    ctx.globalCompositeOperation = 'source-atop';
+    const sweepX = lerp(-imgW * 0.8, imgW * 0.8, sweepProg);
+    const sweepGrad = ctx.createLinearGradient(sweepX - 70, -imgH, sweepX + 70, imgH);
+    sweepGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    sweepGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.55)');
+    sweepGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = sweepGrad;
+    ctx.fillRect(-imgW / 2, -imgH / 2, imgW, imgH);
     ctx.restore();
   }
 
-  // Helper to draw the 2.5D product card at current transform
-  const drawCardGeometry = (alphaOverride?: number, extraTx = 0) => {
-    ctx.save();
-    ctx.globalAlpha = clamp((alphaOverride ?? 1) * transitionAlpha, 0, 1);
-    ctx.translate(stageCenterX + tx + extraTx, stageCenterY + ty);
-    ctx.rotate(rotRad);
-    ctx.transform(scaleX, skewY, skewX, scaleY, 0, 0);
-
-    const x = -cardW / 2;
-    const y = -cardH / 2;
-
-    // 1. Floating 3D Cast Shadow + Ambient Accent Glow behind card
-    if (alphaOverride === undefined) {
-      ctx.save();
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.62)';
-      ctx.shadowBlur = 48 * scaleFactor;
-      ctx.shadowOffsetX = shadowOffsetX;
-      ctx.shadowOffsetY = shadowOffsetY;
-      ctx.fillStyle = photo.isBrightStudioBg ? '#F8FAFC' : '#0B1221';
-      drawRoundedRect(ctx, x, y, cardW, cardH, cornerR);
-      ctx.fill();
-      ctx.restore();
-
-      // Subtle glowing aura rim around the card
-      ctx.save();
-      ctx.shadowColor = rgbStr(accentRgb, 0.55);
-      ctx.shadowBlur = 34 * scaleFactor;
-      ctx.strokeStyle = rgbStr(accentRgb, 0.45);
-      ctx.lineWidth = 2.5 * scaleFactor;
-      drawRoundedRect(ctx, x, y, cardW, cardH, cornerR);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    // 2. Clipped Card Surface + Product Image
-    ctx.save();
-    drawRoundedRect(ctx, x, y, cardW, cardH, cornerR);
-    ctx.clip();
-
-    if (photo.isBrightStudioBg) {
-      // Premium soft ceramic-studio backing for crisp white-bg product photos
-      const ceramic = ctx.createRadialGradient(0, -cardH * 0.1, cardW * 0.08, 0, 0, cardW * 0.85);
-      ceramic.addColorStop(0, '#FFFFFF');
-      ceramic.addColorStop(0.75, '#F8FAFC');
-      ceramic.addColorStop(1, '#E2E8F0');
-      ctx.fillStyle = ceramic;
-      ctx.fillRect(x, y, cardW, cardH);
-
-      const pad = 22 * scaleFactor;
-      const availW = cardW - pad * 2;
-      const availH = cardH - pad * 2;
-      const containScale = Math.min(availW / photo.img.naturalWidth, availH / photo.img.naturalHeight);
-      const dw = photo.img.naturalWidth * containScale;
-      const dh = photo.img.naturalHeight * containScale;
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(photo.img, -dw / 2, -dh / 2, dw, dh);
-    } else {
-      // Full-bleed cover with gentle internal parallax zoom
-      const coverScale =
-        Math.max(cardW / photo.img.naturalWidth, cardH / photo.img.naturalHeight) *
-        (1.04 + sceneProgress * 0.05);
-      const dw = photo.img.naturalWidth * coverScale;
-      const dh = photo.img.naturalHeight * coverScale;
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-      ctx.drawImage(photo.img, -dw / 2, -dh / 2, dw, dh);
-    }
-
-    // 3. Dynamic Volumetric Studio Light Sweep Sheen across surface
-    if (alphaOverride === undefined && lightSweepProgress >= 0 && lightSweepProgress <= 1) {
-      const sweepX = lerp(-cardW * 0.95, cardW * 0.95, easeInOutExpo(lightSweepProgress));
-      ctx.save();
-      ctx.globalCompositeOperation = 'screen';
-      const sheenGrad = ctx.createLinearGradient(
-        sweepX - cardW * 0.28,
-        -cardH * 0.6,
-        sweepX + cardW * 0.28,
-        cardH * 0.6
-      );
-      sheenGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-      sheenGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0.16)');
-      sheenGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.42)');
-      sheenGrad.addColorStop(0.55, 'rgba(255, 255, 255, 0.14)');
-      sheenGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.fillStyle = sheenGrad;
-      ctx.fillRect(x, y, cardW, cardH);
-      ctx.restore();
-    }
-
-    // Subtle glass top bevel highlight
-    const bevel = ctx.createLinearGradient(0, y, 0, y + cardH * 0.28);
-    bevel.addColorStop(0, 'rgba(255, 255, 255, 0.22)');
-    bevel.addColorStop(1, 'rgba(255, 255, 255, 0)');
-    ctx.fillStyle = bevel;
-    ctx.fillRect(x, y, cardW, cardH * 0.28);
-
-    ctx.restore();
-
-    // 4. Crisp Glass Border Stroke
-    if (alphaOverride === undefined) {
-      const borderGrad = ctx.createLinearGradient(x, y, x + cardW, y + cardH);
-      borderGrad.addColorStop(0, 'rgba(255, 255, 255, 0.68)');
-      borderGrad.addColorStop(0.5, rgbStr(accentRgb, 0.55));
-      borderGrad.addColorStop(1, 'rgba(255, 255, 255, 0.24)');
-      ctx.strokeStyle = borderGrad;
-      ctx.lineWidth = 2.4 * scaleFactor;
-      drawRoundedRect(ctx, x, y, cardW, cardH, cornerR);
-      ctx.stroke();
-    }
-
-    ctx.restore();
-  };
-
-  // Directional motion-blur ghost streaks during high-velocity Whip-Pan
-  if (ghostStrength > 0.08) {
-    drawCardGeometry(ghostStrength * 0.16, 46 * scaleFactor * ghostStrength);
-    drawCardGeometry(ghostStrength * 0.26, 22 * scaleFactor * ghostStrength);
-  }
-
-  // Primary sharp hero card
-  drawCardGeometry();
+  ctx.restore();
+  ctx.restore();
 }
 
 // ============================================================================
@@ -3004,6 +3020,10 @@ export async function renderProMotionCommercialVideo(
           : '');
       const formattedPrice =
         Number(params.product.price) > 0 ? `$${Number(params.product.price).toFixed(2)}` : '';
+      const origPriceText =
+        Number(params.product.origPrice) > Number(params.product.price)
+          ? `$${Number(params.product.origPrice).toFixed(2)}`
+          : '';
 
       // Scene 1 Hook & Scene 4 CTA: Kinetic Discount & Price Pill
       if ((current.scene.role === 'hook' || current.scene.role === 'cta') && formattedPrice) {
@@ -3015,10 +3035,12 @@ export async function renderProMotionCommercialVideo(
           safeBadgeY,
           discountTag,
           formattedPrice,
+          origPriceText,
           badgeEnter * badgeExit,
           lerp(0.75, 1, badgeEnter),
           scaleFactor,
-          activeAccent
+          activeAccent,
+          sceneTimeSec
         );
       }
 

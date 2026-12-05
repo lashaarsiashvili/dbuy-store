@@ -1630,57 +1630,94 @@ function renderMotionCommercialFrame(
 
   let priceBlockH = 0;
   if (showPriceBadge) {
-    priceBlockH = isLandscape ? 60 : 66;
-    const badgeY = baseBottomY - (isLandscape ? 48 : 56) + slideY;
-    ctx.font = `800 ${isLandscape ? 23 : 26}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    const priceMetrics = ctx.measureText(cleanPriceBanner);
     const hasOrigDiscount =
       Number(product.origPrice) > Number(product.price) && Number(product.price) > 0;
     const origText = hasOrigDiscount ? `$${Number(product.origPrice).toFixed(2)}` : '';
-    const origW = origText ? ctx.measureText(origText).width + 16 : 0;
+    const discountTag = hasOrigDiscount ? `-${Math.round((1 - Number(product.price) / Number(product.origPrice)) * 100)}% OFF` : '';
 
-    const ctaPillText = 'SHOP NOW';
-    ctx.font = `800 ${isLandscape ? 11 : 12}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    const ctaPillW = ctx.measureText(ctaPillText).width + 22;
+    priceBlockH = hasOrigDiscount ? (isLandscape ? 74 : 82) : (isLandscape ? 56 : 64);
+    const badgeY = baseBottomY - (hasOrigDiscount ? (isLandscape ? 60 : 70) : (isLandscape ? 48 : 56)) + slideY;
 
-    const badgeW = priceMetrics.width + origW + ctaPillW + 52;
-    const badgeH = isLandscape ? 46 : 52;
+    ctx.font = `900 ${isLandscape ? 26 : 30}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    const saleMetrics = ctx.measureText(cleanPriceBanner);
+    ctx.font = `700 ${isLandscape ? 14 : 16}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    const origW = origText ? ctx.measureText(origText).width : 0;
+    ctx.font = `900 ${isLandscape ? 12 : 13}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+    const discW = discountTag ? ctx.measureText(discountTag).width + 20 : 0;
+
+    const badgeW = Math.max(saleMetrics.width + 36, hasOrigDiscount ? origW + 12 + discW + 36 : 220) + 36;
+    const badgeH = priceBlockH;
     const badgeX = padX;
 
-    ctx.fillStyle = '#FFFFFF';
-    drawRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 14);
+    // Dark glassmorphic background with golden-amber glow
+    ctx.shadowColor = 'rgba(250, 204, 21, 0.5)';
+    ctx.shadowBlur = 22;
+    ctx.fillStyle = 'rgba(8, 15, 32, 0.94)';
+    drawRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 16);
     ctx.fill();
+    ctx.shadowBlur = 0;
 
-    ctx.font = `800 ${isLandscape ? 23 : 26}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    ctx.fillStyle = '#0F172A';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'middle';
-    const px = badgeX + 18;
-    ctx.fillText(cleanPriceBanner, px, badgeY + badgeH / 2 + 1);
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.75)';
+    ctx.lineWidth = 2;
+    drawRoundedRect(ctx, badgeX, badgeY, badgeW, badgeH, 16);
+    ctx.stroke();
 
-    let nextX = px + priceMetrics.width + 12;
-    if (origText) {
-      ctx.font = `600 ${isLandscape ? 15 : 17}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-      ctx.fillStyle = '#64748B';
-      ctx.fillText(origText, nextX, badgeY + badgeH / 2 + 1);
-      const ow = ctx.measureText(origText).width;
-      ctx.strokeStyle = '#64748B';
-      ctx.lineWidth = 2;
+    if (hasOrigDiscount) {
+      // Top Row: Original Price with Red Strikethrough + Discount Pill
+      const topRowY = badgeY + (isLandscape ? 22 : 24);
+      let currX = badgeX + 18;
+
+      ctx.font = `700 ${isLandscape ? 14 : 16}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.fillStyle = '#CBD5E1';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(origText, currX, topRowY);
+
+      ctx.strokeStyle = '#EF4444';
+      ctx.lineWidth = 2.2;
       ctx.beginPath();
-      ctx.moveTo(nextX - 2, badgeY + badgeH / 2 + 1);
-      ctx.lineTo(nextX + ow + 2, badgeY + badgeH / 2 + 1);
+      ctx.moveTo(currX - 2, topRowY + 4);
+      ctx.lineTo(currX + origW + 2, topRowY - 5);
       ctx.stroke();
-      nextX += ow + 14;
-    }
 
-    // Accent SHOP NOW tag inside price badge
-    ctx.fillStyle = '#0F172A';
-    drawRoundedRect(ctx, nextX, badgeY + 10, ctaPillW, badgeH - 20, 8);
-    ctx.fill();
-    ctx.fillStyle = accentHex;
-    ctx.font = `800 ${isLandscape ? 11 : 12}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.fillText(ctaPillText, nextX + ctaPillW / 2, badgeY + badgeH / 2 + 0.5);
+      currX += origW + 12;
+
+      // Discount Pill
+      ctx.fillStyle = '#DC2626';
+      drawRoundedRect(ctx, currX, topRowY - 11, discW, 22, 10);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+      ctx.lineWidth = 1.2;
+      drawRoundedRect(ctx, currX, topRowY - 11, discW, 22, 10);
+      ctx.stroke();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `900 ${isLandscape ? 12 : 13}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(discountTag, currX + discW / 2, topRowY + 0.5);
+
+      // Bottom Row: Sale Price at 2x larger font with golden-amber glow
+      const saleY = badgeY + (isLandscape ? 52 : 57);
+      ctx.shadowColor = 'rgba(250, 204, 21, 0.7)';
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `900 ${isLandscape ? 26 : 30}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(cleanPriceBanner, badgeX + 18, saleY);
+      ctx.shadowBlur = 0;
+    } else {
+      // Single centered sale price
+      ctx.shadowColor = 'rgba(250, 204, 21, 0.7)';
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = `900 ${isLandscape ? 26 : 30}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(cleanPriceBanner, badgeX + badgeW / 2, badgeY + badgeH / 2);
+      ctx.shadowBlur = 0;
+    }
   }
 
   // Subheadline + Headline metrics
