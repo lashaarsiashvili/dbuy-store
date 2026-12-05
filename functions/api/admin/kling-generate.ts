@@ -89,8 +89,8 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     const negativePrompt = String(body.negativePrompt || body.negative_prompt || 'blurry, distortion, low quality, glitch, watermark, deformed, ugly').trim();
     const duration = String(body.duration === 10 || body.duration === '10' ? '10' : '5');
     const aspectRatio = String(body.aspectRatio || body.aspect_ratio || '9:16');
-    const mode = String(body.mode || 'std').toLowerCase() === 'pro' ? 'pro' : 'std';
-    const modelName = String(body.modelName || body.model_name || 'kling-v1-6');
+    const qualityMode = String(body.mode || 'std').toLowerCase() === 'pro' ? 'pro' : 'std';
+    const modelName = String(body.modelName || body.model_name || 'kling-4.0-flash').trim();
 
     if (!rawImage) {
       return new Response(
@@ -117,17 +117,22 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     // Resolve image URL if relative
     let resolvedImage = rawImage;
     if (resolvedImage.startsWith('/uploads/')) {
-      // In production, fallback to public R2 or production domain
       resolvedImage = `https://www.dbuystore.com${resolvedImage}`;
     }
 
+    let endpoint = `${KLING_API_BASE}/videos/image2video`;
     const payload: Record<string, any> = {
-      model_name: modelName,
       image: resolvedImage,
       prompt,
       duration,
       mode,
     };
+
+    if (modelName.startsWith('kling-4.0')) {
+      endpoint = `${KLING_API_BASE}/image-to-video/${modelName}`;
+    } else {
+      payload.model_name = modelName;
+    }
 
     if (negativePrompt) {
       payload.negative_prompt = negativePrompt;
@@ -136,7 +141,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       payload.aspect_ratio = aspectRatio;
     }
 
-    const klingRes = await fetch(`${KLING_API_BASE}/videos/image2video`, {
+    const klingRes = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

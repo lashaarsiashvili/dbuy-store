@@ -71,6 +71,7 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
   );
   const [duration, setDuration] = useState<'5' | '10'>('5');
   const [qualityMode, setQualityMode] = useState<'std' | 'pro'>('std');
+  const [modelName, setModelName] = useState<string>('kling-4.0-flash');
   const [activePresetId, setActivePresetId] = useState<string>('studio_360');
 
   // Generation Task State
@@ -198,6 +199,7 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
         duration,
         aspectRatio: '9:16',
         mode: qualityMode,
+        modelName,
         productTitle: selectedProduct.title,
       };
 
@@ -224,6 +226,7 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
       // Poll until complete
       const pollResult: KlingTaskResult = await pollKlingTaskUntilComplete(
         initResult.taskId,
+        modelName,
         (currentStatus, elapsed) => {
           setElapsedSeconds(elapsed);
           setTaskStatus(currentStatus.status);
@@ -579,7 +582,53 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="space-y-3">
+              {/* Model / Version Selection */}
+              <div>
+                <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1 block">
+                  {isKa ? 'Kling API მოდელი & ვერსია:' : 'Kling AI Model & Engine Version:'}
+                </label>
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+                  <button
+                    type="button"
+                    onClick={() => setModelName('kling-4.0-flash')}
+                    className={`py-1.5 text-[11px] font-bold rounded-lg transition-colors ${
+                      modelName === 'kling-4.0-flash'
+                        ? 'bg-purple-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                    title="Kling 4.0 Flash (Fast / Cost-Effective)"
+                  >
+                    4.0 Flash
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModelName('kling-4.0')}
+                    className={`py-1.5 text-[11px] font-bold rounded-lg transition-colors ${
+                      modelName === 'kling-4.0'
+                        ? 'bg-purple-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                    title="Kling 4.0 Pro (Ultra Quality)"
+                  >
+                    4.0 Pro
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModelName('kling-v3')}
+                    className={`py-1.5 text-[11px] font-bold rounded-lg transition-colors ${
+                      modelName === 'kling-v3'
+                        ? 'bg-purple-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                    }`}
+                    title="Kling v3 Engine"
+                  >
+                    Kling v3
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-4">
               {/* Duration Toggle: 5s vs 10s */}
               <div>
                 <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1 block">
@@ -641,7 +690,7 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
                   </button>
                 </div>
               </div>
-            </div>
+            </div></div>
 
             {/* Error Message Alert */}
             {errorMessage && (

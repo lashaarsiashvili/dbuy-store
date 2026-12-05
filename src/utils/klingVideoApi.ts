@@ -159,9 +159,13 @@ export async function initiateKlingVideo(
 /**
  * Checks the status of an ongoing Kling AI video generation task.
  */
-export async function checkKlingTaskStatus(taskId: string): Promise<KlingTaskResult> {
+export async function checkKlingTaskStatus(taskId: string, modelName?: string): Promise<KlingTaskResult> {
   try {
-    const res = await fetch(`/api/admin/kling-status?taskId=${encodeURIComponent(taskId)}`, {
+    let url = `/api/admin/kling-status?taskId=${encodeURIComponent(taskId)}`;
+    if (modelName) {
+      url += `&modelName=${encodeURIComponent(modelName)}`;
+    }
+    const res = await fetch(url, {
       method: 'GET',
       headers: {
         'Cache-Control': 'no-cache',
@@ -208,6 +212,7 @@ export async function checkKlingTaskStatus(taskId: string): Promise<KlingTaskRes
  */
 export async function pollKlingTaskUntilComplete(
   taskId: string,
+  modelName?: string,
   onProgress?: (result: KlingTaskResult, elapsedSec: number) => void,
   pollIntervalMs = 3000,
   maxWaitMs = 180000 // 3 minutes timeout
@@ -216,7 +221,7 @@ export async function pollKlingTaskUntilComplete(
 
   while (Date.now() - startTime < maxWaitMs) {
     const elapsedSec = Math.floor((Date.now() - startTime) / 1000);
-    const result = await checkKlingTaskStatus(taskId);
+    const result = await checkKlingTaskStatus(taskId, modelName);
 
     if (onProgress) {
       onProgress(result, elapsedSec);

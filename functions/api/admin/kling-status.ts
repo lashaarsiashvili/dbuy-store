@@ -51,12 +51,15 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     }
 
     let taskId = '';
+    let modelName = '';
     if (request.method === 'GET') {
       const url = new URL(request.url);
       taskId = url.searchParams.get('taskId') || url.searchParams.get('task_id') || '';
+      modelName = url.searchParams.get('modelName') || url.searchParams.get('model_name') || '';
     } else {
       const body = (await request.json().catch(() => ({}))) as any;
       taskId = body.taskId || body.task_id || '';
+      modelName = body.modelName || body.model_name || '';
     }
 
     taskId = taskId.trim();
@@ -67,24 +70,47 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       );
     }
 
-    const klingRes = await fetch(`${KLING_API_BASE}/videos/image2video/${encodeURIComponent(taskId)}`, {
-      method: 'GET',
-      headers: {
-        Authorization: authHeader,
-      },
-    });
+    const endpointsToTry = [
+      modelName ? `${KLING_API_BASE}/image-to-video/${modelName}/${encodeURIComponent(taskId)}` : null,
+      `${KLING_API_BASE}/image-to-video/kling-4.0-flash/${encodeURIComponent(taskId)}`,
+      `${KLING_API_BASE}/image-to-video/kling-4.0/${encodeURIComponent(taskId)}`,
+      `${KLING_API_BASE}/videos/image2video/${encodeURIComponent(taskId)}`,
+    ].filter(Boolean) as string[];
 
-    const resJson = (await klingRes.json().catch(() => ({}))) as any;
+    let klingRes: Response | null = null;
+    let resJson: any = null;
 
-    if (!klingRes.ok || resJson?.code !== 0) {
-      const msg = resJson?.message || 'Failed to query task status from Kling AI.';
+    for (const ep of endpointsToTry) {
+      const resp = await fetch(ep, {
+        method: 'GET',
+        headers: { Authorization: authHeader },
+      });
+      const data = (await resp.json().catch(() => ({}))) as any;
+      if (resp.ok && data?.code === 0) {
+        klingRes = resp;
+        resJson = data;
+        break;
+      }
+      if (resp.status === 401 || resp.status === 403 || resp.status === 402) {
+        klingRes = resp;
+        resJson = data;
+        break;
+      }
+      if (!klingRes) {
+        klingRes = resp;
+        resJson = data;
+      }
+    }
+
+    if (!klingRes || !klingRes.ok || resJson?.code !== 0) {
+      const msg = resJson?.message || resJson?.msg || 'Failed to query task status from Kling AI.';
       return new Response(
         JSON.stringify({
           success: false,
-          error: `Kling AI Status Error (${klingRes.status}): ${msg}`,
+          error: `Kling AI Status Error (${klingRes?.status || 500}): ${msg}`,
           rawResponse: resJson,
         }),
-        { status: klingRes.status >= 400 ? klingRes.status : 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        { status: klingRes && klingRes.status >= 400 ? klingRes.status : 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
       );
     }
 

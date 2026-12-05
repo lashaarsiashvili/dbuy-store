@@ -8248,7 +8248,7 @@ app.post('/api/admin/kling-generate', async (req, res) => {
     const videoDuration = String(duration === 10 || duration === '10' ? '10' : '5');
     const ratio = String(aspectRatio || aspect_ratio || '9:16');
     const qualityMode = String(mode || 'std').toLowerCase() === 'pro' ? 'pro' : 'std';
-    const model = String(modelName || model_name || 'kling-v1-6');
+    const selectedModelName = String(modelName || model_name || 'kling-4.0-flash').trim();
 
     if (!rawImage) {
       return res.status(400).json({
@@ -8271,18 +8271,24 @@ app.post('/api/admin/kling-generate', async (req, res) => {
       resolvedImage = `https://www.dbuystore.com${resolvedImage}`;
     }
 
+    let endpoint = `${KLING_API_BASE}/videos/image2video`;
     const payload: Record<string, any> = {
-      model_name: model,
       image: resolvedImage,
       prompt: motionPrompt,
       duration: videoDuration,
       mode: qualityMode,
     };
 
+    if (selectedModelName.startsWith('kling-4.0')) {
+      endpoint = `${KLING_API_BASE}/image-to-video/${selectedModelName}`;
+    } else {
+      payload.model_name = selectedModelName;
+    }
+
     if (negPrompt) payload.negative_prompt = negPrompt;
     if (ratio) payload.aspect_ratio = ratio;
 
-    const klingRes = await fetch(`${KLING_API_BASE}/videos/image2video`, {
+    const klingRes = await fetch(endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -8334,24 +8340,49 @@ const handleKlingStatus = async (req: any, res: any) => {
     }
 
     const taskId = String(req.query?.taskId || req.query?.task_id || req.body?.taskId || req.body?.task_id || '').trim();
+    const modelName = String(req.query?.modelName || req.query?.model_name || req.body?.modelName || req.body?.model_name || '').trim();
+
     if (!taskId) {
       return res.status(400).json({ success: false, error: 'Task ID (taskId) is required to check status.' });
     }
 
-    const klingRes = await fetch(`${KLING_API_BASE}/videos/image2video/${encodeURIComponent(taskId)}`, {
-      method: 'GET',
-      headers: {
-        Authorization: authHeader,
-      },
-    });
+    const endpointsToTry = [
+      modelName ? `${KLING_API_BASE}/image-to-video/${modelName}/${encodeURIComponent(taskId)}` : null,
+      `${KLING_API_BASE}/image-to-video/kling-4.0-flash/${encodeURIComponent(taskId)}`,
+      `${KLING_API_BASE}/image-to-video/kling-4.0/${encodeURIComponent(taskId)}`,
+      `${KLING_API_BASE}/videos/image2video/${encodeURIComponent(taskId)}`,
+    ].filter(Boolean) as string[];
 
-    const resJson = (await klingRes.json().catch(() => ({}))) as any;
+    let klingRes: any = null;
+    let resJson: any = null;
 
-    if (!klingRes.ok || resJson?.code !== 0) {
-      const msg = resJson?.message || 'Failed to query task status from Kling AI.';
-      return res.status(klingRes.status >= 400 ? klingRes.status : 500).json({
+    for (const ep of endpointsToTry) {
+      const resp = await fetch(ep, {
+        method: 'GET',
+        headers: { Authorization: authHeader },
+      });
+      const data = (await resp.json().catch(() => ({}))) as any;
+      if (resp.ok && data?.code === 0) {
+        klingRes = resp;
+        resJson = data;
+        break;
+      }
+      if (resp.status === 401 || resp.status === 403 || resp.status === 402) {
+        klingRes = resp;
+        resJson = data;
+        break;
+      }
+      if (!klingRes) {
+        klingRes = resp;
+        resJson = data;
+      }
+    }
+
+    if (!klingRes || !klingRes.ok || resJson?.code !== 0) {
+      const msg = resJson?.message || resJson?.msg || 'Failed to query task status from Kling AI.';
+      return res.status(klingRes && klingRes.status >= 400 ? klingRes.status : 500).json({
         success: false,
-        error: `Kling AI Status Error (${klingRes.status}): ${msg}`,
+        error: `Kling AI Status Error (${klingRes?.status || 500}): ${msg}`,
         rawResponse: resJson,
       });
     }
