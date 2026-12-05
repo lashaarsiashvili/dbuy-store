@@ -585,8 +585,9 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
               Standard Short · 60fps Motion Director
             </h4>
             <p className="text-[11px] text-slate-400">
-              Zoomed-out 9:16 Safe Zones · Zero-lag audio-synced captions &amp;{' '}
-              {DBUY_OUTRO_DURATION_SEC}s DBuy Outro
+              {aspectRatio === '9:16'
+                ? '1080×1920 3D Stage Cutout · Spotlights, Pedestal, Pricing Block & Pulsing Subscribe CTA'
+                : `16:9 Widescreen Studio · Audio-Synced Captions & ${DBUY_OUTRO_DURATION_SEC}s DBuy Outro`}
             </p>
           </div>
         </div>

@@ -23,6 +23,7 @@ import {
   isBrowserSpeechSynthesisSupported,
   stopBrowserSpeechSynthesis,
 } from './tiktokVideoGenerator';
+import { extractProductCutout, render1080x19203dStageScene } from './product3dStageRenderer';
 
 export const DBUY_OUTRO_DURATION_SEC = 2.5;
 const TARGET_FPS = 60;
@@ -2586,12 +2587,27 @@ export async function renderProMotionCommercialVideo(
   for (let i = 0; i < loadedImgs.length; i++) {
     const img = loadedImgs[i];
     if (img) {
-      preparedPhotos.push(analyzePhotoForMotion(img, uniqueUrls[i], directorAccentRgb));
+      const prepared = analyzePhotoForMotion(img, uniqueUrls[i], directorAccentRgb);
+      if (aspectRatio === '9:16') {
+        try {
+          prepared.cutoutCanvas = await extractProductCutout(img);
+        } catch {
+          // Keep original image canvas fallback on unexpected pixel read issue
+        }
+      }
+      preparedPhotos.push(prepared);
     }
   }
 
   if (preparedPhotos.length === 0) {
     throw new Error('Could not load any selected product photos for video rendering.');
+  }
+
+  if (typeof document !== 'undefined' && (document as any).fonts?.ready) {
+    await Promise.race([
+      (document as any).fonts.ready,
+      new Promise((r) => setTimeout(r, 800)),
+    ]);
   }
 
   const activeScenes =
@@ -2874,6 +2890,34 @@ export async function renderProMotionCommercialVideo(
           ? mixRgb(prev.photo.secondaryRgb, current.photo.secondaryRgb, easeWhipOut(transProgress))
           : current.photo.secondaryRgb;
 
+      // 9:16 Standard Short: Exact 1080x1920 3D Circular Stage, Spotlights, Solid 3D Cutout & Pricing Block
+      if (aspectRatio === '9:16') {
+        const activeCutout = current.photo.cutoutCanvas || current.photo.img;
+        const prevCutout =
+          inTransition && prev && prev.photo.url !== current.photo.url
+            ? prev.photo.cutoutCanvas || prev.photo.img
+            : null;
+        render1080x19203dStageScene(
+          ctx,
+          w,
+          h,
+          params.product,
+          prevCutout || activeCutout,
+          {
+            progress: sceneProgress,
+            globalTimeSec: masterElapsedSec,
+            totalDurationSec,
+            isStaticCover: false,
+            customBadge: params.discountTag,
+            nextCutout: prevCutout ? activeCutout : null,
+            cutoutTransition: prevCutout ? easeWhipOut(transProgress) : 0,
+            accentColorHex: params.accentColorHex,
+          },
+          current.scene.role === 'cta' || masterElapsedSec >= Math.max(0, totalDurationSec - 2.5)
+        );
+        return;
+      }
+
       // Mode 2: Full-Bleed 3D Volumetric Studio Commercial Scene (Auto White BG Removal + Rim Light + Reflection)
       if (params.generationMode === 'mode2_cinematic') {
         renderCinematicStudioScene(
@@ -3085,6 +3129,26 @@ export async function renderProMotionCommercialVideo(
     const outroCrossfadeSec = 0.38;
 
     const drawFrameAt = (t: number) => {
+      if (aspectRatio === '9:16') {
+        let current = scheduledScenes[scheduledScenes.length - 1];
+        for (const s of scheduledScenes) {
+          if (t >= s.startSec && t < s.endSec) {
+            current = s;
+            break;
+          }
+        }
+        const sceneTimeSec = Math.max(0, t - current.startSec);
+        drawSceneAt(
+          current.index,
+          sceneTimeSec,
+          current.durationSec,
+          t,
+          0,
+          0
+        );
+        return;
+      }
+
       if (t >= targetMainDurationSec) {
         const outroT = clamp(t - targetMainDurationSec, 0, DBUY_OUTRO_DURATION_SEC);
         drawOutroAt(outroT, 1);
@@ -3142,6 +3206,7 @@ export async function renderProMotionCommercialVideo(
   // directly (with our exact AudioBuffer RMS speech-envelope word timeline) so subtitles have 0ms drift!
   // Only fall back to live SpeechSynthesis MediaRecorder when there is NO pre-decoded TTS audio buffer.
   const shouldUseAudioSyncedRecorder =
+    aspectRatio !== '9:16' &&
     !finalAudio.hasVoiceover &&
     ((enableVoiceover && isBrowserSpeechSynthesisSupported()) ||
       typeof (window as any).VideoEncoder === 'undefined');
@@ -3246,8 +3311,8 @@ export async function renderProMotionCommercialVideo(
   // Seamless MediaRecorder 60fps fallback if offline WebCodecs also failed
   if (!blob) {
     encoderUsed = 'mediarecorder-fallback';
-    finalWidth = aspectRatio === '16:9' ? 1280 : 720;
-    finalHeight = aspectRatio === '16:9' ? 720 : 1280;
+    finalWidth = aspectRatio === '9:16' ? targetWidth : 1280;
+    finalHeight = aspectRatio === '9:16' ? targetHeight : 720;
     const mrRenderer = createFrameRenderer(finalWidth, finalHeight);
     blob = await encode60fpsWithMediaRecorder(
       mrRenderer.canvas,

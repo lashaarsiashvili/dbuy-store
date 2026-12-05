@@ -3,7 +3,11 @@ import { Product } from '../types';
 import { useStore } from '../context/StoreContext';
 import { Sparkles, Download, RefreshCw, Check, Image as ImageIcon } from 'lucide-react';
 import { CachedImage } from './CachedImage';
-import { extractProductCutout, render1080x19203dStageScene } from '../utils/product3dStageRenderer';
+import {
+  buildTwoLineHookHeadline,
+  extractProductCutout,
+  render1080x19203dStageScene,
+} from '../utils/product3dStageRenderer';
 
 
 export interface GeneratedCoverResult {
@@ -207,22 +211,52 @@ export async function renderHighCtrProductCover(params: {
   canvas.width = width;
   canvas.height = height;
 
+  if (typeof document !== 'undefined' && (document as any).fonts?.ready) {
+    await Promise.race([
+      (document as any).fonts.ready,
+      new Promise((r) => setTimeout(r, 800)),
+    ]);
+  }
+
   const imageUrl = product.image || product.images?.[0];
+  if (!imageUrl) {
+    throw new Error('Original product image is missing. Cannot render cover without a product photo.');
+  }
   const productImg = await loadCorsSafeProductBitmap(imageUrl);
+  if (!productImg) {
+    throw new Error('Could not load the original product image. No placeholder image was inserted.');
+  }
 
   if (!isLandscape) {
-    let cutoutCanvas: HTMLCanvasElement | null = null;
-    if (productImg) {
-      cutoutCanvas = await extractProductCutout(productImg);
-    }
-    render1080x19203dStageScene(ctx, width, height, product, cutoutCanvas, 0.5, true);
+    const cutoutCanvas = await extractProductCutout(productImg);
+    const [h1, h2] = buildTwoLineHookHeadline(product, params.customHeadline);
+    const resolvedHeadline = h2 ? `${h1} / ${h2}` : h1;
+    const hasDiscount = op > p && p > 0;
+    const resolvedBadge = hasDiscount
+      ? (params.customBadge || `-${Math.round(((op - p) / op) * 100)}% OFF`).trim()
+      : '';
+
+    render1080x19203dStageScene(
+      ctx,
+      width,
+      height,
+      product,
+      cutoutCanvas,
+      {
+        progress: 0.5,
+        isStaticCover: true,
+        customHeadline: params.customHeadline,
+        customBadge: params.customBadge,
+      },
+      true
+    );
     const dataUrl = canvas.toDataURL('image/png', 1.0);
     return {
       dataUrl,
-      headline: geminiHeadline,
+      headline: resolvedHeadline,
       subheadline: geminiSub,
-      badge: geminiBadge,
-      modelUsed,
+      badge: resolvedBadge,
+      modelUsed: 'Built-in 3D Stage Engine',
       aspectRatio,
     };
   }
@@ -613,8 +647,10 @@ export const YouTubeThumbnailGenerator: React.FC<YouTubeThumbnailGeneratorProps>
       if (op > p && p > 0) {
         setDiscountBadge(`-${Math.round(((op - p) / op) * 100)}% OFF`);
       } else {
-        setDiscountBadge('-30% OFF');
+        setDiscountBadge('');
       }
+      const [h1, h2] = buildTwoLineHookHeadline(selectedProduct);
+      setHeadline(h2 ? `${h1} / ${h2}` : h1);
     }
   }, [selectedProduct?.id]);
 
@@ -650,7 +686,7 @@ export const YouTubeThumbnailGenerator: React.FC<YouTubeThumbnailGeneratorProps>
 
   useEffect(() => {
     if (selectedProduct) {
-      generateCoverCanvas();
+      generateCoverCanvas({ skipAiPlan: aspectRatio === '9:16' });
     }
   }, [selectedProduct?.id, aspectRatio]);
 

@@ -332,6 +332,7 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
       const cover = await renderHighCtrProductCover({
         product,
         aspectRatio: ratio,
+        skipAiPlan: ratio === '9:16',
       });
       setGeneratedCover(cover);
       addToast('✅ High-CTR Cover generated! Ready for HD PNG download.', 'success');

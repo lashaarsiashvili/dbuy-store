@@ -510,7 +510,7 @@ function normalizeMusicMood(mood?: CommercialMusicMood, legacyVibe?: PromoVideoV
 function getDimensionsForAspectRatio(aspectRatio: CommercialAspectRatio): { width: number; height: number } {
   return aspectRatio === '16:9'
     ? { width: 1280, height: 720 }
-    : { width: 720, height: 1280 };
+    : { width: 1080, height: 1920 };
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -1575,6 +1575,31 @@ function renderMotionCommercialFrame(
   const activeSlice = timeline[activeSliceIdx];
   const localTime = clamp(t - activeSlice.startSec, 0, activeSlice.durationSec);
   const sceneProgress = clamp(localTime / Math.max(0.01, activeSlice.durationSec), 0, 1);
+
+  if (!isLandscape && width === 1080 && height === 1920) {
+    const prevSlice =
+      activeSliceIdx > 0 && localTime < CROSSFADE_SEC ? timeline[activeSliceIdx - 1] : null;
+    const mix = prevSlice ? easeInOutCubic(localTime / CROSSFADE_SEC) : 0;
+    const activeCutout = activeSlice.frame.cutoutCanvas || activeSlice.frame.img;
+    const prevCutout = prevSlice ? prevSlice.frame.cutoutCanvas || prevSlice.frame.img : null;
+    render1080x19203dStageScene(
+      ctx,
+      width,
+      height,
+      product,
+      prevCutout || activeCutout,
+      {
+        progress: sceneProgress,
+        globalTimeSec: t,
+        totalDurationSec: totalDuration,
+        isStaticCover: false,
+        nextCutout: prevCutout ? activeCutout : null,
+        cutoutTransition: prevCutout ? mix : 0,
+      },
+      activeSlice.scene.role === 'cta' || t >= Math.max(0, totalDuration - 2.5)
+    );
+    return;
+  }
 
   // Smooth Crossfade between previous scene and current scene during initial CROSSFADE_SEC
   if (activeSliceIdx > 0 && localTime < CROSSFADE_SEC) {
