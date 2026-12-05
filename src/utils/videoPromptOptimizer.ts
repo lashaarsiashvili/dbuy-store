@@ -57,6 +57,22 @@ export interface CommercialScenePlan {
     | 'dof_blur_whip';
 }
 
+export type ImageFocusPart =
+  | 'hero_360'
+  | 'texture'
+  | 'hardware_zipper'
+  | 'interior_capacity'
+  | 'clutter';
+
+export interface CommercialImageAuditItem {
+  index: number;
+  hasPersonOrModel: boolean;
+  hasInfographicTextOrCollage: boolean;
+  cleanScore: number;
+  subjectBox?: [number, number, number, number];
+  focusPart?: ImageFocusPart;
+}
+
 export interface CommercialVideoPlan {
   scenes: CommercialScenePlan[];
   fullVoiceoverScript: string;
@@ -72,6 +88,7 @@ export interface CommercialVideoPlan {
   negativePrompt: string;
   modelUsed?: string;
   accentColorHex?: string;
+  imageAudit?: CommercialImageAuditItem[];
 }
 
 export interface CommercialVoiceoverResult {
@@ -160,10 +177,10 @@ export function normalizeMotionStyle(
 }
 
 export const MANDATORY_STYLE_MODIFIERS =
-  'high-converting social ad motion graphics, cubic-bezier whip-pan and 3D perspective tilt choreography, volumetric studio light sweep, crisp product silhouette preserved faithfully, 60fps ultra-smooth commercial finish, zero text, zero subtitles, zero watermarks';
+  'isolated photorealistic 3D studio product rotating 360 degrees in a sleek modern 3D studio environment, smooth weightless floating physics, volumetric spotlight sweep, macro camera zoom into surface texture, metallic hardware, zipper and interior compartments, 60fps ultra-smooth commercial finish, zero people, zero human models, zero hands, zero 2D picture frames, zero flat cards or collages, zero infographic text overlays, zero watermarks';
 
 export const ENFORCED_NEGATIVE_PROMPT =
-  'subtitles, captions, on-screen text, text overlays, letters, words, watermarks, logos, user interface, brand badges, digital stamps, static slideshow, slow linear zoom, frozen still frame, distorted product geometry, cluttered background, blurry, low quality';
+  'people, person, human model, hands, faces, silhouettes of people, 2D picture frame, flat photo card, collage, split-screen boxes, infographic text overlays, callout arrows, subtitles, captions, on-screen text, letters, words, watermarks, logos, digital stamps, static slideshow, frozen still frame, distorted product geometry, cluttered background, blurry, low quality';
 
 export const COMMERCIAL_ASPECT_RATIO_OPTIONS: Array<{
   value: CommercialAspectRatio;
@@ -532,10 +549,11 @@ export function optimizeCommercialVisualPrompt(
   let cleaned = sanitizeCommercialCopy(rawPrompt || '');
 
   const blockedPatterns: Array<[RegExp, string]> = [
-    [/(?<!\bno\s)(?<!\bzero\s)(?<!\bavoid\s)\bclose[-\s]?up\s+(of\s+)?(a\s+)?(human\s+)?(face|faces|eyes|mouth|smiling\s+person|headshot)\b/gi, 'cinematic macro tracking shot across product materials and finish'],
-    [/(?<!\bno\s)(?<!\bzero\s)(?<!\bavoid\s)\b(portrait|selfie|facial\s+expression|talking\s+head|human\s+face|human\s+faces)\b/gi, 'dynamic hero product framing'],
-    [/(?<!\bno\s)(?<!\bzero\s)(?<!\bavoid\s)\b(deformed\s+hands?|extra\s+fingers?|creepy)\b/gi, 'clean product contour'],
-    [/(?<!\bno\s)(?<!\bnever\s)\b(static\s+(product\s+)?(photo|image|slideshow|still)|slow\s+zoom[-\s]?in\s+with\s+subtle\s+parallax)\b/gi, 'cinematic 3D camera orbit with dynamic moving studio key lights and real physical motion'],
+    [/(?<!\bno\s)(?<!\bzero\s)(?<!\bavoid\s)\b(close[-\s]?up\s+(of\s+)?(a\s+)?(human\s+)?(face|faces|eyes|mouth|smiling\s+person|headshot)|model\s+holding|woman\s+carrying|person\s+wearing)\b/gi, 'isolated 3D studio product rotating cleanly without models or hands'],
+    [/(?<!\bno\s)(?<!\bzero\s)(?<!\bavoid\s)\b(portrait|selfie|facial\s+expression|talking\s+head|human\s+face|human\s+faces|human\s+hands?|person|people|model)\b/gi, 'isolated standalone 3D product'],
+    [/(?<!\bno\s)(?<!\bzero\s)(?<!\bavoid\s)\b(2D\s+frame|photo\s+collage|picture\s+card|infographic\s+overlay)\b/gi, 'borderless 3D studio turntable'],
+    [/(?<!\bno\s)(?<!\bzero\s)(?<!\bavoid\s)\b(deformed\s+hands?|extra\s+fingers?|creepy)\b/gi, 'clean 3D product contour'],
+    [/(?<!\bno\s)(?<!\bnever\s)\b(static\s+(product\s+)?(photo|image|slideshow|still)|slow\s+zoom[-\s]?in\s+with\s+subtle\s+parallax)\b/gi, 'smooth 360-degree 3D studio rotation with volumetric rim lights and macro detail zooms'],
   ];
 
   for (const [pattern, replacement] of blockedPatterns) {
@@ -546,25 +564,25 @@ export function optimizeCommercialVisualPrompt(
 
   const themeDirection: Record<CommercialVisualTheme, string> = {
     minimalist_studio:
-      'luxury minimalist studio cyclorama with sweeping volumetric softbox reflections gliding across the surface',
+      'clean modern obsidian-to-navy 3D studio cyclorama with sweeping volumetric softbox reflections and soft contact shadow',
     lifestyle_home:
-      'sunlit modern architectural lifestyle interior with natural moving light shafts and warm ambient depth',
+      'clean architectural 3D studio podium bathed in warm directional rim light and subtle studio bokeh depth',
     tech_modern:
-      'sleek obsidian flagship tech studio with dramatic moving neon rim lights, reflective dark glass surface, and subtle atmospheric light particles',
+      'sleek flagship 3D studio turntable with dramatic cyan and warm amber rim lighting, subtle floating light particles, and reflective slate floor',
   };
 
   if (!cleaned) {
-    const subject = sanitizeCommercialCopy(productTitle || 'the hero product');
-    cleaned = `Cinematic live-action commercial shot bringing ${subject} to life with a smooth 3D gimbal arc, dynamic reflections sweeping across its texture, and natural ambient motion`;
+    const subject = sanitizeCommercialCopy(productTitle || 'the isolated hero product');
+    cleaned = `Photorealistic 3D studio showcase of the isolated ${subject} alone rotating smoothly 360 degrees while floating weightlessly, with smooth macro camera zooms into material texture, metal hardware, zippers, and craft details`;
   }
 
   const lower = cleaned.toLowerCase();
   const additions: string[] = [];
 
-  if (!lower.includes('lighting') && !lower.includes('studio') && !lower.includes('sunlit')) {
+  if (!lower.includes('3d studio') && !lower.includes('cyclorama') && !lower.includes('turntable')) {
     additions.push(themeDirection[visualTheme]);
   }
-  if (!lower.includes('4k') && !lower.includes('cinematic')) {
+  if (!lower.includes('zero 2d') && !lower.includes('zero people')) {
     additions.push(MANDATORY_STYLE_MODIFIERS);
   }
 
@@ -573,8 +591,7 @@ export function optimizeCommercialVisualPrompt(
 
 /**
  * Builds the cohesive Google Veo Image-to-Video master commercial motion prompt
- * so the Hero product photo comes alive with dynamic camera movement, realistic lighting,
- * and commercial lifestyle action (NEVER static zooming).
+ * focusing 100% on the isolated product alone in 3D space (zero people, zero 2D frames, zero clutter).
  */
 export function buildCombinedActionVideoPrompt(params: {
   product: {
@@ -597,11 +614,11 @@ export function buildCombinedActionVideoPrompt(params: {
 
   const themeLook: Record<CommercialVisualTheme, string> = {
     minimalist_studio:
-      'bright flagship studio cyclorama with animated softbox light sweeps and crisp glossy surface reflections',
+      'clean modern 3D studio cyclorama with animated softbox light sweeps and soft floor reflection',
     lifestyle_home:
-      'modern sunlit lifestyle environment with gentle natural motion, soft shadows, and authentic real-world depth',
+      'sleek architectural 3D studio turntable with warm volumetric rim light and refined shadow depth',
     tech_modern:
-      'dark flagship tech studio with sweeping cobalt-blue and crisp white rim lights across a reflective slate surface',
+      'dark flagship 3D studio turntable with sweeping cyan and warm amber rim lights across a reflective floor',
   };
 
   const leadSceneMotion = params.scenes
@@ -610,13 +627,13 @@ export function buildCombinedActionVideoPrompt(params: {
     .filter(Boolean)
     .join(' Then transition smoothly: ');
 
-  return `Cinematic commercial product film (${params.aspectRatio}) bringing the exact hero product "${cleanTitle}" from the input image to life. ${
-    topFeatures ? `Visually showcase ${topFeatures}. ` : ''
+  return `Photorealistic 3D studio commercial film (${params.aspectRatio} vertical) showcasing ONLY the isolated "${cleanTitle}" floating and rotating 360 degrees cleanly on its own. ${
+    topFeatures ? `Highlight craft details cleanly: ${topFeatures}. ` : ''
   }Environment: ${themeLook[params.visualTheme]}. ${
     leadSceneMotion
       ? `Motion choreography: ${leadSceneMotion}. `
-      : 'Begin with a fluid low-angle 3D gimbal reveal, sweep dramatic commercial studio key lights across the product finish and materials, and glide smoothly into a crisp hero showcase angle. '
-  }Preserve the product's exact shape, proportions, colors, and details faithfully. Real physical lighting shifts, subtle atmospheric depth, zero static slideshow zooming, zero on-screen text, zero subtitles, zero captions, zero watermarks whatsoever.`;
+      : 'Begin with a fluid 360-degree 3D studio orbit around the isolated product, glide smoothly into macro close-ups revealing surface texture, metal hardware, zipper craft, and interior depth, then return to a balanced hero reveal. '
+  }Preserve exact product shape, color, and proportions faithfully. ZERO people, ZERO human models or hands, ZERO 2D flat photo frames or cards, ZERO collages, ZERO infographic text overlays, ZERO captions, ZERO watermarks.`;
 }
 
 export function getVoiceStylePrompt(
@@ -808,21 +825,21 @@ export function buildDirectorFallbackScenes(
   },
   visualTheme: CommercialVisualTheme = 'minimalist_studio'
 ): CommercialScenePlan[] {
-  const cleanTitle = sanitizeCommercialCopy(product.title || 'Featured Tech');
+  const cleanTitle = sanitizeCommercialCopy(product.title || 'Featured Collection');
   const shortName = extractSpeakableProductName(cleanTitle);
   const cleanedFeatures = (product.features || [])
     .map((f) => sanitizeSpokenVoiceoverScript(String(f || '')))
     .filter(Boolean);
 
-  const badge1 = (cleanedFeatures[0] || 'Next-Gen Upgrade')
+  const badge1 = (cleanedFeatures[0] || 'Signature Design')
     .split(/\s+/)
     .slice(0, 4)
     .join(' ');
-  const badge2 = (cleanedFeatures[1] || 'Built For Daily Life')
+  const badge2 = (cleanedFeatures[1] || 'Fine Craftsmanship')
     .split(/\s+/)
     .slice(0, 4)
     .join(' ');
-  const badge3 = (cleanedFeatures[2] || 'Smart Everyday Essential')
+  const badge3 = (cleanedFeatures[2] || 'Everyday Versatility')
     .split(/\s+/)
     .slice(0, 4)
     .join(' ');
@@ -844,55 +861,15 @@ export function buildDirectorFallbackScenes(
     {
       sceneNumber: 1,
       role: 'hook',
-      roleLabel: 'Hook & Reveal',
+      roleLabel: '360° 3D Reveal',
       durationSec: 2.3,
       headline: shortName.toUpperCase(),
       subheadline: badge1,
       calloutBadge: badge1,
-      highlightWord: shortName.split(/\s+/)[0] || 'UPGRADE',
+      highlightWord: shortName.split(/\s+/)[0] || 'SIGNATURE',
       voiceoverLine: sentences[0] || `Ready to upgrade with ${shortName}?`,
       visualPrompt: optimizeCommercialVisualPrompt(
-        `Fast zoom-punch hero reveal of ${cleanTitle}`,
-        visualTheme,
-        cleanTitle
-      ),
-      negativePrompt: ENFORCED_NEGATIVE_PROMPT,
-      motionStyle: 'zoom_punch',
-      cameraMotion: 'zoom_punch',
-    },
-    {
-      sceneNumber: 2,
-      role: 'showcase',
-      roleLabel: 'Key Benefit',
-      durationSec: 2.5,
-      headline: badge1.toUpperCase(),
-      subheadline: badge2,
-      calloutBadge: badge2,
-      highlightWord: badge1.split(/\s+/)[0] || 'SMART',
-      voiceoverLine:
-        sentences[1] || `Designed with ${badge1.toLowerCase()} for effortless performance.`,
-      visualPrompt: optimizeCommercialVisualPrompt(
-        `Whip-pan showcase highlighting ${badge1} on ${cleanTitle}`,
-        visualTheme,
-        cleanTitle
-      ),
-      negativePrompt: ENFORCED_NEGATIVE_PROMPT,
-      motionStyle: 'whip_pan',
-      cameraMotion: 'whip_pan',
-    },
-    {
-      sceneNumber: 3,
-      role: 'benefit',
-      roleLabel: 'Feature Proof',
-      durationSec: 2.5,
-      headline: badge2.toUpperCase(),
-      subheadline: badge3,
-      calloutBadge: badge3,
-      highlightWord: badge2.split(/\s+/)[0] || 'PREMIUM',
-      voiceoverLine:
-        sentences[2] || `Built with ${badge2.toLowerCase()} wherever you go.`,
-      visualPrompt: optimizeCommercialVisualPrompt(
-        `3D perspective tilt revealing sleek craftsmanship of ${cleanTitle}`,
+        `Smooth 360-degree 3D studio reveal of isolated ${cleanTitle} floating over reflective studio podium`,
         visualTheme,
         cleanTitle
       ),
@@ -901,23 +878,63 @@ export function buildDirectorFallbackScenes(
       cameraMotion: 'tilt_3d',
     },
     {
-      sceneNumber: 4,
-      role: 'cta',
-      roleLabel: 'Urgency CTA',
-      durationSec: 2.3,
-      headline: 'SHOP NOW AT DBUY',
-      subheadline: `${priceTag} · Fast Worldwide Dispatch`,
-      calloutBadge: priceTag,
-      highlightWord: 'TODAY',
-      voiceoverLine: SUBSCRIBE_CTA_VOICEOVER,
+      sceneNumber: 2,
+      role: 'showcase',
+      roleLabel: 'Texture & Material',
+      durationSec: 2.5,
+      headline: badge1.toUpperCase(),
+      subheadline: badge2,
+      calloutBadge: badge2,
+      highlightWord: badge1.split(/\s+/)[0] || 'PREMIUM',
+      voiceoverLine:
+        sentences[1] || `Crafted with ${badge1.toLowerCase()} for effortless everyday elegance.`,
       visualPrompt: optimizeCommercialVisualPrompt(
-        `Studio light sweep closing hero shot of ${cleanTitle}`,
+        `Smooth macro zoom gliding across leather weave, material texture, and stitching details of isolated ${cleanTitle}`,
         visualTheme,
         cleanTitle
       ),
       negativePrompt: ENFORCED_NEGATIVE_PROMPT,
       motionStyle: 'light_sweep',
       cameraMotion: 'light_sweep',
+    },
+    {
+      sceneNumber: 3,
+      role: 'benefit',
+      roleLabel: 'Hardware & Capacity',
+      durationSec: 2.5,
+      headline: badge2.toUpperCase(),
+      subheadline: badge3,
+      calloutBadge: badge3,
+      highlightWord: badge2.split(/\s+/)[0] || 'CRAFTED',
+      voiceoverLine:
+        sentences[2] || `Finished with ${badge2.toLowerCase()} and spacious daily storage.`,
+      visualPrompt: optimizeCommercialVisualPrompt(
+        `3D orbital close-up highlighting metallic hardware, zippers, clasps, and multi-angle form of isolated ${cleanTitle}`,
+        visualTheme,
+        cleanTitle
+      ),
+      negativePrompt: ENFORCED_NEGATIVE_PROMPT,
+      motionStyle: 'parallax_float',
+      cameraMotion: 'parallax_float',
+    },
+    {
+      sceneNumber: 4,
+      role: 'cta',
+      roleLabel: 'Urgency CTA',
+      durationSec: 2.3,
+      headline: 'SHOP AT DBUYSTORE',
+      subheadline: `${priceTag} · Worldwide Shipping`,
+      calloutBadge: priceTag,
+      highlightWord: 'DBUY',
+      voiceoverLine: SUBSCRIBE_CTA_VOICEOVER,
+      visualPrompt: optimizeCommercialVisualPrompt(
+        `Final 360-degree hero studio spin of isolated ${cleanTitle} with golden volumetric rim glow`,
+        visualTheme,
+        cleanTitle
+      ),
+      negativePrompt: ENFORCED_NEGATIVE_PROMPT,
+      motionStyle: 'zoom_punch',
+      cameraMotion: 'zoom_punch',
     },
   ];
 }

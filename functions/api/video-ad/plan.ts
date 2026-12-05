@@ -192,22 +192,34 @@ ${
 - Distribute the spoken lines cleanly across the 4 scenes' "voiceoverLine" fields for narration voiceover (Scene 4 MUST deliver the subscribe call-to-action).
 
 # PART 2: SCENE-BY-SCENE KINETIC TYPOGRAPHY & MOTION CHOREOGRAPHY ("scenes")
-- Output exactly 4 scenes with roles: "hook", "showcase", "benefit", "cta" totaling ~9.6 seconds (followed by a 3s DBuy Branded Outro = ~12.6s total).
+- Output exactly 4 scenes with roles: "hook", "showcase", "benefit", "cta" totaling ~9.6 seconds (followed by a 2s 3D Brand Intro & ~3s DBuy Social Outro).
+- Scene cadence guidance for 9:16 3D studio rendering:
+  * Scene 1 (hook): 360-degree 3D studio orbital reveal of the isolated product alone.
+  * Scene 2 (showcase): Smooth macro zoom highlighting surface/material texture (e.g. vegan leather grain, weave, brushed finish).
+  * Scene 3 (benefit): Smooth 3D close-up showcasing hardware, metallic clasp/zipper, and interior capacity or craftsmanship.
+  * Scene 4 (cta): Clean closing 360-degree hero orbit synced with subscribe CTA.
 - For EACH scene, craft:
-  * "calloutBadge": A punchy 2-4 word feature pill badge tailored to this exact product (examples: "Apple Find My Ready", "Zero Monthly Fees", "Track Anywhere", "Fast USB-C Charge", "Instant Setup").
+  * "calloutBadge": A punchy 2-4 word feature pill badge tailored strictly to this exact product (e.g. "Vegan Leather Finish", "Gold Hardware Clasp", "Spacious Interior", "360° Crafted Form").
   * "headline": Ultra-crisp kinetic display title (2-4 words, punchy).
   * "subheadline": Short supporting benefit (3-6 words).
   * "highlightWord": Single bold power word from that scene to pop in accent color.
-  * "motionStyle": Choose the best dynamic 60fps camera/motion transition from ONLY these 4 values (vary across scenes so every cut feels fresh):
+  * "motionStyle": Choose the best dynamic 60fps camera/motion transition from ONLY these 4 values (vary across scenes):
     - "zoom_punch" (Fast Zoom-Punch with spring snap & impact ring)
-    - "whip_pan" (Whip-Pan Snap directional slide with motion blur)
-    - "tilt_3d" (3D Perspective Tilt floating showcase card)
-    - "light_sweep" (Studio Light Sweep volumetric sheen across surface)
+    - "whip_pan" (Whip-Pan Snap directional slide)
+    - "tilt_3d" (3D Perspective Orbital Tilt showcase)
+    - "light_sweep" (Studio Light Sweep volumetric sheen across texture)
   * "voiceoverLine": The exact spoken narration phrase for this beat.
-  * "visualPrompt": Brief visual direction note for studio backdrop & lighting (producing pure visual video with ZERO embedded text, subtitles, captions, or watermarks).
+  * "visualPrompt": Pure 3D visual direction focusing 100% on the isolated product alone rotating/floating in a clean 3D studio environment (ZERO people, ZERO human models/hands, ZERO 2D flat picture frames, ZERO infographic text).
 
-# PART 3: CINEMATIC IMAGE-TO-VIDEO PROMPT ("veoPrompt") & MUSIC MOOD ("recommendedMusicMood")
-- "veoPrompt": Write a vivid, cinematic Image-to-Video prompt for Google Veo (${aspectRatio} vertical commercial) animating the exact hero product from the input photo: smooth 3D camera orbit, dramatic studio rim lighting, subtle light rays and physical motion showcasing the real product cleanly without any embedded text, subtitles, captions, watermarks, or on-screen text overlays whatsoever.
+# PART 3: CINEMATIC IMAGE-TO-VIDEO PROMPT ("veoPrompt"), IMAGE AUDIT ("imageAudit") & MUSIC MOOD ("recommendedMusicMood")
+- "veoPrompt": Write a vivid, cinematic Image-to-Video prompt for Google Veo (${aspectRatio} vertical commercial) animating ONLY the isolated hero product floating and rotating 360 degrees in a sleek modern 3D studio environment, with smooth macro zooms into surface texture, metal hardware, zippers, and interior craft — strictly ZERO people, ZERO models/hands, ZERO 2D picture frames or collage cards, ZERO infographic text overlays, and ZERO watermarks.
+- "imageAudit": Audit EVERY attached product image index (0..N-1) so clean product-only shots are prioritized and cluttered/person photos are cropped or excluded:
+  * "index": zero-based image index
+  * "hasPersonOrModel": true if any person, model, face, or human hand appears anywhere in the image
+  * "hasInfographicTextOrCollage": true if the image contains supplier infographic text overlays, arrows, collage grids, or decorative banners
+  * "cleanScore": 0-100 quality score (90+ for clean isolated product alone on plain backdrop; <40 if person/model or heavy text clutter)
+  * "subjectBox": [ymin, xmin, ymax, xmax] normalized 0-1000 tight bounding box enclosing ONLY the standalone product silhouette (excluding models, text labels, or collage frames)
+  * "focusPart": one of ["hero_360", "texture", "hardware_zipper", "interior_capacity", "clutter"]
 - "recommendedMusicMood": Choose the single best matching background music mood from ONLY ["upbeat_tech", "modern_corporate", "chill_lofi", "luxury_ambient"].
 
 # PART 4: ACCENT COLOR ("accentColorHex")
@@ -215,7 +227,7 @@ ${
 
 # STRICT NEGATIVE CONSTRAINTS
 - NEVER include meta-instructions, prompt labels, voice/accent names, SKUs, dimensions, or shipping boilerplate inside "fullVoiceoverScript", "calloutBadge", or scene descriptions.
-- NEVER include any embedded text, subtitles, captions, on-screen text, watermarks, logos, letters, or words in "veoPrompt" or scene visual prompts.
+- NEVER include people, models, hands, 2D picture frames, white cards, collage layouts, or embedded infographic text/logos in "veoPrompt" or scene visual prompts.
 - NEVER output words like "voiceover", "American English", "British English", "commercial", or "studio lighting" inside spoken copy.
 
 # PRODUCT INPUT DATA
@@ -237,12 +249,30 @@ Product Details: ${rawDescriptionInput}`;
         },
         veoPrompt: {
           type: Type.STRING,
-          description: 'Cinematic Google Veo Image-to-Video prompt with smooth camera orbit, studio rim lighting, and real-product motion.',
+          description: 'Cinematic 3D studio Google Veo Image-to-Video prompt with 360-degree rotation of the isolated product alone, macro texture/hardware zoom, zero people, zero 2D frames, and zero text.',
         },
         fullVoiceoverScript: {
           type: Type.STRING,
           description:
             'Punchy 12-15 second (26-44 word) Hook -> Key Benefit -> Subscribe CTA commercial script ending with "Subscribe to our channel for more amazing deals and shop now at www.dbuystore.com!".',
+        },
+        imageAudit: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              index: { type: Type.INTEGER },
+              hasPersonOrModel: { type: Type.BOOLEAN },
+              hasInfographicTextOrCollage: { type: Type.BOOLEAN },
+              cleanScore: { type: Type.INTEGER },
+              subjectBox: {
+                type: Type.ARRAY,
+                items: { type: Type.INTEGER },
+              },
+              focusPart: { type: Type.STRING },
+            },
+            required: ['index', 'hasPersonOrModel', 'hasInfographicTextOrCollage', 'cleanScore'],
+          },
         },
         scenes: {
           type: Type.ARRAY,
@@ -254,7 +284,7 @@ Product Details: ${rawDescriptionInput}`;
               durationSec: { type: Type.NUMBER },
               calloutBadge: {
                 type: Type.STRING,
-                description: 'Punchy 2-4 word kinetic callout badge (e.g. "Apple Find My Ready").',
+                description: 'Punchy 2-4 word kinetic callout badge tailored to this product.',
               },
               headline: { type: Type.STRING },
               subheadline: { type: Type.STRING },
@@ -391,6 +421,26 @@ Product Details: ${rawDescriptionInput}`;
             durationSec: estimatedDurationSec,
           });
 
+    const rawAudit = Array.isArray(parsed?.imageAudit) ? parsed.imageAudit : [];
+    const imageAudit = rawAudit
+      .map((item: any) => ({
+        index: Number(item?.index ?? 0),
+        hasPersonOrModel: Boolean(item?.hasPersonOrModel),
+        hasInfographicTextOrCollage: Boolean(item?.hasInfographicTextOrCollage),
+        cleanScore: clamp(Number(item?.cleanScore ?? 75), 0, 100),
+        subjectBox:
+          Array.isArray(item?.subjectBox) && item.subjectBox.length === 4
+            ? (item.subjectBox.map((n: any) => clamp(Number(n) || 0, 0, 1000)) as [
+                number,
+                number,
+                number,
+                number,
+              ])
+            : undefined,
+        focusPart: typeof item?.focusPart === 'string' ? item.focusPart : undefined,
+      }))
+      .filter((item: any) => Number.isFinite(item.index) && item.index >= 0);
+
     const plan: CommercialVideoPlan = {
       scenes: normalizedScenes,
       fullVoiceoverScript,
@@ -406,6 +456,7 @@ Product Details: ${rawDescriptionInput}`;
       negativePrompt: ENFORCED_NEGATIVE_PROMPT,
       modelUsed,
       accentColorHex,
+      ...(imageAudit.length > 0 ? { imageAudit } : {}),
     };
 
     return new Response(

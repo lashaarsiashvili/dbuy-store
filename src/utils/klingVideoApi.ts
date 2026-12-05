@@ -55,46 +55,49 @@ export interface KlingPromptPreset {
   promptBuilder: (title: string, category?: string) => string;
 }
 
+export const KLING_NEGATIVE_PROMPT =
+  'people, person, human model, hands, faces, 2D picture frame, flat photo card, collage, split-screen boxes, infographic text overlays, annotations, watermarks, blurry, distortion, low quality, glitch, deformed';
+
 export const KLING_PROMPT_PRESETS: KlingPromptPreset[] = [
   {
     id: 'studio_360',
-    name: '360° Studio Orbit & Dynamic Rim Light',
-    nameKa: '360° სტუდიური ორბიტა & განათება',
-    description: 'Smooth luxury 360-degree camera orbit on an obsidian reflective pedestal with dynamic neon cyan and warm gold rim lighting.',
+    name: '360° Isolated 3D Studio Orbit',
+    nameKa: '360° 3D სტუდიური ორბიტა',
+    description: 'Smooth 360-degree 3D rotation of the isolated product alone on a clean modern studio stage with cyan and warm amber rim lighting.',
     promptBuilder: (title) =>
-      `Smooth 360-degree commercial studio camera orbit around ${title}, dramatic cyan and warm amber rim lighting, sleek obsidian reflective podium, floating micro light bokeh, photorealistic luxury advertisement, ultra crisp motion.`,
+      `Smooth 360-degree 3D studio camera orbit showcasing ONLY the isolated ${title} rotating gracefully in a clean modern 3D studio environment, dramatic cyan and warm amber rim lighting, subtle floating micro bokeh, photorealistic luxury advertisement, zero people, zero 2D frames, zero text overlays.`,
   },
   {
     id: 'slow_zoom_shimmer',
-    name: 'Macro Push-In & Shimmer Reveal',
-    nameKa: 'მაკრო მოახლოება & სიკაშკაშე',
-    description: 'Cinematic slow push-in zoom highlighting premium textures, materials, and fine details with light sweep.',
+    name: 'Macro Texture, Hardware & Zipper Zoom',
+    nameKa: 'მაკრო ტექსტურის და დეტალების ზუმი',
+    description: 'Smooth cinematic macro zoom across leather/surface grain, gold/metal hardware, zippers, and fine craftsmanship.',
     promptBuilder: (title) =>
-      `Cinematic slow push-in zoom focusing on fine textures and engineering details of ${title}, shimmering light sweep across surfaces, warm atmospheric illumination, ultra-sharp 4K commercial fidelity.`,
+      `Smooth cinematic macro push-in glide across the isolated ${title} highlighting vegan leather texture, metallic hardware, zippers, stitching, and compartments with sweeping studio softbox reflections, ultra-sharp 4K 3D fidelity, zero people, zero 2D cards, zero text.`,
   },
   {
     id: 'floating_levitation',
-    name: 'Weightless Kinetic Levitation',
-    nameKa: 'უწონადობის კინეტიკური ლევიტაცია',
-    description: 'Product floats gracefully in air with subtle tilt, rotating gently with soft atmospheric particle beams.',
+    name: 'Weightless 3D Studio Levitation',
+    nameKa: '3D სტუდიური ლევიტაცია',
+    description: 'Product floats smoothly in clean 3D studio space, rotating slowly across multiple angles with volumetric light beams.',
     promptBuilder: (title) =>
-      `Weightless kinetic levitation as ${title} floats gracefully in mid-air with elegant smooth tilt, soft diffused studio light, subtle floating dust particle beams, premium minimalist tech aesthetic.`,
+      `Weightless 3D kinetic levitation as ONLY the isolated ${title} floats and rotates smoothly across angles in a sleek obsidian 3D studio stage, volumetric spotlight beams, soft floor contact shadow, zero human hands or models, zero 2D frames or collages.`,
   },
   {
     id: 'lifestyle_unveil',
-    name: 'Lifestyle Environment & Morning Sunlight',
-    nameKa: 'ლაიფსტაილი & დილის მზის სინათლე',
-    description: 'Natural aesthetic camera movement in a high-end Scandinavian interior with warm directional sunlight.',
+    name: 'Sculpted Podium & Golden Rim Sweep',
+    nameKa: 'ოქროსფერი სტუდიური პოდიუმი',
+    description: 'Clean studio turntable showcase with warm directional sunlight sweep highlighting curves, straps, and finish.',
     promptBuilder: (title) =>
-      `Cinematic camera slide revealing ${title} resting on a modern travertine table, warm morning sunlight casting soft geometric shadows, high-end architectural interior, elegant editorial film look.`,
+      `Cinematic 3D studio turntable revealing ONLY the isolated ${title} resting cleanly with soft volumetric directional light sweeping across its finish, curves, and hardware, refined architectural studio shadows, zero people, zero text overlays.`,
   },
   {
     id: 'cyber_dynamic',
-    name: 'High-Energy Tech & Speed Flare',
-    nameKa: 'დინამიური კიბერ ტექ & სინათლის აფეთქება',
-    description: 'High-impact motion with fast camera swoop, glowing accents, and futuristic commercial speed lines.',
+    name: 'High-Energy 3D Orbit & Capacity Showcase',
+    nameKa: 'დინამიური 3D ორბიტა & ტევადობა',
+    description: 'Dynamic smooth orbital sweep showcasing structural capacity, silhouette depth, and flagship rim highlights.',
     promptBuilder: (title) =>
-      `High-energy commercial camera swoop around ${title}, crisp electric cyan and magenta speed flare, dark matte studio floor, sleek physical motion, commercial grade product video.`,
+      `High-energy smooth 3D studio camera sweep around ONLY the isolated ${title} emphasizing dimensional depth, capacity, and surface sheen under crisp cyan and golden rim lights, sleek reflective dark studio floor, zero 2D picture frames, zero text.`,
   },
 ];
 
@@ -102,7 +105,7 @@ export function generateDefaultKlingPrompt(product?: Product | null): string {
   const title = (product?.title || 'the featured product').trim();
   const category = (product?.category || '').trim();
   const catDesc = category ? ` (${category})` : '';
-  return `Smooth 360-degree commercial studio camera orbit around ${title}${catDesc}, dramatic cyan and warm amber rim lighting, sleek dark reflective surface, subtle floating bokeh particles, photorealistic commercial film, sharp product focus.`;
+  return `Smooth 360-degree 3D studio rotation showcasing ONLY the isolated ${title}${catDesc} floating over a clean modern 3D studio podium, smooth macro push-in highlighting texture, metallic hardware, zippers and structural details, dramatic cyan and warm amber rim lighting, photorealistic commercial film, zero people, zero 2D frames, zero text overlays.`;
 }
 
 function getAdminHeaders(): Record<string, string> {
@@ -255,25 +258,50 @@ export async function pollKlingTaskUntilComplete(
   };
 }
 
+async function blobToBase64String(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
 /**
  * Saves a generated video directly to Cloudflare R2 under the /promo-videos/ prefix
  * without altering or touching any product records in D1.
  */
 export async function saveKlingVideoToR2(
   videoUrl: string,
-  productTitle?: string
+  productTitle?: string,
+  videoBlob?: Blob | null
 ): Promise<KlingSaveR2Result> {
   try {
+    let payload: Record<string, any> = {
+      title: productTitle || 'kling-promo-short',
+    };
+
+    if (videoBlob instanceof Blob) {
+      payload.videoBase64 = await blobToBase64String(videoBlob);
+      payload.mimeType = videoBlob.type || 'video/mp4';
+    } else if (videoUrl.startsWith('blob:')) {
+      const resp = await fetch(videoUrl);
+      const fetchedBlob = await resp.blob();
+      payload.videoBase64 = await blobToBase64String(fetchedBlob);
+      payload.mimeType = fetchedBlob.type || 'video/mp4';
+    } else {
+      payload.videoUrl = videoUrl;
+    }
+
     const res = await fetch('/api/admin/kling-save-r2', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...getAdminHeaders(),
       },
-      body: JSON.stringify({
-        videoUrl,
-        title: productTitle || 'kling-promo-short',
-      }),
+      body: JSON.stringify(payload),
     });
 
     const data = (await res.json().catch(() => ({}))) as any;
@@ -307,6 +335,15 @@ export async function saveKlingVideoToR2(
  */
 export async function downloadKlingVideo(videoUrl: string, filename = 'kling-promo-9x16.mp4') {
   try {
+    if (videoUrl.startsWith('blob:')) {
+      const link = document.createElement('a');
+      link.href = videoUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return;
+    }
     const resp = await fetch(videoUrl);
     const blob = await resp.blob();
     const blobUrl = URL.createObjectURL(blob);

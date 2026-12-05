@@ -44,6 +44,10 @@ import {
   YouTubeUploadProgress,
 } from '../utils/youtubeApi';
 import { PromoVideoGenerationResult } from '../utils/tiktokVideoGenerator';
+import {
+  DBUY_OUTRO_DURATION_SEC,
+  isPlaceholderOrInvalidImageUrl,
+} from '../utils/product3dStageRenderer';
 
 type ShortsStudioTab = 'standard' | 'pro_veo' | 'kling_ai' | 'cover';
 
@@ -198,7 +202,11 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
   useEffect(() => {
     if (!product || !isOpen) return;
     const allImgs = Array.from(
-      new Set([product.image, ...(product.images || [])].filter(Boolean))
+      new Set(
+        [product.image, ...(product.images || [])].filter(
+          (u): u is string => Boolean(u) && !isPlaceholderOrInvalidImageUrl(u)
+        )
+      )
     );
     setImages(allImgs);
     setStudioTab('standard');
@@ -362,7 +370,9 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
         : result.engineUsed === 'google-veo'
         ? 'Google Veo AI'
         : 'AI';
-    const outroSuffix = result.hasBrandedOutro ? ' + 3s DBuy Outro' : '';
+    const outroSuffix = result.hasBrandedOutro
+      ? ` + 2s Intro & ${DBUY_OUTRO_DURATION_SEC}s Social Outro`
+      : '';
     const formatExt = result.file.type.includes('webm') ? 'WebM' : 'MP4';
     setStatusAlert({
       type: 'success',
@@ -773,12 +783,24 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
               <KlingAiVideoStudio
                 initialProduct={product}
                 isKa={isKa}
-                onVideoGenerated={async ({ videoUrl }) => {
+                onVideoGenerated={async ({ videoUrl, videoFile: wrappedFile, duration }) => {
                   try {
-                    const resp = await fetch(videoUrl);
-                    const blob = await resp.blob();
-                    const file = new File([blob], `kling-${product?.id || 'promo'}-9x16.mp4`, { type: 'video/mp4' });
-                    handleSelectVideoFile(file);
+                    const resolvedFile =
+                      wrappedFile ||
+                      new File(
+                        [await (await fetch(videoUrl)).blob()],
+                        `kling-${product?.id || 'promo'}-9x16.mp4`,
+                        { type: 'video/mp4' }
+                      );
+                    setVideoFile(resolvedFile);
+                    setGeneratedByStudio(true);
+                    setGeneratedMeta({
+                      aspectRatio: '9:16',
+                      hasVoiceover: false,
+                      durationSec: duration,
+                      engineUsed: 'kling-ai',
+                      hasBrandedOutro: true,
+                    });
                   } catch {
                     setVideoPreviewUrl(videoUrl);
                     setGeneratedByStudio(true);

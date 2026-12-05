@@ -24,6 +24,7 @@ import {
 import {
   KlingTaskResult,
   KlingGenerateParams,
+  KLING_NEGATIVE_PROMPT,
   KLING_PROMPT_PRESETS,
   generateDefaultKlingPrompt,
   initiateKlingVideo,
@@ -31,12 +32,18 @@ import {
   saveKlingVideoToR2,
   downloadKlingVideo,
 } from '../utils/klingVideoApi';
+import {
+  DBUY_OUTRO_DURATION_SEC,
+  isPlaceholderOrInvalidImageUrl,
+} from '../utils/product3dStageRenderer';
+import { wrapVideoClipWithDbuyIntroAndOutro } from '../utils/veoCommercialCompositor';
 
 interface KlingAiVideoStudioProps {
   initialProduct?: Product | null;
   onClose?: () => void;
   onVideoGenerated?: (result: {
     videoUrl: string;
+    videoFile?: File;
     r2Url?: string;
     duration: number;
     prompt: string;
@@ -66,9 +73,7 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
 
   // Video Generation Controls
   const [motionPrompt, setMotionPrompt] = useState<string>('');
-  const [negativePrompt, setNegativePrompt] = useState<string>(
-    'blurry, distortion, low quality, glitch, watermark, deformed, ugly, cropped'
-  );
+  const [negativePrompt, setNegativePrompt] = useState<string>(KLING_NEGATIVE_PROMPT);
   const [duration, setDuration] = useState<'5' | '10'>('5');
   const [qualityMode, setQualityMode] = useState<'std' | 'pro'>('std');
   const [modelName, setModelName] = useState<string>('kling-4.0-flash');
@@ -87,6 +92,7 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
 
   // Completed Video State
   const [generatedVideoUrl, setGeneratedVideoUrl] = useState<string>('');
+  const [generatedVideoFile, setGeneratedVideoFile] = useState<File | null>(null);
   const [videoDurationSec, setVideoDurationSec] = useState<number>(5);
   const [isSavingToR2, setIsSavingToR2] = useState(false);
   const [savedR2Url, setSavedR2Url] = useState<string>('');
@@ -95,6 +101,15 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
   // Video player element
   const videoRef = useRef<HTMLVideoElement>(null);
   const [isPlaying, setIsPlaying] = useState(false);
+
+  // Clean up wrapped blob URL on replacement/unmount
+  useEffect(() => {
+    return () => {
+      if (generatedVideoUrl && generatedVideoUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(generatedVideoUrl);
+      }
+    };
+  }, [generatedVideoUrl]);
 
   // Filter products for dropdown
   const filteredProducts = (products || []).filter((p) => {
@@ -111,13 +126,21 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
   const availableImages: string[] = React.useMemo(() => {
     if (!selectedProduct) return [];
     const list: string[] = [];
-    if (selectedProduct.image && typeof selectedProduct.image === 'string' && selectedProduct.image.trim()) {
+    if (
+      selectedProduct.image &&
+      typeof selectedProduct.image === 'string' &&
+      selectedProduct.image.trim() &&
+      !isPlaceholderOrInvalidImageUrl(selectedProduct.image.trim())
+    ) {
       list.push(selectedProduct.image.trim());
     }
     if (Array.isArray(selectedProduct.images)) {
       for (const img of selectedProduct.images) {
-        if (typeof img === 'string' && img.trim() && !list.includes(img.trim())) {
-          list.push(img.trim());
+        if (typeof img === 'string') {
+          const trimmed = img.trim();
+          if (trimmed && !isPlaceholderOrInvalidImageUrl(trimmed) && !list.includes(trimmed)) {
+            list.push(trimmed);
+          }
         }
       }
     }
@@ -186,6 +209,7 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
     setIsGenerating(true);
     setErrorMessage(null);
     setGeneratedVideoUrl('');
+    setGeneratedVideoFile(null);
     setSavedR2Url('');
     setElapsedSeconds(0);
     setStatusMessage(isKa ? 'იგზავნება მოთხოვნა Kling AI API-ში...' : 'Submitting task to Kling AI Video API...');
@@ -195,7 +219,7 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
       const params: KlingGenerateParams = {
         imageUrl: activeImageUrl,
         prompt: motionPrompt.trim(),
-        negativePrompt: negativePrompt.trim(),
+        negativePrompt: negativePrompt.trim() || KLING_NEGATIVE_PROMPT,
         duration,
         aspectRatio: '9:16',
         mode: qualityMode,
@@ -242,9 +266,8 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
         240000 // 4 minute timeout
       );
 
-      setIsGenerating(false);
-
       if (!pollResult.success || pollResult.status !== 'succeed' || !pollResult.videoUrl) {
+        setIsGenerating(false);
         setErrorMessage({
           text: pollResult.error || 'Video rendering failed on Kling AI servers.',
           type: pollResult.errorType || 'general',
@@ -253,33 +276,56 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
         return;
       }
 
-      // Success
-      setGeneratedVideoUrl(pollResult.videoUrl);
-      const dur = parseInt(pollResult.videoDuration || duration, 10) || 5;
-      setVideoDurationSec(dur);
-      setStatusMessage(isKa ? 'ვიდეო წარმატებით გენერირდა!' : 'Video successfully generated!');
+      // Wrap generated 9:16 Kling AI clip with mandatory 2s 3D Intro + 2.8s Social CTA Outro
+      setStatusMessage(
+        isKa
+          ? `ემატება 2წმ 3D ინტრო და ${DBUY_OUTRO_DURATION_SEC}წმ სოც. აუტრო (www.dbuystore.com)...`
+          : `Adding 2s 3D www.dbuystore.com Intro & ${DBUY_OUTRO_DURATION_SEC}s Social CTA Outro...`
+      );
+
+      const wrapped = await wrapVideoClipWithDbuyIntroAndOutro(
+        {
+          clipUrlOrBlob: pollResult.videoUrl,
+          product: selectedProduct,
+          aspectRatio: '9:16',
+          musicMood: 'luxury_ambient',
+          includeWebLinkOverlay: true,
+        },
+        (_pct, msg) => {
+          setStatusMessage(msg);
+        }
+      );
+
+      const wrappedBlobUrl = URL.createObjectURL(wrapped.file);
+      setIsGenerating(false);
+      setGeneratedVideoFile(wrapped.file);
+      setGeneratedVideoUrl(wrappedBlobUrl);
+      setVideoDurationSec(wrapped.durationSec);
+      setStatusMessage(isKa ? 'ბრენდირებული 9:16 ვიდეო მზადაა!' : 'Branded 9:16 video successfully generated!');
       addToast(
         isKa
-          ? '✨ Kling AI 9:16 სარეკლამო ვიდეო მზადაა!'
-          : '✨ Kling AI 9:16 Promotional Video generated successfully!',
+          ? '✨ Kling AI 9:16 სარეკლამო ვიდეო (3D ინტრო + აუტრო) მზადაა!'
+          : '✨ Kling AI 9:16 Promo Video with 3D Intro & Social Outro is ready!',
         'success'
       );
 
       if (onVideoGenerated) {
         onVideoGenerated({
-          videoUrl: pollResult.videoUrl,
-          duration: dur,
+          videoUrl: wrappedBlobUrl,
+          videoFile: wrapped.file,
+          duration: wrapped.durationSec,
           prompt: motionPrompt,
           title: selectedProduct.title,
         });
       }
     } catch (err: any) {
       setIsGenerating(false);
+      const errText = err?.message || 'Unexpected error during video generation process.';
       setErrorMessage({
-        text: err?.message || 'Unexpected error during video generation process.',
+        text: errText,
         type: 'general',
       });
-      addToast('Unexpected error generating video', 'error');
+      addToast(errText, 'error');
     }
   };
 
@@ -291,7 +337,8 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
     try {
       const res = await saveKlingVideoToR2(
         generatedVideoUrl,
-        selectedProduct?.title || 'kling-promo-short'
+        selectedProduct?.title || 'kling-promo-short',
+        generatedVideoFile
       );
 
       setIsSavingToR2(false);
@@ -312,6 +359,7 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
       if (onVideoGenerated && selectedProduct) {
         onVideoGenerated({
           videoUrl: generatedVideoUrl,
+          videoFile: generatedVideoFile || undefined,
           r2Url: res.url,
           duration: videoDurationSec,
           prompt: motionPrompt,

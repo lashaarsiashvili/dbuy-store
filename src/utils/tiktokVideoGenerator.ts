@@ -1,10 +1,17 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { Product } from '../types';
 import {
-  drawPromoVideoFrame,
+  DBUY_INTRO_DURATION_SEC,
+  DBUY_OUTRO_DURATION_SEC,
   extractProductCutout,
+  isPlaceholderOrInvalidImageUrl,
   render1080x19203dStageScene,
 } from './product3dStageRenderer';
+import {
+  createProduct3dStudioSession,
+  type Product3dStudioSession,
+  type ShowcaseFocusMode,
+} from './product3dWebglStudio';
 import {
   buildCombinedActionVideoPrompt,
   buildProductBoundInitialScript,
@@ -817,7 +824,10 @@ function analyzeProductFrame(img: HTMLImageElement, url: string): AnalyzedProduc
 }
 
 async function loadProductImagesForCanvas(urls: string[]): Promise<AnalyzedProductFrame[]> {
-  const uniqueUrls = Array.from(new Set(urls.filter(Boolean))).slice(0, 6);
+  const uniqueUrls = Array.from(
+    new Set(urls.filter((u) => !isPlaceholderOrInvalidImageUrl(u)))
+  ).slice(0, 6);
+  if (uniqueUrls.length === 0) return [];
   const loaded = await Promise.all(uniqueUrls.map((u) => loadSingleImage(u)));
   const frames: AnalyzedProductFrame[] = [];
   for (let i = 0; i < loaded.length; i++) {
@@ -1112,6 +1122,7 @@ export async function renderCommercialAudioMix(params: {
   voiceoverAudioBase64?: string;
   exactDurationSec?: number;
   outroDurationSec?: number;
+  voiceStartOffsetSec?: number;
 }): Promise<{
   audioBuffer: AudioBuffer;
   finalDurationSec: number;
@@ -1136,7 +1147,10 @@ export async function renderCommercialAudioMix(params: {
     }
   }
 
-  const voiceStartOffsetSec = 0.4;
+  const voiceStartOffsetSec =
+    typeof params.voiceStartOffsetSec === 'number' && params.voiceStartOffsetSec >= 0
+      ? params.voiceStartOffsetSec
+      : 0.4;
   const voiceDurationSec = decodedVoice ? decodedVoice.duration : 0;
   const computedDurationSec = decodedVoice
     ? Math.max(
@@ -1178,6 +1192,25 @@ export async function renderCommercialAudioMix(params: {
   musicDuckGain.connect(compressor);
 
   renderMusicMoodIntoGraph(offline, musicBaseGain, finalDurationSec, params.musicMood);
+
+  // Subtle 3D kinetic brand intro shimmer chord when a 2s website intro opens the video
+  if (voiceStartOffsetSec >= 1.0 && finalDurationSec > 2.2) {
+    const introFreqs = [523.25, 659.25, 783.99, 1046.5];
+    introFreqs.forEach((freq, idx) => {
+      const osc = offline.createOscillator();
+      const gain = offline.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, 0.12 + idx * 0.09);
+      const t0 = 0.12 + idx * 0.09;
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.045, t0 + 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.0001, Math.min(finalDurationSec - 0.1, t0 + 1.15));
+      osc.connect(gain);
+      gain.connect(compressor);
+      osc.start(t0);
+      osc.stop(Math.min(finalDurationSec - 0.05, t0 + 1.2));
+    });
+  }
 
   let autoDucked = false;
   if (decodedVoice) {
@@ -1232,20 +1265,22 @@ interface SceneTimelineSlice {
 function buildSceneTimeline(
   scenes: CommercialScenePlan[],
   frames: AnalyzedProductFrame[],
-  totalDurationSec: number
+  bodyDurationSec: number,
+  startOffsetSec = 0
 ): SceneTimelineSlice[] {
   const totalPlanSec = Math.max(
     1,
     scenes.reduce((sum, s) => sum + Math.max(2, Number(s.durationSec) || 4), 0)
   );
-  const scaleFactor = totalDurationSec / totalPlanSec;
+  const scaleFactor = bodyDurationSec / totalPlanSec;
 
   const slices: SceneTimelineSlice[] = [];
-  let cursor = 0;
+  let cursor = startOffsetSec;
+  const bodyEndSec = startOffsetSec + bodyDurationSec;
 
   for (let i = 0; i < scenes.length; i++) {
-    const dur = Math.max(2, Number(scenes[i].durationSec) || 4) * scaleFactor;
-    const end = i === scenes.length - 1 ? totalDurationSec : cursor + dur;
+    const dur = Math.max(1.2, Number(scenes[i].durationSec) || 4) * scaleFactor;
+    const end = i === scenes.length - 1 ? bodyEndSec : cursor + dur;
     // Pair scenes across available product images cleanly (last CTA returns to Hero image if >=2 images or cycles)
     const frameIndex =
       i === scenes.length - 1 && frames.length >= 4
@@ -1370,6 +1405,28 @@ function getKenBurnsTransform(
   }
 }
 
+function drawContainCutout(
+  ctx: CanvasRenderingContext2D,
+  source: HTMLImageElement | HTMLCanvasElement,
+  boxX: number,
+  boxY: number,
+  boxW: number,
+  boxH: number,
+  zoom: number,
+  panX: number,
+  panY: number
+) {
+  const iw = Math.max(1, 'naturalWidth' in source && source.naturalWidth > 0 ? source.naturalWidth : source.width);
+  const ih = Math.max(1, 'naturalHeight' in source && source.naturalHeight > 0 ? source.naturalHeight : source.height);
+  const scale = Math.min(boxW / iw, boxH / ih) * zoom;
+  const drawW = iw * scale;
+  const drawH = ih * scale;
+  const drawX = boxX + (boxW - drawW) * 0.5 + panX;
+  const drawY = boxY + (boxH - drawH) * 0.5 + panY;
+
+  ctx.drawImage(source, drawX, drawY, drawW, drawH);
+}
+
 function renderSceneVisualLayer(
   ctx: CanvasRenderingContext2D,
   slice: SceneTimelineSlice,
@@ -1385,6 +1442,7 @@ function renderSceneVisualLayer(
   const isLandscape = width > height;
   const localT = clamp(globalTimeSec - slice.startSec, 0, slice.durationSec);
   const progress = clamp(localT / Math.max(0.01, slice.durationSec), 0, 1);
+  const cutoutSource = slice.frame.cutoutCanvas || slice.frame.img;
 
   if (!isLandscape && width === 1080 && height === 1920) {
     ctx.save();
@@ -1394,8 +1452,16 @@ function renderSceneVisualLayer(
       width,
       height,
       product,
-      slice.frame.cutoutCanvas || slice.frame.img,
-      progress,
+      cutoutSource,
+      {
+        progress,
+        globalTimeSec,
+        totalDurationSec: Math.max(
+          globalTimeSec + 4,
+          DBUY_INTRO_DURATION_SEC + slice.durationSec + DBUY_OUTRO_DURATION_SEC
+        ),
+        rawProductImage: cutoutSource,
+      },
       slice.scene.role === 'cta'
     );
     ctx.restore();
@@ -1406,7 +1472,7 @@ function renderSceneVisualLayer(
     progress,
     slice.index
   );
-  const { img, isBrightStudioBg, accentRgb } = slice.frame;
+  const { img, accentRgb } = slice.frame;
   const [ar, ag, ab] = accentRgb;
 
   ctx.save();
@@ -1417,13 +1483,13 @@ function renderSceneVisualLayer(
   // 1. Distraction-Free Soft Commercial Studio Cyclorama Backdrop
   const bgGrad = ctx.createLinearGradient(0, 0, width * 0.35, height);
   if (visualTheme === 'lifestyle_home') {
-    bgGrad.addColorStop(0, '#FAF6F0');
-    bgGrad.addColorStop(0.58, '#EFE7DC');
-    bgGrad.addColorStop(1, '#261F18');
+    bgGrad.addColorStop(0, '#0C1424');
+    bgGrad.addColorStop(0.58, '#17223B');
+    bgGrad.addColorStop(1, '#060A14');
   } else if (visualTheme === 'minimalist_studio') {
-    bgGrad.addColorStop(0, '#F8FAFC');
-    bgGrad.addColorStop(0.6, '#E8EEF5');
-    bgGrad.addColorStop(1, '#1E293B');
+    bgGrad.addColorStop(0, '#091122');
+    bgGrad.addColorStop(0.6, '#142038');
+    bgGrad.addColorStop(1, '#060B16');
   } else {
     bgGrad.addColorStop(0, '#0A101D');
     bgGrad.addColorStop(0.55, '#121B2E');
@@ -1432,120 +1498,68 @@ function renderSceneVisualLayer(
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle background depth layer moving at opposing parallax rate
-  ctx.save();
-  ctx.globalAlpha = clamp(alpha * (visualTheme === 'tech_modern' ? 0.2 : 0.1), 0, 1);
-  ctx.filter = 'blur(42px) saturate(1.1)';
-  drawCoverImage(
-    ctx,
-    img,
-    -48,
-    -48,
-    width + 96,
-    height + 96,
-    1.08 + progress * 0.04,
-    bgParallaxX,
-    bgParallaxY
-  );
-  ctx.restore();
-
-  // Soft overhead studio key-light with gentle parallax drift
+  // Soft overhead studio key-light with gentle parallax drift (zero 2D background collage)
   ctx.save();
   const orbX = width * (0.5 + bgParallaxX * 0.45);
   const orbY = height * (0.34 + bgParallaxY * 0.35);
   const orbGrad = ctx.createRadialGradient(orbX, orbY, 20, orbX, orbY, Math.max(width, height) * 0.62);
-  if (visualTheme === 'tech_modern') {
-    orbGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.22)`);
-    orbGrad.addColorStop(0.55, 'rgba(148, 163, 184, 0.09)');
-    orbGrad.addColorStop(1, 'rgba(6, 10, 18, 0)');
-  } else {
-    orbGrad.addColorStop(0, 'rgba(255, 255, 255, 0.78)');
-    orbGrad.addColorStop(0.58, `rgba(${ar}, ${ag}, ${ab}, 0.07)`);
-    orbGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-  }
+  orbGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.24)`);
+  orbGrad.addColorStop(0.55, 'rgba(148, 163, 184, 0.08)');
+  orbGrad.addColorStop(1, 'rgba(6, 10, 18, 0)');
   ctx.fillStyle = orbGrad;
   ctx.fillRect(0, 0, width, height);
   ctx.restore();
 
-  // 2. Hero Product Presentation (Slow Zoom-In + Subtle Foreground Parallax)
-  if (!isBrightStudioBg) {
-    // Full-bleed product photography with continuous slow zoom-in + parallax
-    ctx.save();
-    drawCoverImage(ctx, img, 0, 0, width, height, zoom, panX, panY);
-    ctx.restore();
-  } else {
-    // Clean studio cutout photo -> floating on a soft distraction-free studio stage with parallax
-    const stageTop = isLandscape ? 72 : 132;
-    const stageBottom = height - (isLandscape ? 190 : 350);
-    const stageH = Math.max(260, stageBottom - stageTop);
-    const stageW = isLandscape ? Math.round(width * 0.54) : width - 68;
-    const baseStageX = isLandscape ? width - stageW - 56 : (width - stageW) / 2;
-    const stageX = baseStageX + panX * 18;
-    const stageY = stageTop + panY * 12;
+  // 2. Floating Borderless 3D Isolated Product Presentation (Zero 2D Picture Frames or White Boxes)
+  const stageTop = isLandscape ? 72 : 132;
+  const stageBottom = height - (isLandscape ? 190 : 350);
+  const stageH = Math.max(260, stageBottom - stageTop);
+  const stageW = isLandscape ? Math.round(width * 0.54) : width - 68;
+  const baseStageX = isLandscape ? width - stageW - 56 : (width - stageW) / 2;
+  const stageX = baseStageX + panX * 18;
+  const stageY = stageTop + panY * 12;
 
-    const floatY = Math.sin(globalTimeSec * 1.4 + slice.index) * 5;
-    const cardRadius = isLandscape ? 28 : 32;
+  const floatY = Math.sin(globalTimeSec * 1.4 + slice.index) * 8;
+  const yawTilt = 0.86 + Math.abs(Math.cos(globalTimeSec * 0.8 + slice.index)) * 0.14;
 
-    // Soft studio floor contact shadow shifting subtly with parallax
-    ctx.save();
-    const shadowX = stageX + stageW / 2 - panX * 10;
-    const shadowY = stageY + stageH + 16 + floatY * 0.3;
-    const shadowGrad = ctx.createRadialGradient(
-      shadowX,
-      shadowY,
-      10,
-      shadowX,
-      shadowY,
-      stageW * 0.48
-    );
-    shadowGrad.addColorStop(0, 'rgba(15, 23, 42, 0.28)');
-    shadowGrad.addColorStop(1, 'rgba(15, 23, 42, 0)');
-    ctx.fillStyle = shadowGrad;
-    ctx.fillRect(stageX - 40, shadowY - 26, stageW + 80, 52);
-    ctx.restore();
+  // Soft studio floor contact shadow
+  ctx.save();
+  const shadowX = stageX + stageW / 2 - panX * 10;
+  const shadowY = stageY + stageH - 12 + floatY * 0.25;
+  const shadowGrad = ctx.createRadialGradient(
+    shadowX,
+    shadowY,
+    10,
+    shadowX,
+    shadowY,
+    stageW * 0.44
+  );
+  shadowGrad.addColorStop(0, 'rgba(2, 6, 18, 0.72)');
+  shadowGrad.addColorStop(1, 'rgba(2, 6, 18, 0)');
+  ctx.fillStyle = shadowGrad;
+  ctx.beginPath();
+  ctx.ellipse(shadowX, shadowY, stageW * 0.42, 26, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 
-    // Clean studio showcase frame with continuous slow zoom-in inside
-    ctx.save();
-    drawRoundedRect(ctx, stageX, stageY + floatY, stageW, stageH, cardRadius);
-    ctx.fillStyle = visualTheme === 'tech_modern' ? '#FFFFFF' : 'rgba(255, 255, 255, 0.98)';
-    ctx.fill();
-
-    ctx.save();
-    drawRoundedRect(ctx, stageX, stageY + floatY, stageW, stageH, cardRadius);
-    ctx.clip();
-
-    const innerPad = isLandscape ? 22 : 24;
-    drawContainImage(
-      ctx,
-      img,
-      stageX + innerPad,
-      stageY + floatY + innerPad,
-      stageW - innerPad * 2,
-      stageH - innerPad * 2,
-      zoom,
-      panX * 22,
-      panY * 15
-    );
-
-    // Soft studio rim-light sheen sweep across product texture
-    const sheenX = stageX + stageW * (-0.3 + progress * 1.6);
-    const sheenGrad = ctx.createLinearGradient(sheenX - 90, stageY, sheenX + 90, stageY + stageH);
-    sheenGrad.addColorStop(0, 'rgba(255,255,255,0)');
-    sheenGrad.addColorStop(0.5, 'rgba(255,255,255,0.18)');
-    sheenGrad.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = sheenGrad;
-    ctx.fillRect(stageX, stageY + floatY, stageW, stageH);
-    ctx.restore();
-
-    drawRoundedRect(ctx, stageX, stageY + floatY, stageW, stageH, cardRadius);
-    ctx.strokeStyle =
-      visualTheme === 'tech_modern'
-        ? `rgba(${ar}, ${ag}, ${ab}, 0.45)`
-        : 'rgba(255, 255, 255, 0.9)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-    ctx.restore();
-  }
+  // Draw floating isolated product cutout directly onto the 3D studio stage
+  ctx.save();
+  ctx.translate(stageX + stageW / 2, stageY + stageH / 2 + floatY);
+  ctx.scale(yawTilt, 1);
+  ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.45)`;
+  ctx.shadowBlur = 28;
+  drawContainCutout(
+    ctx,
+    cutoutSource || img,
+    -stageW / 2,
+    -stageH / 2,
+    stageW,
+    stageH,
+    zoom,
+    panX * 22,
+    panY * 15
+  );
+  ctx.restore();
 
   ctx.restore();
 }
@@ -1560,7 +1574,8 @@ function renderMotionCommercialFrame(
   visualTheme: CommercialVisualTheme,
   product: Product,
   priceBannerText: string,
-  includeWebLinkOverlay: boolean
+  includeWebLinkOverlay: boolean,
+  webglSession?: Product3dStudioSession | null
 ) {
   const isLandscape = width > height;
 
@@ -1581,15 +1596,23 @@ function renderMotionCommercialFrame(
   const sceneProgress = clamp(localTime / Math.max(0.01, activeSlice.durationSec), 0, 1);
 
   if (!isLandscape && width === 1080 && height === 1920) {
-    if (t >= Math.max(0, totalDuration - 3.0)) {
-      drawPromoVideoFrame(ctx, activeSlice.frame.img, t, totalDuration);
-      return;
-    }
+    const focusModes: ShowcaseFocusMode[] = [
+      'orbit_360',
+      'texture_macro',
+      'hardware_zipper',
+      timeline.length > 1 ? 'interior_angle' : 'orbit_360',
+    ];
+    const focusMode = focusModes[activeSliceIdx % focusModes.length];
     const prevSlice =
       activeSliceIdx > 0 && localTime < CROSSFADE_SEC ? timeline[activeSliceIdx - 1] : null;
     const mix = prevSlice ? easeInOutCubic(localTime / CROSSFADE_SEC) : 0;
     const activeCutout = activeSlice.frame.cutoutCanvas || activeSlice.frame.img;
     const prevCutout = prevSlice ? prevSlice.frame.cutoutCanvas || prevSlice.frame.img : null;
+    const zoomBoost =
+      focusMode === 'texture_macro' || focusMode === 'hardware_zipper'
+        ? Math.sin(sceneProgress * Math.PI) * 0.45
+        : 0;
+
     render1080x19203dStageScene(
       ctx,
       width,
@@ -1603,9 +1626,15 @@ function renderMotionCommercialFrame(
         isStaticCover: false,
         nextCutout: prevCutout ? activeCutout : null,
         cutoutTransition: prevCutout ? mix : 0,
-        rawProductImage: activeSlice.frame.img,
+        rawProductImage: activeCutout,
+        webglSession,
+        webglAngleIndex: activeSlice.index,
+        webglNextAngleIndex: prevSlice ? prevSlice.index : undefined,
+        webglAngleBlend: prevSlice ? mix : 0,
+        webglFocusMode: focusMode,
+        webglZoomBoost: zoomBoost,
       },
-      activeSlice.scene.role === 'cta' || t >= Math.max(0, totalDuration - 3.0)
+      activeSlice.scene.role === 'cta' || t >= Math.max(0, totalDuration - DBUY_OUTRO_DURATION_SEC)
     );
     return;
   }
@@ -2131,25 +2160,29 @@ export async function generateTikTokPromoVideo(
       ? options.scenes
       : buildProductBoundDefaultScenes(options.product, visualTheme);
 
-  const candidateImages =
+  const rawCandidateImages =
     options.selectedImages && options.selectedImages.length > 0
       ? options.selectedImages
       : [options.product.image, ...(options.product.images || [])].filter(Boolean);
 
+  const candidateImages = rawCandidateImages.filter((u) => !isPlaceholderOrInvalidImageUrl(u));
+
   if (candidateImages.length === 0) {
-    throw new Error('At least one product photo is required to render the motion commercial.');
+    throw new Error(
+      'Valid original product photos are required (placeholder or SVG fallback images cannot be rendered).'
+    );
   }
 
   onProgress?.({
     stage: 'visuals',
     progressPct: 16,
-    message: 'Preparing Product Scene Visuals & Studio Lighting...',
-    detail: `Loading ${Math.min(6, candidateImages.length)} high-res product photo(s) for Ken Burns motion`,
+    message: 'Isolating Product & Building 3D Studio Lighting...',
+    detail: `Extracting 3D product cutout from ${Math.min(6, candidateImages.length)} original photo(s)`,
   });
 
   const analyzedFrames = await loadProductImagesForCanvas(candidateImages);
   if (analyzedFrames.length === 0) {
-    throw new Error('Could not load the selected product images for Canvas rendering.');
+    throw new Error('Could not load the selected original product images for 3D Canvas rendering.');
   }
 
   onProgress?.({
@@ -2161,17 +2194,23 @@ export async function generateTikTokPromoVideo(
     detail: `Mood: ${musicMood.replace('_', ' ')}`,
   });
 
-  const plannedDuration =
+  const introDuration = aspectRatio === '9:16' ? DBUY_INTRO_DURATION_SEC : 0;
+  const outroDuration = aspectRatio === '9:16' ? DBUY_OUTRO_DURATION_SEC : 0;
+  const voiceStartOffsetSec = aspectRatio === '9:16' ? 1.35 : 0.4;
+
+  const plannedBodyDuration =
     options.durationSec ||
-    scenes.reduce((sum, s) => sum + Math.max(2.5, Number(s.durationSec) || 4), 0);
+    scenes.reduce((sum, s) => sum + Math.max(2.0, Number(s.durationSec) || 3.2), 0);
 
   const { audioBuffer, finalDurationSec, hasVoiceover, autoDucked } = await renderCommercialAudioMix({
     musicMood,
-    requestedDurationSec: plannedDuration,
+    requestedDurationSec: plannedBodyDuration + introDuration + outroDuration,
     voiceoverAudioBase64: options.voiceoverAudioBase64,
+    voiceStartOffsetSec,
   });
 
-  const timeline = buildSceneTimeline(scenes, analyzedFrames, finalDurationSec);
+  const bodyDurationSec = Math.max(3.5, finalDurationSec - introDuration - outroDuration);
+  const timeline = buildSceneTimeline(scenes, analyzedFrames, bodyDurationSec, introDuration);
 
   const formattedDefaultPrice =
     Number(options.product.price) > 0
@@ -2185,8 +2224,8 @@ export async function generateTikTokPromoVideo(
   onProgress?.({
     stage: 'rendering',
     progressPct: 32,
-    message: `Rendering ${aspectRatio} Cinematic Motion Video (30fps)...`,
-    detail: 'Ken Burns camera motion, smooth crossfades & synced English captions',
+    message: `Rendering ${aspectRatio} 3D Studio Showcase (30fps)...`,
+    detail: '2s 3D Brand Intro, 360° Isolated Product Studio & 2.8s Social CTA Outro',
   });
 
   const canvas = document.createElement('canvas');
@@ -2197,6 +2236,15 @@ export async function generateTikTokPromoVideo(
   const ctx = canvas.getContext('2d', { alpha: false });
   if (!ctx) {
     throw new Error('Failed to initialize 2D rendering context.');
+  }
+
+  let webglSession: Product3dStudioSession | null = null;
+  if (aspectRatio === '9:16' && width === 1080 && height === 1920) {
+    webglSession = createProduct3dStudioSession(
+      analyzedFrames.map((f) => (f.cutoutCanvas || f.img) as HTMLCanvasElement),
+      width,
+      height
+    );
   }
 
   const drawFrameAt = (timeSec: number) => {
@@ -2210,7 +2258,8 @@ export async function generateTikTokPromoVideo(
       visualTheme,
       options.product,
       priceBannerText,
-      includeWebLink
+      includeWebLink,
+      webglSession
     );
   };
 
@@ -2218,42 +2267,46 @@ export async function generateTikTokPromoVideo(
   let encoderUsed: 'webcodecs-mp4' | 'mediarecorder-fallback' = 'webcodecs-mp4';
 
   try {
-    blob = await encodeMotionVideoWithWebCodecsMp4(
-      canvas,
-      width,
-      height,
-      finalDurationSec,
-      audioBuffer,
-      drawFrameAt,
-      (pct, detail) => {
-        onProgress?.({
-          stage: pct >= 86 ? 'encoding' : 'rendering',
-          progressPct: pct,
-          message:
-            pct >= 86
-              ? 'Encoding H.264 / AAC Commercial MP4...'
-              : `Rendering ${aspectRatio} Motion Commercial...`,
-          detail,
-        });
-      }
-    );
-  } catch (webCodecsErr) {
-    console.warn('[VIDEO-ENCODER] WebCodecs unavailable, using MediaRecorder fallback:', webCodecsErr);
-    encoderUsed = 'mediarecorder-fallback';
-    blob = await encodeMotionVideoWithMediaRecorderFallback(
-      canvas,
-      finalDurationSec,
-      audioBuffer,
-      drawFrameAt,
-      (pct, detail) => {
-        onProgress?.({
-          stage: 'rendering',
-          progressPct: pct,
-          message: `Recording ${aspectRatio} Motion Commercial...`,
-          detail,
-        });
-      }
-    );
+    try {
+      blob = await encodeMotionVideoWithWebCodecsMp4(
+        canvas,
+        width,
+        height,
+        finalDurationSec,
+        audioBuffer,
+        drawFrameAt,
+        (pct, detail) => {
+          onProgress?.({
+            stage: pct >= 86 ? 'encoding' : 'rendering',
+            progressPct: pct,
+            message:
+              pct >= 86
+                ? 'Encoding H.264 / AAC Commercial MP4...'
+                : `Rendering ${aspectRatio} 3D Studio Commercial...`,
+            detail,
+          });
+        }
+      );
+    } catch (webCodecsErr) {
+      console.warn('[VIDEO-ENCODER] WebCodecs unavailable, using MediaRecorder fallback:', webCodecsErr);
+      encoderUsed = 'mediarecorder-fallback';
+      blob = await encodeMotionVideoWithMediaRecorderFallback(
+        canvas,
+        finalDurationSec,
+        audioBuffer,
+        drawFrameAt,
+        (pct, detail) => {
+          onProgress?.({
+            stage: 'rendering',
+            progressPct: pct,
+            message: `Recording ${aspectRatio} 3D Studio Commercial...`,
+            detail,
+          });
+        }
+      );
+    }
+  } finally {
+    webglSession?.dispose();
   }
 
   const safeSlug =

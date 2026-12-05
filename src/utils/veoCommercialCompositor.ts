@@ -12,9 +12,17 @@ import {
   PromoVideoGenerationResult,
   renderCommercialAudioMix,
 } from './tiktokVideoGenerator';
-import { renderWebsiteOutro } from './product3dStageRenderer';
+import {
+  DBUY_INTRO_DURATION_SEC,
+  DBUY_OUTRO_DURATION_SEC,
+  drawVectorSocialIcon,
+  extractProductCutout,
+  isPlaceholderOrInvalidImageUrl,
+  renderWebsiteIntro,
+  renderWebsiteOutro,
+} from './product3dStageRenderer';
 
-export const DBUY_OUTRO_DURATION_SEC = 3.0;
+export { DBUY_OUTRO_DURATION_SEC };
 const FPS = 30;
 const SAMPLE_RATE = 44100;
 const CHANNELS = 2;
@@ -192,7 +200,11 @@ export async function prepareProductImagesForAi(
   const maxWidth = options?.maxWidth ?? 720;
   const maxCount = options?.maxCount ?? 4;
   const quality = options?.quality ?? 0.85;
-  const uniqueUrls = Array.from(new Set(urls.filter(Boolean))).slice(0, maxCount);
+  const uniqueUrls = Array.from(
+    new Set(urls.filter((u) => !isPlaceholderOrInvalidImageUrl(u)))
+  ).slice(0, maxCount);
+
+  if (uniqueUrls.length === 0) return [];
 
   const loaded = await Promise.all(uniqueUrls.map((u) => loadImageElement(u)));
   const payloads: InlineAiImagePayload[] = [];
@@ -205,7 +217,12 @@ export async function prepareProductImagesForAi(
       let targetH = img.naturalHeight;
 
       if (options?.targetAspectRatio) {
-        // Fit hero image onto clean studio frame matching target Veo aspect ratio (capped at max 720px width)
+        // Isolate product subject cleanly onto a seamless 3D studio stage (zero blurred 2D picture frames!)
+        const isolatedCutout = await extractProductCutout(img).catch(() => null);
+        const drawSrc: HTMLCanvasElement | HTMLImageElement = isolatedCutout || img;
+        const srcW = isolatedCutout ? isolatedCutout.width : img.naturalWidth;
+        const srcH = isolatedCutout ? isolatedCutout.height : img.naturalHeight;
+
         if (options.targetAspectRatio === '9:16') {
           targetW = Math.min(maxWidth, 540);
           targetH = Math.round((targetW * 16) / 9);
@@ -218,33 +235,55 @@ export async function prepareProductImagesForAi(
         const ctx = canvas.getContext('2d');
         if (!ctx) continue;
 
-        // Clean neutral studio backdrop so product framing fits Veo's aspect ratio naturally
+        // Clean dark obsidian-navy 3D studio cyclorama backdrop
         const bgGrad = ctx.createLinearGradient(0, 0, 0, targetH);
-        bgGrad.addColorStop(0, '#0F172A');
-        bgGrad.addColorStop(0.5, '#1E293B');
-        bgGrad.addColorStop(1, '#090D16');
+        bgGrad.addColorStop(0, '#060B16');
+        bgGrad.addColorStop(0.55, '#111C33');
+        bgGrad.addColorStop(1, '#040811');
         ctx.fillStyle = bgGrad;
         ctx.fillRect(0, 0, targetW, targetH);
 
-        // Draw subtle blurred background fill + sharp centered product
-        const coverScale = Math.max(targetW / img.naturalWidth, targetH / img.naturalHeight);
-        const cw = img.naturalWidth * coverScale;
-        const ch = img.naturalHeight * coverScale;
-        ctx.save();
-        ctx.globalAlpha = 0.35;
-        ctx.filter = 'blur(24px)';
-        ctx.drawImage(img, (targetW - cw) / 2, (targetH - ch) / 2, cw, ch);
-        ctx.restore();
+        // Overhead studio radial key glow
+        const keyGlow = ctx.createRadialGradient(
+          targetW / 2,
+          targetH * 0.42,
+          12,
+          targetW / 2,
+          targetH * 0.42,
+          Math.max(targetW, targetH) * 0.52
+        );
+        keyGlow.addColorStop(0, 'rgba(56, 189, 248, 0.22)');
+        keyGlow.addColorStop(0.6, 'rgba(13, 146, 255, 0.06)');
+        keyGlow.addColorStop(1, 'rgba(4, 8, 17, 0)');
+        ctx.fillStyle = keyGlow;
+        ctx.fillRect(0, 0, targetW, targetH);
 
-        const pad = Math.round(Math.min(targetW, targetH) * 0.06);
+        // Grounding elliptical contact shadow under floating object
+        const shadowY = Math.round(targetH * 0.74);
+        const shadowGrad = ctx.createRadialGradient(
+          targetW / 2,
+          shadowY,
+          8,
+          targetW / 2,
+          shadowY,
+          targetW * 0.34
+        );
+        shadowGrad.addColorStop(0, 'rgba(2, 6, 14, 0.72)');
+        shadowGrad.addColorStop(1, 'rgba(2, 6, 14, 0)');
+        ctx.fillStyle = shadowGrad;
+        ctx.beginPath();
+        ctx.ellipse(targetW / 2, shadowY, targetW * 0.34, Math.round(targetW * 0.08), 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        const pad = Math.round(Math.min(targetW, targetH) * 0.12);
         const availW = targetW - pad * 2;
         const availH = targetH - pad * 2;
-        const containScale = Math.min(availW / img.naturalWidth, availH / img.naturalHeight);
-        const dw = img.naturalWidth * containScale;
-        const dh = img.naturalHeight * containScale;
+        const containScale = Math.min(availW / Math.max(1, srcW), availH / Math.max(1, srcH));
+        const dw = srcW * containScale;
+        const dh = srcH * containScale;
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, (targetW - dw) / 2, (targetH - dh) / 2, dw, dh);
+        ctx.drawImage(drawSrc, (targetW - dw) / 2, (targetH - dh) / 2, dw, dh);
       } else {
         const widthCapScale = targetW > maxWidth ? maxWidth / targetW : 1;
         const dimCapScale = Math.min(1, maxDim / Math.max(targetW, targetH));
@@ -657,6 +696,14 @@ function renderDBuyBrandedOutroCard(
   alpha: number
 ) {
   const isLandscape = width > height;
+  if (!isLandscape) {
+    ctx.save();
+    ctx.globalAlpha = clamp(alpha, 0, 1);
+    renderWebsiteOutro(ctx, clamp(outroTimeSec / Math.max(0.1, outroDurationSec), 0, 1), width, height);
+    ctx.restore();
+    return;
+  }
+
   const enter = easeOutCubic(clamp(outroTimeSec / 0.55, 0, 1));
   const subEnter = easeOutCubic(clamp((outroTimeSec - 0.18) / 0.5, 0, 1));
   const ctaEnter = easeOutCubic(clamp((outroTimeSec - 0.35) / 0.5, 0, 1));
@@ -665,7 +712,6 @@ function renderDBuyBrandedOutroCard(
   ctx.save();
   ctx.globalAlpha = clamp(alpha, 0, 1);
 
-  // Deep premium obsidian-navy backdrop
   const bgGrad = ctx.createLinearGradient(0, 0, width * 0.4, height);
   bgGrad.addColorStop(0, '#050B18');
   bgGrad.addColorStop(0.5, '#0B162C');
@@ -673,14 +719,13 @@ function renderDBuyBrandedOutroCard(
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Soft DBuy cobalt-blue studio ambient aura
   const auraRadius = Math.max(width, height) * 0.52;
   const auraGrad = ctx.createRadialGradient(
     width / 2,
-    height * 0.42,
+    height * 0.36,
     18,
     width / 2,
-    height * 0.42,
+    height * 0.36,
     auraRadius
   );
   auraGrad.addColorStop(0, `rgba(13, 146, 255, ${0.26 + pulse * 0.06})`);
@@ -690,17 +735,14 @@ function renderDBuyBrandedOutroCard(
   ctx.fillRect(0, 0, width, height);
 
   const cx = width / 2;
-  const cy = height * (isLandscape ? 0.42 : 0.43);
-
-  // 1. Official DBuy Shopping Bag Icon + Wordmark lockup
-  const bagSize = isLandscape ? 116 : 138;
-  const logoSlideY = (1 - enter) * 26;
+  const cy = height * 0.34;
+  const bagSize = 92;
+  const logoSlideY = (1 - enter) * 24;
   const logoScale = 0.88 + enter * 0.12;
 
   ctx.save();
-  ctx.translate(cx, cy - (isLandscape ? 64 : 112) + logoSlideY);
+  ctx.translate(cx, cy - 82 + logoSlideY);
   ctx.scale(logoScale, logoScale);
-  // Subtle glow ring behind bag
   const bagGlow = ctx.createRadialGradient(0, 0, 10, 0, 0, bagSize * 0.9);
   bagGlow.addColorStop(0, 'rgba(25, 181, 254, 0.34)');
   bagGlow.addColorStop(1, 'rgba(25, 181, 254, 0)');
@@ -708,74 +750,33 @@ function renderDBuyBrandedOutroCard(
   ctx.beginPath();
   ctx.arc(0, 0, bagSize * 0.9, 0, Math.PI * 2);
   ctx.fill();
-
   drawOfficialDBuyBagLogo(ctx, 0, 0, bagSize);
   ctx.restore();
 
-  // "DBuy" Wordmark
   ctx.save();
   ctx.globalAlpha = clamp(alpha * enter, 0, 1);
-  const titleY = cy + (isLandscape ? 26 : 6) + (1 - enter) * 20;
-  ctx.font = `900 ${isLandscape ? 68 : 78}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  const titleY = cy - 4 + (1 - enter) * 18;
+  ctx.font = '900 54px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   ctx.fillStyle = '#FFFFFF';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('DBuy', cx, titleY);
+  ctx.fillText('DBUY Store', cx, titleY);
 
-  // Slogan: "Tech for a Better You"
   ctx.globalAlpha = clamp(alpha * subEnter, 0, 1);
-  const sloganY = titleY + (isLandscape ? 54 : 62) + (1 - subEnter) * 14;
-  ctx.font = `600 ${isLandscape ? 24 : 26}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  ctx.fillStyle = '#CBD5E1';
-  ctx.fillText('Tech for a Better You', cx, sloganY);
-
-  // Subtle horizontal accent divider
-  const divW = (isLandscape ? 130 : 140) * subEnter;
-  const divY = sloganY + (isLandscape ? 32 : 38);
-  const divGrad = ctx.createLinearGradient(cx - divW / 2, divY, cx + divW / 2, divY);
-  divGrad.addColorStop(0, 'rgba(25, 181, 254, 0)');
-  divGrad.addColorStop(0.5, '#19B5FE');
-  divGrad.addColorStop(1, 'rgba(25, 181, 254, 0)');
-  ctx.fillStyle = divGrad;
-  ctx.fillRect(cx - divW / 2, divY, divW, 3);
+  const promptY = titleY + 46 + (1 - subEnter) * 12;
+  ctx.font = '700 24px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillStyle = '#93C5FD';
+  ctx.fillText('Subscribe & Follow for More!', cx, promptY);
   ctx.restore();
 
-  // Optional Closing Price Offer Badge
   const cleanPrice = sanitizeCommercialCopy(priceBannerText);
-  let nextY = cy + (isLandscape ? 148 : 162);
-  if (cleanPrice) {
-    ctx.save();
-    ctx.globalAlpha = clamp(alpha * ctaEnter, 0, 1);
-    ctx.font = `800 ${isLandscape ? 22 : 25}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    const priceW = ctx.measureText(cleanPrice).width + 44;
-    const priceH = isLandscape ? 46 : 52;
-    const py = nextY + (1 - ctaEnter) * 16;
-
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
-    drawRoundedRect(ctx, cx - priceW / 2, py, priceW, priceH, 14);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    ctx.fillStyle = '#FDE047';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(cleanPrice, cx, py + priceH / 2 + 1);
-    ctx.restore();
-
-    nextY += priceH + (isLandscape ? 20 : 28);
-  }
-
-  // Call-To-Action URL Pill: www.dbuystore.com
+  const urlText = 'www.dbuystore.com';
   ctx.save();
   ctx.globalAlpha = clamp(alpha * ctaEnter, 0, 1);
-  const urlText = 'www.dbuystore.com';
-  const urlFontSize = isLandscape ? 28 : 31;
-  ctx.font = `800 ${urlFontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  const urlW = ctx.measureText(urlText).width + 68;
-  const urlH = isLandscape ? 62 : 70;
-  const urlY = nextY + (1 - ctaEnter) * 18;
+  ctx.font = '900 30px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  const urlW = ctx.measureText(urlText).width + 76;
+  const urlH = 62;
+  const urlY = cy + 78 + (1 - ctaEnter) * 16;
 
   const pillGrad = ctx.createLinearGradient(cx - urlW / 2, urlY, cx + urlW / 2, urlY + urlH);
   pillGrad.addColorStop(0, '#0066FF');
@@ -798,13 +799,54 @@ function renderDBuyBrandedOutroCard(
   ctx.textBaseline = 'middle';
   ctx.fillText(urlText, cx, urlY + urlH / 2 + 1);
 
-  // Subtle SHOP NOW eyebrow below URL
-  ctx.font = `700 ${isLandscape ? 13 : 15}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  ctx.fillStyle = 'rgba(148, 163, 184, 0.9)';
-  ctx.fillText('SHOP NOW · OFFICIAL STORE', cx, urlY + urlH + (isLandscape ? 22 : 28));
+  if (cleanPrice) {
+    ctx.font = '800 18px Inter, sans-serif';
+    ctx.fillStyle = '#FDE047';
+    ctx.fillText(cleanPrice, cx, urlY + urlH + 22);
+  }
   ctx.restore();
 
-  // Subtle fade-out on final 0.25s
+  const platforms: Array<{
+    platform: 'youtube' | 'tiktok' | 'instagram' | 'facebook';
+    label: string;
+    handle: string;
+    border: string;
+  }> = [
+    { platform: 'youtube', label: 'YouTube', handle: '@DbuyStore', border: 'rgba(239, 68, 68, 0.55)' },
+    { platform: 'tiktok', label: 'TikTok', handle: '@dbuy.store', border: 'rgba(45, 212, 191, 0.55)' },
+    { platform: 'instagram', label: 'Instagram', handle: '@dbuy.store', border: 'rgba(236, 72, 153, 0.55)' },
+    { platform: 'facebook', label: 'Facebook', handle: 'DbuyStore', border: 'rgba(59, 130, 246, 0.55)' },
+  ];
+  const cardW = 228;
+  const cardH = 74;
+  const gap = 18;
+  const startX = cx - (platforms.length * cardW + (platforms.length - 1) * gap) / 2;
+  const rowY = urlY + urlH + (cleanPrice ? 44 : 30);
+
+  platforms.forEach((item, idx) => {
+    const itemAlpha = clamp(alpha * easeOutCubic(clamp((outroTimeSec - 0.32 - idx * 0.08) / 0.35, 0, 1)), 0, 1);
+    const x = startX + idx * (cardW + gap);
+    ctx.save();
+    ctx.globalAlpha = itemAlpha;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    drawRoundedRect(ctx, x, rowY, cardW, cardH, 16);
+    ctx.fill();
+    ctx.strokeStyle = item.border;
+    ctx.lineWidth = 1.6;
+    ctx.stroke();
+
+    drawVectorSocialIcon(ctx, item.platform, x + 32, rowY + cardH / 2, 34);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 13px Inter, sans-serif';
+    ctx.fillStyle = '#94A3B8';
+    ctx.fillText(item.label.toUpperCase(), x + 58, rowY + cardH * 0.34);
+    ctx.font = '800 18px Inter, sans-serif';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(item.handle, x + 58, rowY + cardH * 0.67);
+    ctx.restore();
+  });
+
   const fadeOut = clamp((outroDurationSec - outroTimeSec) / 0.22, 0, 1);
   if (fadeOut < 1) {
     ctx.fillStyle = `rgba(4, 8, 18, ${(1 - fadeOut) * 0.45})`;
@@ -1334,27 +1376,32 @@ export async function composeVeoCommercialVideo(
   );
 
   try {
-    // First pass: decode voiceover duration to align Veo clip cleanly so the CTA finishes inside the 3s DBuy Outro
+    const introDurationSec = aspectRatio === '9:16' ? DBUY_INTRO_DURATION_SEC : 0;
+    const voiceStartOffsetSec = aspectRatio === '9:16' ? 1.35 : 0.4;
+
     const initialAudio = await renderCommercialAudioMix({
       musicMood: params.musicMood,
-      requestedDurationSec: veoRawDurationSec + DBUY_OUTRO_DURATION_SEC,
+      requestedDurationSec: introDurationSec + veoRawDurationSec + DBUY_OUTRO_DURATION_SEC,
       voiceoverAudioBase64: params.voiceoverAudioBase64,
       outroDurationSec: DBUY_OUTRO_DURATION_SEC,
+      voiceStartOffsetSec,
     });
 
     const totalDurationSec = initialAudio.hasVoiceover
       ? Math.max(
-          Math.min(15.0, veoRawDurationSec + DBUY_OUTRO_DURATION_SEC),
-          Math.min(18.0, Math.ceil((0.4 + initialAudio.voiceDurationSec + 0.35) * 10) / 10)
+          introDurationSec + veoRawDurationSec + DBUY_OUTRO_DURATION_SEC,
+          Math.min(18.5, Math.ceil((voiceStartOffsetSec + initialAudio.voiceDurationSec + 0.4) * 10) / 10)
         )
-      : Math.max(10.5, Math.min(15.5, veoRawDurationSec + DBUY_OUTRO_DURATION_SEC));
+      : Math.max(
+          introDurationSec + 6.5 + DBUY_OUTRO_DURATION_SEC,
+          Math.min(16.0, introDurationSec + veoRawDurationSec + DBUY_OUTRO_DURATION_SEC)
+        );
 
     const targetMainDurationSec = Math.max(
-      4.5,
+      introDurationSec + 4.5,
       Math.round((totalDurationSec - DBUY_OUTRO_DURATION_SEC) * 10) / 10
     );
 
-    // Re-render audio if exact total duration changed by > 0.15s
     const finalAudio =
       Math.abs(initialAudio.finalDurationSec - totalDurationSec) > 0.15
         ? await renderCommercialAudioMix({
@@ -1363,17 +1410,21 @@ export async function composeVeoCommercialVideo(
             exactDurationSec: totalDurationSec,
             voiceoverAudioBase64: params.voiceoverAudioBase64,
             outroDurationSec: DBUY_OUTRO_DURATION_SEC,
+            voiceStartOffsetSec,
           })
         : initialAudio;
 
-    const captionSpanSec = finalAudio.hasVoiceover
-      ? Math.min(totalDurationSec - 0.2, 0.4 + Math.max(2, finalAudio.voiceDurationSec))
-      : targetMainDurationSec;
-    const captions = buildSyncedCaptionTimeline(
+    const captionBodySpanSec = Math.max(2.5, targetMainDurationSec - introDurationSec);
+    const rawCaptions = buildSyncedCaptionTimeline(
       params.voiceoverScript,
       params.scenes,
-      captionSpanSec
+      captionBodySpanSec
     );
+    const captions = rawCaptions.map((c) => ({
+      ...c,
+      startSec: c.startSec + introDurationSec,
+      endSec: c.endSec + introDurationSec,
+    }));
 
     const formattedDefaultPrice =
       Number(params.product.price) > 0
@@ -1394,25 +1445,30 @@ export async function composeVeoCommercialVideo(
       throw new Error('Failed to initialize 2D compositing canvas.');
     }
 
-    const outroCrossfadeSec = 0.45;
+    const outroCrossfadeSec = 0.42;
     const drawFrameAt = async (t: number) => {
       ctx.fillStyle = '#050B18';
       ctx.fillRect(0, 0, width, height);
 
+      if (introDurationSec > 0 && t < introDurationSec) {
+        renderWebsiteIntro(ctx, clamp(t / introDurationSec, 0, 1), width, height);
+        return;
+      }
+
       if (t < targetMainDurationSec) {
-        // Play the 8s Veo clip at natural 1.0x speed, and if commercial main beat > Veo clip length,
-        // extend smoothly into a dynamic close-up camera cut (1.12x zoom + subtle pan)
+        const bodyElapsed = Math.max(0, t - introDurationSec);
         const maxSeek = Math.max(0.1, veoRawDurationSec - 0.04);
-        let sourceTime = t;
+        let sourceTime = bodyElapsed;
         let zoom = 1;
         let panX = 0;
 
-        if (t > maxSeek) {
-          const extraSec = t - maxSeek;
+        if (bodyElapsed > maxSeek) {
+          const extraSec = bodyElapsed - maxSeek;
           const cutStart = Math.min(maxSeek * 0.35, 0.8);
           const loopSpan = Math.max(1.0, maxSeek - cutStart);
           sourceTime = cutStart + (extraSec % loopSpan);
-          const cutProgress = clamp(extraSec / Math.max(0.5, targetMainDurationSec - maxSeek), 0, 1);
+          const bodyDur = Math.max(1, targetMainDurationSec - introDurationSec);
+          const cutProgress = clamp(extraSec / Math.max(0.5, bodyDur - maxSeek), 0, 1);
           zoom = 1.12 + cutProgress * 0.06;
           panX = Math.sin(cutProgress * Math.PI) * (width * 0.018);
         }
@@ -1420,10 +1476,9 @@ export async function composeVeoCommercialVideo(
         await seekVideoToTime(video, sourceTime);
         drawCoverVideoFrame(ctx, video, width, height, zoom, panX);
 
-        // Brief cinematic flash-dissolve on the dynamic camera cut transition
-        if (targetMainDurationSec > maxSeek + 0.3 && Math.abs(t - maxSeek) < 0.14) {
-          const flashAlpha = (1 - Math.abs(t - maxSeek) / 0.14) * 0.28;
-          ctx.fillStyle = `rgba(255, 255, 255, ${flashAlpha.toFixed(3)})`;
+        if (t - introDurationSec < 0.22) {
+          const introFade = 1 - clamp((t - introDurationSec) / 0.22, 0, 1);
+          ctx.fillStyle = `rgba(5, 11, 24, ${(introFade * 0.5).toFixed(3)})`;
           ctx.fillRect(0, 0, width, height);
         }
 
@@ -1437,7 +1492,6 @@ export async function composeVeoCommercialVideo(
           includeWebLink
         );
 
-        // Smooth crossfade into DBuy Branded Outro during final 0.45s of Veo clip
         const timeBeforeOutro = targetMainDurationSec - t;
         if (timeBeforeOutro < outroCrossfadeSec) {
           const outroBlend = easeInOutCubic(1 - timeBeforeOutro / outroCrossfadeSec);
@@ -1459,11 +1513,9 @@ export async function composeVeoCommercialVideo(
           }
         }
       } else {
-        // Restored 3-second Branded DBuy Outro Screen
         const outroT = clamp(t - targetMainDurationSec, 0, DBUY_OUTRO_DURATION_SEC);
         if (aspectRatio === '9:16') {
-          const outroProgress = clamp(outroT / DBUY_OUTRO_DURATION_SEC, 0, 1);
-          renderWebsiteOutro(ctx, outroProgress, width, height);
+          renderWebsiteOutro(ctx, clamp(outroT / DBUY_OUTRO_DURATION_SEC, 0, 1), width, height);
         } else {
           renderDBuyBrandedOutroCard(
             ctx,
@@ -1481,7 +1533,7 @@ export async function composeVeoCommercialVideo(
     onProgress?.({
       stage: 'rendering',
       progressPct: 73,
-      message: `Compositing ${aspectRatio} Google Veo Video + 3s DBuy Outro...`,
+      message: `Compositing ${aspectRatio} Google Veo Video + 2s Intro & Social Outro...`,
       detail: `Encoding ${totalDurationSec.toFixed(1)}s MP4 (${width}×${height} @ ${FPS}fps)`,
     });
 
@@ -1564,6 +1616,165 @@ export async function composeVeoCommercialVideo(
       autoDucked: finalAudio.autoDucked,
       engineUsed: 'google-veo',
       modelUsed: params.veoClip.modelUsed,
+      hasBrandedOutro: true,
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/**
+ * Wraps any generated 9:16 or 16:9 AI video clip (e.g. Kling AI Studio)
+ * with the mandatory 2s 3D Kinetic "www.dbuystore.com" Intro + 2.8s Social CTA Outro.
+ */
+export async function wrapVideoClipWithDbuyIntroAndOutro(
+  params: {
+    clipUrlOrBlob: Blob | string;
+    product: Product;
+    aspectRatio?: CommercialAspectRatio;
+    musicMood?: CommercialMusicMood;
+    priceBanner?: string;
+    includeWebLinkOverlay?: boolean;
+  },
+  onProgress?: (pct: number, message: string) => void
+): Promise<PromoVideoGenerationResult> {
+  const aspectRatio: CommercialAspectRatio = params.aspectRatio === '16:9' ? '16:9' : '9:16';
+  const width = aspectRatio === '16:9' ? 1280 : 1080;
+  const height = aspectRatio === '16:9' ? 720 : 1920;
+
+  onProgress?.(10, 'Downloading AI video clip for 3D intro/outro branding...');
+  let clipBlob: Blob;
+  if (params.clipUrlOrBlob instanceof Blob) {
+    clipBlob = params.clipUrlOrBlob;
+  } else {
+    const res = await fetch(params.clipUrlOrBlob);
+    if (!res.ok) {
+      throw new Error(`Failed to fetch AI video clip (HTTP ${res.status}).`);
+    }
+    clipBlob = await res.blob();
+  }
+
+  await verifyPlayableVideoBlob(clipBlob, 'AI video clip');
+  const { video, objectUrl, durationSec: clipDur } = await loadVideoElementFromBlob(clipBlob);
+
+  try {
+    const introDurationSec = aspectRatio === '9:16' ? DBUY_INTRO_DURATION_SEC : 0;
+    const totalDurationSec = Math.round((introDurationSec + clipDur + DBUY_OUTRO_DURATION_SEC) * 10) / 10;
+    const targetMainDurationSec = introDurationSec + clipDur;
+
+    onProgress?.(25, 'Synthesizing studio audio track + intro/outro sting...');
+    const { audioBuffer } = await renderCommercialAudioMix({
+      musicMood: params.musicMood || 'luxury_ambient',
+      requestedDurationSec: totalDurationSec,
+      exactDurationSec: totalDurationSec,
+      outroDurationSec: DBUY_OUTRO_DURATION_SEC,
+      voiceStartOffsetSec: aspectRatio === '9:16' ? 1.35 : 0.4,
+    });
+
+    const formattedDefaultPrice =
+      Number(params.product.price) > 0
+        ? `Only $${(Math.round(Number(params.product.price) * 100) / 100).toFixed(
+            Number.isInteger(Number(params.product.price)) ? 0 : 2
+          )}`
+        : '';
+    const priceBannerText = sanitizeCommercialCopy(params.priceBanner ?? formattedDefaultPrice);
+    const includeWebLink = params.includeWebLinkOverlay !== false;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    canvas.setAttribute('width', String(width));
+    canvas.setAttribute('height', String(height));
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('Failed to initialize 2D canvas for video wrapping.');
+
+    const drawFrameAt = async (t: number) => {
+      ctx.fillStyle = '#050B18';
+      ctx.fillRect(0, 0, width, height);
+
+      if (introDurationSec > 0 && t < introDurationSec) {
+        renderWebsiteIntro(ctx, clamp(t / introDurationSec, 0, 1), width, height);
+        return;
+      }
+
+      if (t < targetMainDurationSec) {
+        const clipTime = clamp(t - introDurationSec, 0, Math.max(0.05, clipDur - 0.03));
+        await seekVideoToTime(video, clipTime);
+        drawCoverVideoFrame(ctx, video, width, height, 1, 0);
+
+        if (includeWebLink) {
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = `700 ${aspectRatio === '9:16' ? 18 : 15}px Inter, sans-serif`;
+          ctx.fillStyle = 'rgba(241, 245, 249, 0.88)';
+          ctx.shadowColor = 'rgba(2, 6, 16, 0.85)';
+          ctx.shadowBlur = 10;
+          ctx.fillText('www.dbuystore.com', width / 2, height - (aspectRatio === '9:16' ? 110 : 34));
+          ctx.restore();
+        }
+      } else {
+        const outroT = clamp(t - targetMainDurationSec, 0, DBUY_OUTRO_DURATION_SEC);
+        if (aspectRatio === '9:16') {
+          renderWebsiteOutro(ctx, clamp(outroT / DBUY_OUTRO_DURATION_SEC, 0, 1), width, height);
+        } else {
+          renderDBuyBrandedOutroCard(
+            ctx,
+            width,
+            height,
+            outroT,
+            DBUY_OUTRO_DURATION_SEC,
+            priceBannerText,
+            1
+          );
+        }
+      }
+    };
+
+    let blob: Blob;
+    let encoderUsed: 'webcodecs-mp4' | 'mediarecorder-fallback' = 'webcodecs-mp4';
+    try {
+      blob = await encodeCompositedWithWebCodecs(
+        canvas,
+        width,
+        height,
+        totalDurationSec,
+        audioBuffer,
+        drawFrameAt,
+        (pct, detail) => onProgress?.(pct, detail)
+      );
+    } catch {
+      encoderUsed = 'mediarecorder-fallback';
+      blob = await encodeCompositedWithMediaRecorder(
+        canvas,
+        totalDurationSec,
+        audioBuffer,
+        drawFrameAt,
+        (pct, detail) => onProgress?.(pct, detail)
+      );
+    }
+
+    const safeSlug =
+      sanitizeCommercialCopy(params.product.title || 'product')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || 'kling-promo';
+    const ext = blob.type.includes('webm') ? 'webm' : 'mp4';
+    const file = new File([blob], `dbuy-kling-${safeSlug}-${aspectRatio.replace(':', 'x')}.${ext}`, {
+      type: blob.type || 'video/mp4',
+    });
+
+    onProgress?.(100, 'Branded AI Promo Video Ready!');
+    return {
+      file,
+      durationSec: totalDurationSec,
+      width,
+      height,
+      aspectRatio,
+      encoderUsed,
+      hasVoiceover: false,
+      autoDucked: false,
       hasBrandedOutro: true,
     };
   } finally {

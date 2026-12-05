@@ -1,4 +1,12 @@
 import { Product } from '../types';
+import {
+  drawIntroTypographyOverlay,
+  type Product3dStudioSession,
+  type ShowcaseFocusMode,
+} from './product3dWebglStudio';
+
+export const DBUY_INTRO_DURATION_SEC = 2.0;
+export const DBUY_OUTRO_DURATION_SEC = 2.8;
 
 export type RawProductImageSource = (HTMLImageElement | HTMLCanvasElement | ImageBitmap) & {
   _cleanCanvas?: HTMLCanvasElement;
@@ -12,10 +20,108 @@ export interface StageRenderOptions {
   customHeadline?: string;
   customBadge?: string;
   categoryPill?: string;
+  tagline?: string;
   nextCutout?: HTMLCanvasElement | HTMLImageElement | ImageBitmap | null;
   cutoutTransition?: number;
   accentColorHex?: string;
   rawProductImage?: RawProductImageSource | null;
+  webglSession?: Product3dStudioSession | null;
+  webglAngleIndex?: number;
+  webglNextAngleIndex?: number;
+  webglAngleBlend?: number;
+  webglFocusMode?: ShowcaseFocusMode;
+  webglZoomBoost?: number;
+}
+
+export interface ProductCutoutOptions {
+  /** Normalized [ymin, xmin, ymax, xmax] in 0..1000 pointing at isolated product alone */
+  subjectBox?: [number, number, number, number];
+}
+
+export interface RankedImageAuditHint {
+  index: number;
+  hasPersonOrModel?: boolean;
+  hasInfographicTextOrCollage?: boolean;
+  cleanScore?: number;
+  subjectBox?: [number, number, number, number];
+}
+
+/**
+ * Strict placeholder / invalid image detector.
+ * Never allows dummy/SVG fallback placeholder assets inside 9:16 promo videos.
+ */
+export function isPlaceholderOrInvalidImageUrl(url?: string | null): boolean {
+  const s = (url || '').trim();
+  if (!s) return true;
+  const lower = s.toLowerCase();
+  if (lower.startsWith('data:image/svg+xml')) return true;
+  if (
+    /placeholder|no[-_]?image|default[-_]?product|dummyimage|via\.placeholder|blank\.png|empty\.png/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Validates and prioritizes original product image URLs using AI audit scores,
+ * filtering out missing/placeholder URLs and de-prioritizing or dropping photos with people or collage text.
+ */
+export function filterAndRankCleanProductUrls(
+  urls: string[],
+  imageAudit?: RankedImageAuditHint[]
+): string[] {
+  const validEntries = urls
+    .map((url, origIdx) => ({ url: (url || '').trim(), origIdx }))
+    .filter((entry) => !isPlaceholderOrInvalidImageUrl(entry.url));
+
+  if (validEntries.length === 0) return [];
+  if (!imageAudit || imageAudit.length === 0) {
+    return Array.from(new Set(validEntries.map((e) => e.url)));
+  }
+
+  const auditMap = new Map<number, RankedImageAuditHint>();
+  for (const item of imageAudit) {
+    if (typeof item?.index === 'number') {
+      auditMap.set(item.index, item);
+    }
+  }
+
+  const scored = validEntries.map((entry) => {
+    const audit = auditMap.get(entry.origIdx);
+    const hasPerson = Boolean(audit?.hasPersonOrModel);
+    const hasClutter = Boolean(audit?.hasInfographicTextOrCollage);
+    const baseScore = typeof audit?.cleanScore === 'number' ? audit.cleanScore : 75;
+    const effectiveScore =
+      baseScore - (hasPerson ? 60 : 0) - (hasClutter ? 30 : 0) - entry.origIdx * 0.1;
+    return { ...entry, hasPerson, hasClutter, baseScore, effectiveScore };
+  });
+
+  // Drop person/model or heavily cluttered collage images whenever clean studio shots exist
+  const cleanOnly = scored.filter((s) => !s.hasPerson && s.baseScore >= 45);
+  const pool = cleanOnly.length > 0 ? cleanOnly : scored;
+
+  pool.sort((a, b) => b.effectiveScore - a.effectiveScore);
+  return Array.from(new Set(pool.map((p) => p.url)));
+}
+
+export function buildDynamicStoreTagline(category?: string, title?: string): string {
+  const cat = `${category || ''} ${title || ''}`.toLowerCase();
+  if (/bag|tote|purse|handbag|clutch|backpack|wallet|leather|fashion|apparel/.test(cat)) {
+    return 'CRAFTED STYLE · WWW.DBUYSTORE.COM';
+  }
+  if (/beauty|skin|hair|cosmetic|wellness|massage/.test(cat)) {
+    return 'ELEVATED CARE · WWW.DBUYSTORE.COM';
+  }
+  if (/kitchen|home|decor|lamp|mug|bottle|tumbler/.test(cat)) {
+    return 'MODERN LIVING · WWW.DBUYSTORE.COM';
+  }
+  if (/tech|smart|audio|earbud|watch|gaming|charge/.test(cat)) {
+    return 'SMART DESIGN · WWW.DBUYSTORE.COM';
+  }
+  return 'OFFICIAL STORE · WWW.DBUYSTORE.COM';
 }
 
 interface RimLayerCache {
@@ -131,7 +237,7 @@ export function render3DRotatingPodium(
   ctx.restore();
 }
 
-// Step C: Render 3D Floating Product with Extrusion, Dynamic Shadow & Gloss
+// Step C: Render 3D Floating Product with Smooth Yaw Sweep, Shadow & Specular Rim
 export function render3DProductShowcase(
   ctx: CanvasRenderingContext2D,
   cleanProductCanvas: HTMLCanvasElement,
@@ -141,24 +247,28 @@ export function render3DProductShowcase(
 ) {
   ctx.save();
 
-  const floatY = Math.sin(time * 2.4) * 14;
-  const tiltAngle = Math.sin(time * 1.6) * 0.045;
-  const scalePulse = 1 + Math.sin(time * 2.0) * 0.025;
+  const floatY = Math.sin(time * 2.2) * 16;
+  const yawAngle = time * 1.1;
+  const yawCos = Math.cos(yawAngle);
+  // Subtle perspective squash while keeping natural sculptural presence without flat vanishing
+  const yawScaleX = 0.72 + Math.abs(yawCos) * 0.28;
+  const tiltAngle = Math.sin(time * 1.4) * 0.032;
+  const skewY = Math.sin(yawAngle) * 0.04;
+  const scalePulse = 1 + Math.sin(time * 1.9) * 0.024;
 
   const centerX = width * 0.5;
   const podiumY = height * 0.72;
-  const centerY = height * 0.55 + floatY;
+  const centerY = height * 0.53 + floatY;
 
-  // Render 3D Podium first
   render3DRotatingPodium(ctx, time, centerX, podiumY, width);
 
   const maxDim = width * 0.58;
-  const aspect = cleanProductCanvas.width / cleanProductCanvas.height;
+  const aspect = cleanProductCanvas.width / Math.max(1, cleanProductCanvas.height);
   const drawW = aspect >= 1 ? maxDim : maxDim * aspect;
-  const drawH = aspect >= 1 ? maxDim / aspect : maxDim;
+  const drawH = aspect >= 1 ? maxDim / Math.max(0.1, aspect) : maxDim;
 
   // Dynamic Contact Shadow on Podium
-  const shadowScale = 1 - (floatY + 14) / 90;
+  const shadowScale = 1 - (floatY + 16) / 96;
   ctx.save();
   ctx.translate(centerX, podiumY);
   ctx.scale(shadowScale, shadowScale * 0.26);
@@ -172,21 +282,31 @@ export function render3DProductShowcase(
   ctx.fill();
   ctx.restore();
 
-  // 3D Product Transform
+  // 3D Volumetric Transform
   ctx.translate(centerX, centerY);
   ctx.rotate(tiltAngle);
+  ctx.transform(yawScaleX, skewY, 0, 1, 0, 0);
   ctx.scale(scalePulse, scalePulse);
 
-  // 3D Extruded Depth Thickness Layer
+  // Subtle multi-slice 3D depth edge extrusion
+  const extrudeDir = Math.sin(yawAngle) >= 0 ? 1 : -1;
   ctx.save();
-  ctx.globalAlpha = 0.35;
-  ctx.filter = "brightness(0.4) blur(2px)";
-  ctx.drawImage(cleanProductCanvas, -drawW / 2 + 9, -drawH / 2 + 11, drawW, drawH);
+  ctx.globalAlpha = 0.42;
+  ctx.filter = "brightness(0.45) blur(1.5px)";
+  for (let slice = 3; slice >= 1; slice--) {
+    ctx.drawImage(
+      cleanProductCanvas,
+      -drawW / 2 + extrudeDir * slice * 3.5,
+      -drawH / 2 + slice * 2.8,
+      drawW,
+      drawH
+    );
+  }
   ctx.restore();
 
-  // Main Crisp Product + Studio Rim Glow
-  ctx.shadowColor = "rgba(56, 189, 248, 0.5)";
-  ctx.shadowBlur = 30;
+  // Main Crisp Cutout Product + Studio Rim Glow
+  ctx.shadowColor = "rgba(56, 189, 248, 0.45)";
+  ctx.shadowBlur = 28;
   ctx.drawImage(cleanProductCanvas, -drawW / 2, -drawH / 2, drawW, drawH);
 
   // Specular Light Sweep across Product
@@ -194,7 +314,7 @@ export function render3DProductShowcase(
   const sweepX = ((time * 260) % (drawW * 2.4)) - drawW * 1.2;
   const glossGrad = ctx.createLinearGradient(sweepX - 80, -drawH / 2, sweepX + 80, drawH / 2);
   glossGrad.addColorStop(0, "rgba(255, 255, 255, 0)");
-  glossGrad.addColorStop(0.5, "rgba(255, 255, 255, 0.24)");
+  glossGrad.addColorStop(0.5, "rgba(255, 255, 255, 0.22)");
   glossGrad.addColorStop(1, "rgba(255, 255, 255, 0)");
   ctx.fillStyle = glossGrad;
   ctx.fillRect(-drawW / 2, -drawH / 2, drawW, drawH);
@@ -202,70 +322,333 @@ export function render3DProductShowcase(
   ctx.restore();
 }
 
-// Step D: Render Restored www.dbuystore.com Outro Screen (Final 3 Seconds)
+/**
+ * Helper to draw clean vector social platform badges inside outro & CTA screens (cross-platform consistent).
+ */
+export function drawVectorSocialIcon(
+  ctx: CanvasRenderingContext2D,
+  platform: 'youtube' | 'tiktok' | 'instagram' | 'facebook',
+  cx: number,
+  cy: number,
+  size: number
+) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  const r = size * 0.5;
+
+  if (platform === 'youtube') {
+    ctx.fillStyle = '#EF4444';
+    ctx.beginPath();
+    ctx.roundRect(-r, -r * 0.72, size, size * 0.72, r * 0.36);
+    ctx.fill();
+    // White play triangle
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.moveTo(-r * 0.24, -r * 0.34);
+    ctx.lineTo(r * 0.4, 0);
+    ctx.lineTo(-r * 0.24, r * 0.34);
+    ctx.closePath();
+    ctx.fill();
+  } else if (platform === 'tiktok') {
+    ctx.fillStyle = '#090D16';
+    ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    const drawNote = (ox: number, oy: number, color: string) => {
+      ctx.strokeStyle = color;
+      ctx.fillStyle = color;
+      ctx.lineWidth = size * 0.11;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(ox + r * 0.08, oy - r * 0.42);
+      ctx.lineTo(ox + r * 0.08, oy + r * 0.25);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(ox - r * 0.12, oy + r * 0.26, r * 0.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.beginPath();
+      ctx.arc(ox + r * 0.34, oy - r * 0.42, r * 0.26, Math.PI * 0.65, Math.PI * 1.05, false);
+      ctx.stroke();
+    };
+    drawNote(-2, -1, '#25F4EE');
+    drawNote(2, 1, '#FE2C55');
+    drawNote(0, 0, '#FFFFFF');
+  } else if (platform === 'instagram') {
+    const igGrad = ctx.createLinearGradient(-r, r, r, -r);
+    igGrad.addColorStop(0, '#F58529');
+    igGrad.addColorStop(0.5, '#DD2A7B');
+    igGrad.addColorStop(1, '#515BD4');
+    ctx.fillStyle = igGrad;
+    ctx.beginPath();
+    ctx.roundRect(-r * 0.88, -r * 0.88, size * 0.88, size * 0.88, r * 0.45);
+    ctx.fill();
+
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = size * 0.085;
+    ctx.beginPath();
+    ctx.roundRect(-r * 0.56, -r * 0.56, size * 0.56, size * 0.56, r * 0.26);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.23, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(r * 0.32, -r * 0.32, r * 0.07, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    // Facebook
+    ctx.fillStyle = '#1877F2';
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = `900 ${Math.round(size * 0.74)}px Inter, system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('f', r * 0.05, r * 0.1);
+  }
+  ctx.restore();
+}
+
+// Step C2: Mandatory First-2-Seconds Kinetic 3D Intro Screen ("www.dbuystore.com")
+export function renderWebsiteIntro(
+  ctx: CanvasRenderingContext2D,
+  introProgress: number,
+  width: number,
+  height: number
+) {
+  const p = clamp(introProgress, 0, 1);
+  ctx.save();
+  const sx = width / 1080;
+  const sy = height / 1920;
+  ctx.scale(sx, sy);
+
+  const W = 1080;
+  const H = 1920;
+
+  // Sleek 3D studio radial dark backdrop
+  const bg = ctx.createRadialGradient(W / 2, H * 0.45, 30, W / 2, H * 0.5, H * 0.72);
+  bg.addColorStop(0, '#0f2344');
+  bg.addColorStop(0.45, '#071124');
+  bg.addColorStop(1, '#02060e');
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // Perspective 3D studio floor grid
+  ctx.save();
+  ctx.strokeStyle = 'rgba(56, 189, 248, 0.14)';
+  ctx.lineWidth = 2;
+  const horizonY = H * 0.58;
+  for (let i = -8; i <= 8; i++) {
+    ctx.beginPath();
+    ctx.moveTo(W / 2 + i * 54, horizonY);
+    ctx.lineTo(W / 2 + i * 210, H);
+    ctx.stroke();
+  }
+  for (let row = 0; row < 8; row++) {
+    const ry = horizonY + Math.pow(row / 7, 1.8) * (H - horizonY);
+    ctx.beginPath();
+    ctx.moveTo(0, ry);
+    ctx.lineTo(W, ry);
+    ctx.stroke();
+  }
+  ctx.restore();
+
+  // Volumetric orbital 3D rings animating behind typography
+  ctx.save();
+  ctx.translate(W / 2, H * 0.5);
+  const ringExpand = 0.65 + Math.sin(Math.min(1, p * 1.4) * (Math.PI / 2)) * 0.35;
+  ctx.scale(ringExpand, ringExpand);
+
+  for (let idx = 0; idx < 3; idx++) {
+    ctx.save();
+    const rotSpeed = (idx % 2 === 0 ? 1 : -1) * (1.8 + idx * 0.7);
+    ctx.rotate(p * Math.PI * rotSpeed + idx * 0.6);
+    ctx.scale(1, 0.42 + idx * 0.16);
+    ctx.strokeStyle = idx === 1 ? 'rgba(245, 158, 11, 0.75)' : 'rgba(56, 189, 248, 0.78)';
+    ctx.shadowColor = idx === 1 ? 'rgba(245, 158, 11, 0.55)' : 'rgba(56, 189, 248, 0.65)';
+    ctx.shadowBlur = 22;
+    ctx.lineWidth = 5 - idx;
+    ctx.setLineDash([120 - idx * 24, 34]);
+    ctx.beginPath();
+    ctx.arc(0, 0, 290 + idx * 95, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+
+  ctx.restore();
+
+  drawIntroTypographyOverlay(ctx, width, height, p);
+}
+
+// Step D: Mandatory Branded Social CTA Outro Screen (Final 2.8–3.0 Seconds)
 export function renderWebsiteOutro(
   ctx: CanvasRenderingContext2D,
   outroProgress: number,
   width: number,
   height: number
 ) {
-  // outroProgress goes from 0.0 to 1.0 during the last 3 seconds
+  const p = clamp(outroProgress, 0, 1);
   ctx.save();
-  ctx.textBaseline = "alphabetic";
-  const alpha = Math.min(1, outroProgress * 3.5);
+  ctx.scale(width / 1080, height / 1920);
+  const W = 1080;
+  const H = 1920;
+
+  ctx.textBaseline = 'alphabetic';
+  const alpha = Math.min(1, p * 3.8);
   ctx.globalAlpha = alpha;
 
-  // Deep studio radial background
-  const bgGrad = ctx.createRadialGradient(width / 2, height / 2, 40, width / 2, height / 2, height * 0.7);
-  bgGrad.addColorStop(0, "#0f172a");
-  bgGrad.addColorStop(0.6, "#090d16");
-  bgGrad.addColorStop(1, "#030508");
+  // Deep studio radial spotlight background
+  const bgGrad = ctx.createRadialGradient(W / 2, H * 0.38, 40, W / 2, H * 0.48, H * 0.76);
+  bgGrad.addColorStop(0, '#122647');
+  bgGrad.addColorStop(0.5, '#070f20');
+  bgGrad.addColorStop(1, '#03060c');
   ctx.fillStyle = bgGrad;
-  ctx.fillRect(0, 0, width, height);
+  ctx.fillRect(0, 0, W, H);
 
-  const zoom = 0.92 + Math.sin(Math.min(1, outroProgress * 1.5) * (Math.PI / 2)) * 0.08;
-  ctx.translate(width / 2, height / 2);
+  // Subtle ambient rim glow behind centerpiece
+  const orb = ctx.createRadialGradient(W / 2, H * 0.44, 10, W / 2, H * 0.44, 480);
+  orb.addColorStop(0, 'rgba(56, 189, 248, 0.16)');
+  orb.addColorStop(0.55, 'rgba(245, 158, 11, 0.08)');
+  orb.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = orb;
+  ctx.fillRect(0, 0, W, H);
+
+  const easeOut = 1 - Math.pow(1 - Math.min(1, p * 2.2), 3);
+  const zoom = 0.92 + easeOut * 0.08;
+  ctx.translate(W / 2, H / 2);
   ctx.scale(zoom, zoom);
 
-  // Brand Title: DBuy Store
-  ctx.textAlign = "center";
-  ctx.shadowColor = "rgba(245, 158, 11, 0.6)";
-  ctx.shadowBlur = 24;
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "900 84px Inter, system-ui, sans-serif";
-  ctx.fillText("DBuy Store", 0, -90);
+  // 1. Official DBuy Store Bag Logo + Title
+  drawWhiteCheckShoppingBag(ctx, 0, -490, 112);
 
-  // Website URL Pill: www.dbuystore.com
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '900 92px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+  const dStr = 'D';
+  const buyStr = 'BUY ';
+  const storeStr = 'Store';
+  const dW = ctx.measureText(dStr).width;
+  const buyW = ctx.measureText(buyStr).width;
+  const storeW = ctx.measureText(storeStr).width;
+  const titleStart = -(dW + buyW + storeW) / 2;
+
+  ctx.textAlign = 'left';
+  ctx.shadowColor = 'rgba(245, 158, 11, 0.45)';
+  ctx.shadowBlur = 24;
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(dStr, titleStart, -365);
+  ctx.fillStyle = '#F59E0B';
+  ctx.fillText(buyStr, titleStart + dW, -365);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillText(storeStr, titleStart + dW + buyW, -365);
   ctx.shadowBlur = 0;
-  ctx.fillStyle = "rgba(56, 189, 248, 0.16)";
-  ctx.strokeStyle = "#38bdf8";
-  ctx.lineWidth = 3;
+
+  // 2. Prominent Glowing Website URL Pill: "www.dbuystore.com"
+  const domW = 680;
+  const domH = 104;
+  const domY = -225;
+  const pillGrad = ctx.createLinearGradient(-domW / 2, domY - domH / 2, domW / 2, domY + domH / 2);
+  pillGrad.addColorStop(0, 'rgba(14, 165, 233, 0.22)');
+  pillGrad.addColorStop(1, 'rgba(30, 58, 138, 0.42)');
+  ctx.shadowColor = 'rgba(56, 189, 248, 0.65)';
+  ctx.shadowBlur = 28;
+  ctx.fillStyle = pillGrad;
   ctx.beginPath();
-  ctx.roundRect(-290, -35, 580, 76, 38);
+  ctx.roundRect(-domW / 2, domY - domH / 2, domW, domH, 52);
   ctx.fill();
+  ctx.shadowBlur = 0;
+
+  ctx.strokeStyle = '#38BDF8';
+  ctx.lineWidth = 3.5;
   ctx.stroke();
 
-  ctx.fillStyle = "#38bdf8";
-  ctx.font = "700 40px Inter, system-ui, sans-serif";
-  ctx.fillText("www.dbuystore.com", 0, 16);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = '800 46px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+  ctx.fillText('www.dbuystore.com', 0, domY + 2);
 
-  // Animated Subscribe CTA Badge
-  const pulse = 1 + Math.sin(outroProgress * Math.PI * 6) * 0.04;
+  // 3. Call-To-Action Header: "Subscribe & Follow for More!"
+  const pulse = 1 + Math.sin(p * Math.PI * 5) * 0.03;
   ctx.save();
-  ctx.translate(0, 125);
+  ctx.translate(0, -68);
   ctx.scale(pulse, pulse);
-  ctx.fillStyle = "#ef4444";
-  ctx.shadowColor = "rgba(239, 68, 68, 0.65)";
-  ctx.shadowBlur = 22;
-  ctx.beginPath();
-  ctx.roundRect(-220, -36, 440, 72, 18);
-  ctx.fill();
-
-  ctx.shadowBlur = 0;
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "800 34px Inter, system-ui, sans-serif";
-  ctx.fillText("SUBSCRIBE FOR MORE DEALS", 0, 11);
+  ctx.fillStyle = '#FBBF24';
+  ctx.shadowColor = 'rgba(251, 191, 36, 0.45)';
+  ctx.shadowBlur = 18;
+  ctx.font = '900 46px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+  ctx.fillText('Subscribe & Follow for More!', 0, 0);
   ctx.restore();
+
+  // 4. Official 4-Channel Social Handle Grid (YouTube, TikTok, Instagram, Facebook)
+  const channels: Array<{
+    platform: 'youtube' | 'tiktok' | 'instagram' | 'facebook';
+    label: string;
+    handle: string;
+    borderColor: string;
+  }> = [
+    { platform: 'youtube', label: 'YouTube', handle: '@DbuyStore', borderColor: 'rgba(239, 68, 68, 0.72)' },
+    { platform: 'tiktok', label: 'TikTok', handle: '@dbuy.store', borderColor: 'rgba(45, 212, 191, 0.72)' },
+    { platform: 'instagram', label: 'Instagram', handle: '@dbuy.store', borderColor: 'rgba(236, 72, 153, 0.72)' },
+    { platform: 'facebook', label: 'Facebook', handle: 'DbuyStore', borderColor: 'rgba(59, 130, 246, 0.78)' },
+  ];
+
+  const cardW = 420;
+  const cardH = 128;
+  const colGap = 32;
+  const rowGap = 28;
+  const gridTopY = 58;
+
+  channels.forEach((ch, idx) => {
+    const col = idx % 2;
+    const row = Math.floor(idx / 2);
+    const cardCx = col === 0 ? -(cardW / 2 + colGap / 2) : cardW / 2 + colGap / 2;
+    const cardCy = gridTopY + row * (cardH + rowGap) + cardH / 2;
+    const cardLeft = cardCx - cardW / 2;
+    const cardTop = cardCy - cardH / 2;
+
+    const slideDelay = idx * 0.08;
+    const cardAlpha = clamp((p - slideDelay) * 4.5, 0, 1);
+
+    ctx.save();
+    ctx.globalAlpha = alpha * cardAlpha;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    ctx.shadowColor = 'rgba(2, 6, 18, 0.65)';
+    ctx.shadowBlur = 16;
+    ctx.beginPath();
+    ctx.roundRect(cardLeft, cardTop, cardW, cardH, 24);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+
+    ctx.strokeStyle = ch.borderColor;
+    ctx.lineWidth = 2.5;
+    ctx.stroke();
+
+    drawVectorSocialIcon(ctx, ch.platform, cardLeft + 56, cardCy, 58);
+
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#94A3B8';
+    ctx.font = '700 21px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText(ch.label.toUpperCase(), cardLeft + 106, cardCy - 20);
+
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 32px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText(ch.handle, cardLeft + 106, cardCy + 18);
+
+    ctx.restore();
+  });
+
+  // 5. Crisp Worldwide Shipping & Store Link Footer
+  ctx.textAlign = 'center';
+  ctx.fillStyle = 'rgba(203, 213, 225, 0.88)';
+  ctx.font = '600 28px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+  ctx.fillText('Shop Official Collection at www.dbuystore.com', 0, 415);
 
   ctx.restore();
 }
@@ -279,22 +662,33 @@ export function drawPromoVideoFrame(
 ) {
   const width = 1080;
   const height = 1920;
-  const outroDuration = 3.0;
-  const outroStart = Math.max(0, totalDuration - outroDuration);
+  const introDuration = DBUY_INTRO_DURATION_SEC;
+  const outroDuration = DBUY_OUTRO_DURATION_SEC;
+  const outroStart = Math.max(introDuration + 1.0, totalDuration - outroDuration);
 
-  // Cache transparent product once
-  if (!rawProductImg._cleanCanvas) {
-    rawProductImg._cleanCanvas = createTransparentProductCanvas(rawProductImg);
+  if (currentTime < introDuration) {
+    renderWebsiteIntro(ctx, currentTime / introDuration, width, height);
+    return;
   }
 
-  if (currentTime < outroStart) {
-    // Main 3D Product Showcase Scene (keep existing header/price badge overlays, replace product/podium render)
-    render3DProductShowcase(ctx, rawProductImg._cleanCanvas, currentTime, width, height);
-  } else {
-    // Final 3 Seconds: Restored www.dbuystore.com Outro
+  if (currentTime >= outroStart) {
     const outroProgress = (currentTime - outroStart) / outroDuration;
     renderWebsiteOutro(ctx, outroProgress, width, height);
+    return;
   }
+
+  // Only invoke transparent threshold cleanup if caller didn't already supply an isolated cutout canvas
+  let cleanProduct: HTMLCanvasElement;
+  if (rawProductImg instanceof HTMLCanvasElement) {
+    cleanProduct = rawProductImg;
+  } else {
+    if (!rawProductImg._cleanCanvas) {
+      rawProductImg._cleanCanvas = createTransparentProductCanvas(rawProductImg);
+    }
+    cleanProduct = rawProductImg._cleanCanvas;
+  }
+
+  render3DProductShowcase(ctx, cleanProduct, currentTime - introDuration, width, height);
 }
 
 /**
@@ -306,13 +700,38 @@ export function drawPromoVideoFrame(
  * - Auto-crops tightly to the non-transparent product bounding box so its base sits cleanly on the 3D stage.
  */
 export async function extractProductCutout(
-  img: HTMLImageElement | ImageBitmap
+  img: HTMLImageElement | ImageBitmap,
+  options?: ProductCutoutOptions
 ): Promise<HTMLCanvasElement> {
-  const { w, h } = getSourceDimensions(img);
+  const { w: origW, h: origH } = getSourceDimensions(img);
+
+  // Optional subjectBox [ymin, xmin, ymax, xmax] in 0..1000 to isolate product away from models/banners first
+  let srcX = 0;
+  let srcY = 0;
+  let srcW = origW;
+  let srcH = origH;
+
+  if (options?.subjectBox && options.subjectBox.length === 4) {
+    const [ymin, xmin, ymax, xmax] = options.subjectBox;
+    const boxW = xmax - xmin;
+    const boxH = ymax - ymin;
+    if (boxW >= 180 && boxH >= 180 && boxW <= 980 && boxH <= 980) {
+      const pad = 28; // ~2.8% safety margin around AI box
+      const ny0 = clamp(ymin - pad, 0, 1000) / 1000;
+      const nx0 = clamp(xmin - pad, 0, 1000) / 1000;
+      const ny1 = clamp(ymax + pad, 0, 1000) / 1000;
+      const nx1 = clamp(xmax + pad, 0, 1000) / 1000;
+      srcX = Math.floor(nx0 * origW);
+      srcY = Math.floor(ny0 * origH);
+      srcW = Math.max(48, Math.ceil((nx1 - nx0) * origW));
+      srcH = Math.max(48, Math.ceil((ny1 - ny0) * origH));
+    }
+  }
+
   const maxDim = 1080;
-  const scale = Math.min(1, maxDim / Math.max(1, Math.max(w, h)));
-  const sw = Math.max(64, Math.round(w * scale));
-  const sh = Math.max(64, Math.round(h * scale));
+  const scale = Math.min(1, maxDim / Math.max(1, Math.max(srcW, srcH)));
+  const sw = Math.max(64, Math.round(srcW * scale));
+  const sh = Math.max(64, Math.round(srcH * scale));
 
   const workCanvas = document.createElement('canvas');
   workCanvas.width = sw;
@@ -323,13 +742,13 @@ export async function extractProductCutout(
     const fallback = document.createElement('canvas');
     fallback.width = sw;
     fallback.height = sh;
-    fallback.getContext('2d')?.drawImage(img, 0, 0, sw, sh);
+    fallback.getContext('2d')?.drawImage(img, srcX, srcY, srcW, srcH, 0, 0, sw, sh);
     return fallback;
   }
 
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, 0, 0, sw, sh);
+  ctx.drawImage(img, srcX, srcY, srcW, srcH, 0, 0, sw, sh);
 
   let imgData: ImageData;
   try {
@@ -516,6 +935,154 @@ export async function extractProductCutout(
       checkNeighbor(cx - 1, cy);
       checkNeighbor(cx, cy + 1);
       checkNeighbor(cx, cy - 1);
+    }
+  }
+
+  // 1b. Sweep enclosed interior background holes (e.g., white studio wall trapped inside tote bag handles)
+  if (shouldFloodFill) {
+    const bgLuma = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+    const holeVisited = new Uint8Array(totalPixels);
+    const holeQueue = new Int32Array(totalPixels);
+
+    for (let i = 0; i < totalPixels; i++) {
+      if (bgMask[i] === 1 || holeVisited[i]) continue;
+      const pIdx = i * 4;
+      const r = data[pIdx];
+      const g = data[pIdx + 1];
+      const b = data[pIdx + 2];
+      const distGlobal = Math.sqrt((r - bgR) ** 2 + (g - bgG) ** 2 + (b - bgB) ** 2);
+      const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+      const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+
+      // Only seed enclosed interior hole if pixel matches outer backdrop color closely
+      const closelyMatchesBg =
+        distGlobal <= 22 &&
+        Math.abs(chroma - bgChroma) <= 14 &&
+        (bgLuma < 200 || luma >= 220);
+      if (!closelyMatchesBg) continue;
+
+      let hHead = 0;
+      let hTail = 0;
+      holeVisited[i] = 1;
+      holeQueue[hTail++] = i;
+
+      while (hHead < hTail) {
+        const curr = holeQueue[hHead++];
+        const cx = curr % sw;
+        const cy = (curr - cx) / sw;
+        const neighbors = [
+          cx + 1 < sw ? curr + 1 : -1,
+          cx - 1 >= 0 ? curr - 1 : -1,
+          cy + 1 < sh ? curr + sw : -1,
+          cy - 1 >= 0 ? curr - sw : -1,
+        ];
+        for (let k = 0; k < 4; k++) {
+          const nIdx = neighbors[k];
+          if (nIdx < 0 || bgMask[nIdx] === 1 || holeVisited[nIdx]) continue;
+          const np = nIdx * 4;
+          const nr = data[np];
+          const ng = data[np + 1];
+          const nb = data[np + 2];
+          const nd = Math.sqrt((nr - bgR) ** 2 + (ng - bgG) ** 2 + (nb - bgB) ** 2);
+          const nc = Math.max(nr, ng, nb) - Math.min(nr, ng, nb);
+          if (nd <= 28 && Math.abs(nc - bgChroma) <= 18) {
+            holeVisited[nIdx] = 1;
+            holeQueue[hTail++] = nIdx;
+          }
+        }
+      }
+
+      // Only mark as transparent backdrop hole if enclosed pocket isn't a huge solid white product body
+      if (hTail >= 12 && hTail <= totalPixels * 0.12) {
+        for (let k = 0; k < hTail; k++) {
+          bgMask[holeQueue[k]] = 1;
+        }
+      }
+    }
+  }
+
+  // 1c. Connected-component pruning: keep main hero object & remove floating disconnected infographic text/icons
+  {
+    const compId = new Int32Array(totalPixels);
+    const compSizes: number[] = [0]; // 1-indexed
+    const compBoxes: Array<[number, number, number, number]> = [[0, 0, 0, 0]];
+    const cQueue = new Int32Array(totalPixels);
+    let currentComp = 0;
+
+    for (let i = 0; i < totalPixels; i++) {
+      if (bgMask[i] === 1 || compId[i] !== 0) continue;
+      currentComp++;
+      compId[i] = currentComp;
+      let qh = 0;
+      let qt = 0;
+      cQueue[qt++] = i;
+      let minX = sw;
+      let maxX = 0;
+      let minY = sh;
+      let maxY = 0;
+
+      while (qh < qt) {
+        const curr = cQueue[qh++];
+        const cx = curr % sw;
+        const cy = (curr - cx) / sw;
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+
+        const nbs = [
+          cx + 1 < sw ? curr + 1 : -1,
+          cx - 1 >= 0 ? curr - 1 : -1,
+          cy + 1 < sh ? curr + sw : -1,
+          cy - 1 >= 0 ? curr - sw : -1,
+        ];
+        for (let k = 0; k < 4; k++) {
+          const nIdx = nbs[k];
+          if (nIdx >= 0 && bgMask[nIdx] === 0 && compId[nIdx] === 0) {
+            compId[nIdx] = currentComp;
+            cQueue[qt++] = nIdx;
+          }
+        }
+      }
+      compSizes.push(qt);
+      compBoxes.push([minX, minY, maxX, maxY]);
+    }
+
+    if (currentComp > 1) {
+      let heroComp = 1;
+      let heroSize = compSizes[1];
+      for (let c = 2; c <= currentComp; c++) {
+        if (compSizes[c] > heroSize) {
+          heroSize = compSizes[c];
+          heroComp = c;
+        }
+      }
+      const [hMinX, hMinY, hMaxX, hMaxY] = compBoxes[heroComp];
+      const padMargin = Math.round(Math.max(sw, sh) * 0.035);
+      const keepComp = new Uint8Array(currentComp + 1);
+      keepComp[heroComp] = 1;
+
+      for (let c = 1; c <= currentComp; c++) {
+        if (c === heroComp) continue;
+        const sz = compSizes[c];
+        const [bx0, by0, bx1, by1] = compBoxes[c];
+        const overlapsHeroBox =
+          bx1 >= hMinX - padMargin &&
+          bx0 <= hMaxX + padMargin &&
+          by1 >= hMinY - padMargin &&
+          by0 <= hMaxY + padMargin;
+        // Keep substantial multi-part pieces (like matching pouch/strap) inside or near hero, discard small detached text/badges
+        if (sz >= heroSize * 0.08 || (overlapsHeroBox && sz >= heroSize * 0.015)) {
+          keepComp[c] = 1;
+        }
+      }
+
+      for (let i = 0; i < totalPixels; i++) {
+        const cid = compId[i];
+        if (cid > 0 && keepComp[cid] === 0) {
+          bgMask[i] = 1;
+        }
+      }
     }
   }
 
@@ -1218,69 +1785,93 @@ export function render1080x19203dStageScene(
   const t = opts.globalTimeSec ?? progress * 4.0;
   const totalDur = opts.totalDurationSec ?? 0;
 
-  const outroDuration = 3.0;
-  const outroStart = totalDur > 0 ? Math.max(0, totalDur - outroDuration) : Number.POSITIVE_INFINITY;
-  const rawImg = (opts.rawProductImage || productCutout) as RawProductImageSource | null;
+  const introDuration = DBUY_INTRO_DURATION_SEC;
+  const outroDuration = DBUY_OUTRO_DURATION_SEC;
+  const outroStart = totalDur > 0 ? Math.max(introDuration + 1.0, totalDur - outroDuration) : Number.POSITIVE_INFINITY;
+  const hasWebgl = Boolean(opts.webglSession && opts.webglSession.isWebglActive);
 
-  // Final 3 Seconds of Video: Restored www.dbuystore.com Outro
-  if (!isStaticCover && totalDur > 0 && t >= outroStart && rawImg) {
-    drawPromoVideoFrame(ctx, rawImg, t, totalDur);
+  // Mandatory First 2.0 Seconds: 3D Kinetic "www.dbuystore.com" Brand Intro
+  if (!isStaticCover && totalDur > 0 && t < introDuration) {
+    if (hasWebgl) {
+      opts.webglSession!.renderIntroFrame(ctx, W, H, t, t / introDuration);
+    } else {
+      renderWebsiteIntro(ctx, t / introDuration, W, H);
+    }
     ctx.restore();
     return;
   }
 
-  // 1. Static Stage Backdrop (Navy gradient, Floor grid, 2 Volumetric Spotlights)
-  const staticBackdrop = getOrBuildStaticStageBackdrop(W, H, isStaticCover);
-  ctx.drawImage(staticBackdrop, 0, 0, W, H);
-
-  // Subtle animated spotlight beam shimmer during video playback
-  if (!isStaticCover) {
-    ctx.save();
-    ctx.globalCompositeOperation = 'screen';
-    const breath = 0.04 + Math.sin(t * 1.4) * 0.025;
-    const beamShimmer = ctx.createRadialGradient(W / 2, 760, 40, W / 2, 860, 520);
-    beamShimmer.addColorStop(0, `rgba(186, 230, 253, ${breath})`);
-    beamShimmer.addColorStop(1, 'rgba(56, 189, 248, 0)');
-    ctx.fillStyle = beamShimmer;
-    ctx.fillRect(0, 0, W, 1360);
+  // Mandatory Final 2.8–3.0 Seconds: Branded Social CTA Outro (YouTube/TikTok/Instagram/Facebook + www.dbuystore.com)
+  if (!isStaticCover && totalDur > 0 && t >= outroStart) {
+    renderWebsiteOutro(ctx, (t - outroStart) / outroDuration, W, H);
     ctx.restore();
+    return;
   }
 
-  // 2. Soft Floating Dust Particles (animated smoothly during video)
-  ctx.save();
-  for (let i = 0; i < 42; i++) {
-    const seedX = ((i * 197 + 53) % 1000) / 1000;
-    const seedY = ((i * 313 + 91) % 1000) / 1000;
-    const speed = 14 + (i % 5) * 6;
-    const px = ((seedX * W + Math.sin(t * 0.55 + i) * 28 + W) % W);
-    const py = 360 + ((seedY * 1240 - (isStaticCover ? 0 : t * speed) + 1240) % 1240);
-    const r = i % 7 === 0 ? 4.5 + (i % 3) : 1.5 + (i % 3) * 0.9;
-    const pAlpha = i % 7 === 0 ? 0.18 : 0.22 + (i % 4) * 0.08;
+  // 1 & 2 & 3. True Three.js WebGL 3D Stage Showcase OR Isolated Cutout Pedestal Showcase
+  if (!isStaticCover && hasWebgl) {
+    const bodyDuration = Math.max(1.0, (totalDur > 0 ? outroStart : t + 4.0) - introDuration);
+    const bodyElapsed = Math.max(0, t - introDuration);
+    const showcaseProgress = clamp(bodyElapsed / bodyDuration, 0, 1);
 
-    ctx.fillStyle =
-      i % 9 === 0
-        ? `rgba(253, 186, 116, ${pAlpha})`
-        : `rgba(226, 240, 255, ${pAlpha})`;
-    ctx.beginPath();
-    ctx.arc(px, py, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-
-  // 3. Product & 3D Podium Render
-  if (!isStaticCover && rawImg) {
-    // Unified 3D Product Showcase + Auto Background Removal + Rotating Perspective Podium
-    const effectiveTotal = totalDur > 0 ? totalDur : t + outroDuration + 1.0;
-    drawPromoVideoFrame(ctx, rawImg, t, effectiveTotal);
+    opts.webglSession!.renderProductFrame(ctx, W, H, {
+      timeSec: bodyElapsed,
+      showcaseProgress,
+      angleIndex: opts.webglAngleIndex ?? 0,
+      nextAngleIndex: opts.webglNextAngleIndex,
+      angleBlend: opts.webglAngleBlend,
+      focusMode: opts.webglFocusMode || 'orbit_360',
+      zoomBoost: opts.webglZoomBoost ?? 0,
+    });
   } else {
-    // Static Cover Fallback (YouTubeThumbnailGenerator)
+    // 1. Static Stage Backdrop (Navy gradient, Floor grid, 2 Volumetric Spotlights)
+    const staticBackdrop = getOrBuildStaticStageBackdrop(W, H, isStaticCover);
+    ctx.drawImage(staticBackdrop, 0, 0, W, H);
+
+    // Subtle animated spotlight beam shimmer during video playback
+    if (!isStaticCover) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'screen';
+      const breath = 0.04 + Math.sin(t * 1.4) * 0.025;
+      const beamShimmer = ctx.createRadialGradient(W / 2, 760, 40, W / 2, 860, 520);
+      beamShimmer.addColorStop(0, `rgba(186, 230, 253, ${breath})`);
+      beamShimmer.addColorStop(1, 'rgba(56, 189, 248, 0)');
+      ctx.fillStyle = beamShimmer;
+      ctx.fillRect(0, 0, W, 1360);
+      ctx.restore();
+    }
+
+    // 2. Soft Floating Dust Particles (animated smoothly during video)
+    ctx.save();
+    for (let i = 0; i < 42; i++) {
+      const seedX = ((i * 197 + 53) % 1000) / 1000;
+      const seedY = ((i * 313 + 91) % 1000) / 1000;
+      const speed = 14 + (i % 5) * 6;
+      const px = ((seedX * W + Math.sin(t * 0.55 + i) * 28 + W) % W);
+      const py = 360 + ((seedY * 1240 - (isStaticCover ? 0 : t * speed) + 1240) % 1240);
+      const r = i % 7 === 0 ? 4.5 + (i % 3) : 1.5 + (i % 3) * 0.9;
+      const pAlpha = i % 7 === 0 ? 0.18 : 0.22 + (i % 4) * 0.08;
+
+      ctx.fillStyle =
+        i % 9 === 0
+          ? `rgba(253, 186, 116, ${pAlpha})`
+          : `rgba(226, 240, 255, ${pAlpha})`;
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 3. Isolated 3D Cutout Product Showcase (NEVER flat raw framed image)
     const stageCenterX = W / 2;
     const pedestalRestY = 1258;
-    const floatOffsetY = 0;
-    const parallaxX = 0;
-    const yawScaleX = 1;
-    const skewY = 0;
+    const bodyT = isStaticCover ? 0 : Math.max(0, t - introDuration);
+    const floatOffsetY = isStaticCover ? 0 : Math.sin(bodyT * 2.1) * 14;
+    const parallaxX = isStaticCover ? 0 : Math.sin(bodyT * 1.1) * 12;
+    const yawScaleX = isStaticCover ? 1 : 0.78 + Math.abs(Math.cos(bodyT * 0.9)) * 0.22;
+    const skewY = isStaticCover ? 0 : Math.sin(bodyT * 0.9) * 0.032;
 
+    const heroSource = productCutout || opts.rawProductImage;
     const trans = clamp(opts.cutoutTransition ?? 0, 0, 1);
     if (opts.nextCutout && trans > 0.01) {
       drawProductHeroOnPedestal(
@@ -1294,10 +1885,10 @@ export function render1080x19203dStageScene(
         skewY,
         trans
       );
-      if (productCutout) {
+      if (heroSource) {
         drawProductHeroOnPedestal(
           ctx,
-          productCutout,
+          heroSource,
           stageCenterX,
           pedestalRestY,
           floatOffsetY,
@@ -1307,10 +1898,10 @@ export function render1080x19203dStageScene(
           1 - trans
         );
       }
-    } else if (productCutout) {
+    } else if (heroSource) {
       drawProductHeroOnPedestal(
         ctx,
-        productCutout,
+        heroSource,
         stageCenterX,
         pedestalRestY,
         floatOffsetY,
@@ -1344,11 +1935,13 @@ export function render1080x19203dStageScene(
   ctx.fillStyle = '#F59E0B';
   ctx.fillText('Buy', brandStartX + bagSize + bagGap + dWidth, headerY);
 
-  // Tagline directly beneath (Y = 155): "Tech for a Better You"
+  // Dynamic category/store tagline directly beneath (Y = 155) — never hardcodes wrong-category slogans
+  const dynamicTagline =
+    opts.tagline?.trim() || buildDynamicStoreTagline(product.category, product.title);
   ctx.textAlign = 'center';
   ctx.fillStyle = 'rgba(241, 245, 249, 0.92)';
-  ctx.font = '500 26px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
-  ctx.fillText('Tech for a Better You', W / 2, 155);
+  ctx.font = '600 24px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+  ctx.fillText(dynamicTagline, W / 2, 155);
   ctx.restore();
 
   // Category Pill (Y = 225): Rounded dark pill with thin amber-gold border

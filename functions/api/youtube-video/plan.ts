@@ -171,12 +171,12 @@ export async function onRequestPost(context: any) {
       ? `https://www.dbuystore.com/product/${productId}`
       : 'https://www.dbuystore.com';
 
-    const promptText = `You are an elite motion-graphics commercial director creating a viral, studio-grade 15–18 second promotional ad for YouTube (${aspectRatio === '9:16' ? 'YouTube Shorts (9:16 vertical)' : 'Standard YouTube (16:9 widescreen)'}).
+    const promptText = `You are an elite 3D motion-graphics commercial director creating a viral, studio-grade 15–18 second promotional ad for YouTube (${aspectRatio === '9:16' ? 'YouTube Shorts (9:16 vertical)' : 'Standard YouTube (16:9 widescreen)'}).
 
-Visually examine the product's design, materials, finish, and silhouette from the provided image(s), along with the product details:
+Visually examine ONLY the isolated product's design, materials, hardware, texture, zippers, compartments, and silhouette from the provided image(s), strictly ignoring any people, models, hands, 2D picture frames, collages, or infographic text overlays:
 - Title: ${title}
 - Price: $${price}${origPrice ? ` (Original: $${origPrice})` : ''}
-- Key Specs & Features: ${features.join('; ') || 'Premium craftsmanship, ergonomic design, high durability'}
+- Key Specs & Features: ${features.join('; ') || 'Premium craftsmanship, refined materials, everyday durability'}
 - Product Image URLs: ${images.join(', ') || 'Official product photos'}
 
 Analyze the product and return a structured JSON commercial plan:
@@ -184,36 +184,36 @@ Analyze the product and return a structured JSON commercial plan:
    - primaryAccent: Hex code for the primary vibrant accent color seen in the product (e.g. #0D92FF, #EF4444, #10B981, #F59E0B, #8B5CF6).
    - secondaryGlow: Complementary neon glow hex code.
    - pedestalColor: Sleek ground pedestal highlight hex code (e.g. #1E293B, #0F172A).
-2. visualHook: 2 to 4 punchy words (e.g. "ENGINEERED FOR PEAK AUDIO", "UNRIVALED ERGONOMICS").
+2. visualHook: 2 to 4 punchy words tailored specifically to this product category (no tech clichés unless it is electronics).
 3. discountTag: Formatted discount tag like "-28% OFF" or "SPECIAL LAUNCH PRICE".
 4. ratingScore: Realistic rating score like 4.9.
 5. ratingReviewCount: Realistic review count like 1420.
-6. scenes: Exactly 4 choreographed scenes (3.6s to 4.5s each, total ~15-18s):
-   - Scene 1 (Hook / Attention): Rapid camera entrance, dramatic lighting, bold title hook.
-   - Scene 2 (Feature Showcase): Detailed spec breakdown, glassmorphism callout card.
-   - Scene 3 (Social Proof & Everyday Benefit): 5-star customer rating pop-up, lifestyle reliability benefit.
-   - Scene 4 (Closing Call-to-Action): Price tag reveal, urgent offer, store badge.
+6. scenes: Exactly 4 choreographed 3D showcase scenes (excluding the 2s 3D intro and 3s social CTA outro):
+   - Scene 1 (Hook / 360° 3D Reveal): Smooth 360-degree studio orbital reveal of the isolated product alone.
+   - Scene 2 (Texture & Material Showcase): Smooth macro zoom highlighting leather/surface grain, weave, and finish.
+   - Scene 3 (Hardware, Zipper & Capacity): Multi-angle 3D highlight focusing on metallic hardware, zippers, and spacious interior design.
+   - Scene 4 (Closing Call-to-Action): Final 3D orbit, price tag reveal, and store CTA.
    For each scene:
    - sceneNumber: 1, 2, 3, or 4
    - role: "hook", "showcase", "benefit", or "cta"
-   - roleLabel: Short label (e.g., "The Hook", "Precision Craft", "Verified Quality", "Special Offer")
+   - roleLabel: Short label (e.g., "The Hook", "Precision Craft", "Hardware & Space", "Special Offer")
    - durationSec: number between 3.6 and 4.6
    - headline: 2 to 4 punchy uppercase words
    - subheadline: 4 to 8 words describing the benefit
-   - calloutBadge: Glassmorphism spec badge (e.g. "TITANIUM FRAME", "40H PLAYTIME", "IPX8 WATERPROOF")
-   - specDetail: Concise spec specification (e.g. "Bluetooth 5.3 · Ultra-Low Latency")
-   - voiceover: 1 natural, conversational spoken English sentence (for Scene 4 CTA, MUST be exactly "${SUBSCRIBE_CTA_VOICEOVER}" synced to the final 3-second outro)
+   - calloutBadge: Concise spec/craft badge tailored to this exact product
+   - specDetail: Concise product craft detail
+   - voiceover: 1 natural spoken English sentence (for Scene 4 CTA, MUST be exactly "${SUBSCRIBE_CTA_VOICEOVER}" synced to the final outro)
    - cameraChoreography: one of ["tilt_3d", "parallax_float", "light_sweep", "dof_blur_whip", "zoom_punch"]
 7. fullVoiceoverScript: A seamless 30–48 word English commercial script combining the spoken sentences and closing with "${SUBSCRIBE_CTA_VOICEOVER}".
-8. youtubeTitle: Catchy YouTube title (under 70 chars) with hashtags (e.g. "${title.slice(0, 35)} — Studio Commercial ⚡ #Shorts #DBUY").
+8. youtubeTitle: Catchy YouTube title (under 70 chars) with hashtags.
 9. youtubeDescription: Strictly 5 clean lines for YouTube's clickable hyperlink parser (no walls of text):
-   Line 1: Attention-grabbing 1-sentence YouTuber hook + emoji (e.g. "The ultimate ${title.slice(0, 30)} is finally here! 🔥").
+   Line 1: Attention-grabbing 1-sentence YouTuber hook + emoji.
    Line 2: "👉 Get yours here:"
    Line 3: "${directProductUrl}" (isolated on its own empty line with NO trailing punctuation)
    Line 4: "⚡ Only $${price} (${computeDiscountTag(price, origPrice)}) • ${features[0] ? features[0].slice(0, 30) : 'Premium Craft'}"
-   Line 5: 3-5 hashtags (e.g. "#tech #gadgets #dbuystore #shorts")
+   Line 5: 3-5 relevant hashtags including #dbuystore #shorts
 10. youtubeTags: Array of 6-8 relevant tags.
-11. ctaText: Call-to-action button label ("Shop Now at DBUYStore.com").`;
+11. ctaText: Call-to-action button label ("Shop Now at www.dbuystore.com").`;
 
     const responseSchema = {
       type: Type.OBJECT,

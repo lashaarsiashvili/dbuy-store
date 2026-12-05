@@ -3,6 +3,7 @@ import { Product } from '../types';
 import {
   buildDirectorFallbackScenes,
   CommercialAspectRatio,
+  CommercialImageAuditItem,
   CommercialMotionStyle,
   CommercialMusicMood,
   CommercialResolutionPreset,
@@ -24,12 +25,22 @@ import {
   stopBrowserSpeechSynthesis,
 } from './tiktokVideoGenerator';
 import {
-  drawPromoVideoFrame,
+  DBUY_INTRO_DURATION_SEC,
+  DBUY_OUTRO_DURATION_SEC,
+  drawVectorSocialIcon,
   extractProductCutout,
+  filterAndRankCleanProductUrls,
   render1080x19203dStageScene,
+  renderWebsiteIntro,
+  renderWebsiteOutro,
 } from './product3dStageRenderer';
+import {
+  createProduct3dStudioSession,
+  type Product3dStudioSession,
+  type ShowcaseFocusMode,
+} from './product3dWebglStudio';
 
-export const DBUY_OUTRO_DURATION_SEC = 3.0;
+export { DBUY_OUTRO_DURATION_SEC };
 const TARGET_FPS = 60;
 const SAMPLE_RATE = 44100;
 const CHANNELS = 2;
@@ -1467,7 +1478,7 @@ function renderKineticCalloutsAndHud(
 
 
 // ============================================================================
-// Branded 2.5-Second DBuy Outro Card (Official Bag Logo + Slogan + Glowing CTA)
+// Branded 2.8-Second DBuy Outro Card (Official Bag Logo + Domain + Social CTA)
 // ============================================================================
 function renderDBuyBrandedOutroCard(
   ctx: CanvasRenderingContext2D,
@@ -1482,6 +1493,14 @@ function renderDBuyBrandedOutroCard(
 ) {
   const isLandscape = width > height;
   const scaleFactor = Math.min(width, height) / 720;
+
+  if (!isLandscape && width === 1080 && height === 1920) {
+    ctx.save();
+    ctx.globalAlpha = clamp(alpha, 0, 1);
+    renderWebsiteOutro(ctx, clamp(outroTimeSec / Math.max(0.1, outroDurationSec), 0, 1), width, height);
+    ctx.restore();
+    return;
+  }
 
   const bagEnter = easeSpringOvershoot(clamp(outroTimeSec / 0.52, 0, 1));
   const textEnter = easeWhipOut(clamp((outroTimeSec - 0.14) / 0.48, 0, 1));
@@ -1501,7 +1520,7 @@ function renderDBuyBrandedOutroCard(
 
   // Cobalt DBuy radial studio aura
   const auraR = Math.max(width, height) * 0.56;
-  const auraGrad = ctx.createRadialGradient(width / 2, height * 0.4, 16, width / 2, height * 0.4, auraR);
+  const auraGrad = ctx.createRadialGradient(width / 2, height * 0.36, 16, width / 2, height * 0.36, auraR);
   auraGrad.addColorStop(0, `rgba(13, 146, 255, ${0.32 + pulse * 0.08})`);
   auraGrad.addColorStop(0.45, 'rgba(0, 102, 255, 0.12)');
   auraGrad.addColorStop(1, 'rgba(4, 9, 23, 0)');
@@ -1523,19 +1542,17 @@ function renderDBuyBrandedOutroCard(
   ctx.restore();
 
   const cx = width / 2;
-  const cy = height * (isLandscape ? 0.42 : 0.43);
+  const cy = height * 0.34;
 
   // 1. Official DBuy Blue Shopping Bag with White Checkmark
-  const bagSize = (isLandscape ? 124 : 152) * scaleFactor;
-  const bagSlideY = (1 - bagEnter) * 36 * scaleFactor;
+  const bagSize = 98 * scaleFactor;
+  const bagSlideY = (1 - bagEnter) * 28 * scaleFactor;
   const bagScale = lerp(0.55, 1.0, bagEnter);
 
   ctx.save();
-  ctx.translate(cx, cy - (isLandscape ? 66 : 118) * scaleFactor + bagSlideY);
+  ctx.translate(cx, cy - 86 * scaleFactor + bagSlideY);
   ctx.scale(bagScale, bagScale);
-
-  // Radiant halo ring behind shopping bag
-  const bagGlow = ctx.createRadialGradient(0, 0, 12 * scaleFactor, 0, 0, bagSize * 0.98);
+  const bagGlow = ctx.createRadialGradient(0, 0, 10 * scaleFactor, 0, 0, bagSize * 0.98);
   bagGlow.addColorStop(0, 'rgba(25, 181, 254, 0.44)');
   bagGlow.addColorStop(0.6, 'rgba(0, 102, 255, 0.14)');
   bagGlow.addColorStop(1, 'rgba(25, 181, 254, 0)');
@@ -1543,73 +1560,36 @@ function renderDBuyBrandedOutroCard(
   ctx.beginPath();
   ctx.arc(0, 0, bagSize * 0.98, 0, Math.PI * 2);
   ctx.fill();
-
   drawOfficialDBuyBagLogo(ctx, 0, 0, bagSize);
   ctx.restore();
 
-  // 2. "DBuy" Wordmark & "Tech for a Better You" Slogan
+  // 2. "DBUY Store" & Glowing "www.dbuystore.com" Pill
   ctx.save();
   ctx.globalAlpha = clamp(alpha * textEnter, 0, 1);
-  const titleY = cy + (isLandscape ? 28 : 10) * scaleFactor + (1 - textEnter) * 24 * scaleFactor;
-  ctx.font = `900 ${Math.round((isLandscape ? 72 : 84) * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  const titleY = cy - 4 * scaleFactor + (1 - textEnter) * 18 * scaleFactor;
+  ctx.font = `900 ${Math.round(52 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
   ctx.fillStyle = '#FFFFFF';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillText('DBuy', cx, titleY);
+  ctx.fillText('DBUY Store', cx, titleY);
 
-  const sloganY = titleY + (isLandscape ? 56 : 66) * scaleFactor + (1 - textEnter) * 14 * scaleFactor;
-  ctx.font = `600 ${Math.round((isLandscape ? 24 : 28) * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  ctx.fillStyle = '#CBD5E1';
-  ctx.fillText('Tech for a Better You', cx, sloganY);
-
-  // Expanding cyan light divider
-  const divW = (isLandscape ? 148 : 168) * scaleFactor * textEnter;
-  const divY = sloganY + (isLandscape ? 34 : 40) * scaleFactor;
-  const divGrad = ctx.createLinearGradient(cx - divW / 2, divY, cx + divW / 2, divY);
-  divGrad.addColorStop(0, 'rgba(25, 181, 254, 0)');
-  divGrad.addColorStop(0.5, '#38BDF8');
-  divGrad.addColorStop(1, 'rgba(25, 181, 254, 0)');
-  ctx.fillStyle = divGrad;
-  ctx.fillRect(cx - divW / 2, divY, divW, 3.5 * scaleFactor);
+  const subPromptY = titleY + 46 * scaleFactor;
+  ctx.font = `700 ${Math.round(24 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  ctx.fillStyle = '#93C5FD';
+  ctx.fillText('Subscribe & Follow for More!', cx, subPromptY);
   ctx.restore();
 
-  // 3. Optional Price Offer Pill
+  // 3. Glowing Animated CTA Pill: www.dbuystore.com
   const cleanPrice = sanitizeCommercialCopy(priceBannerText);
-  let nextY = cy + (isLandscape ? 148 : 168) * scaleFactor;
-  if (cleanPrice) {
-    ctx.save();
-    ctx.globalAlpha = clamp(alpha * ctaEnter, 0, 1);
-    ctx.font = `800 ${Math.round((isLandscape ? 23 : 27) * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    const priceW = ctx.measureText(cleanPrice).width + 48 * scaleFactor;
-    const priceH = (isLandscape ? 48 : 54) * scaleFactor;
-    const py = nextY + (1 - ctaEnter) * 18 * scaleFactor;
-
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.1)';
-    drawRoundedRect(ctx, cx - priceW / 2, py, priceW, priceH, 16 * scaleFactor);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(250, 204, 21, 0.55)';
-    ctx.lineWidth = 1.8 * scaleFactor;
-    ctx.stroke();
-
-    ctx.fillStyle = '#FDE047';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(cleanPrice, cx, py + priceH / 2 + 1 * scaleFactor);
-    ctx.restore();
-
-    nextY += priceH + (isLandscape ? 22 : 30) * scaleFactor;
-  }
-
-  // 4. Glowing Animated CTA Pill: www.dbuystore.com (with continuous specular shimmer!)
+  const urlText = ctaText && /dbuystore\.com/i.test(ctaText) ? ctaText : 'www.dbuystore.com';
   ctx.save();
   ctx.globalAlpha = clamp(alpha * ctaEnter, 0, 1);
-  const urlText = ctaText || 'Shop Now at DBUYStore.com';
-  const urlFontSize = Math.round((isLandscape ? 26 : 30) * scaleFactor);
+  const urlFontSize = Math.round(30 * scaleFactor);
   ctx.font = `900 ${urlFontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  const urlW = ctx.measureText(urlText).width + 78 * scaleFactor;
-  const urlH = (isLandscape ? 66 : 76) * scaleFactor;
+  const urlW = ctx.measureText(urlText).width + 82 * scaleFactor;
+  const urlH = 62 * scaleFactor;
   const urlX = cx - urlW / 2;
-  const urlY = nextY + (1 - ctaEnter) * 20 * scaleFactor;
+  const urlY = cy + 78 * scaleFactor + (1 - ctaEnter) * 16 * scaleFactor;
 
   const pillGrad = ctx.createLinearGradient(urlX, urlY, urlX + urlW, urlY + urlH);
   pillGrad.addColorStop(0, '#0055FF');
@@ -1623,37 +1603,64 @@ function renderDBuyBrandedOutroCard(
   ctx.fill();
   ctx.shadowBlur = 0;
 
-  // Glossy shimmer sweep across the CTA pill
-  ctx.save();
-  drawRoundedRect(ctx, urlX, urlY, urlW, urlH, urlH / 2);
-  ctx.clip();
-  const shimmerPhase = ((outroTimeSec - 0.5) / 1.1) % 1;
-  if (outroTimeSec > 0.5) {
-    const sx = urlX - urlW * 0.3 + shimmerPhase * urlW * 1.6;
-    const shimGrad = ctx.createLinearGradient(sx - 50 * scaleFactor, urlY, sx + 50 * scaleFactor, urlY + urlH);
-    shimGrad.addColorStop(0, 'rgba(255,255,255,0)');
-    shimGrad.addColorStop(0.5, 'rgba(255,255,255,0.45)');
-    shimGrad.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = shimGrad;
-    ctx.fillRect(urlX, urlY, urlW, urlH);
-  }
-  ctx.restore();
-
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.48)';
   ctx.lineWidth = 2 * scaleFactor;
-  drawRoundedRect(ctx, urlX, urlY, urlW, urlH, urlH / 2);
-  ctx.stroke();
+  strokeRoundedRectCompat(ctx, urlX, urlY, urlW, urlH, urlH / 2);
 
   ctx.fillStyle = '#FFFFFF';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(urlText, cx, urlY + urlH / 2 + 1 * scaleFactor);
 
-  // Subtle SHOP NOW eyebrow below CTA pill
-  ctx.font = `800 ${Math.round((isLandscape ? 14 : 16) * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  ctx.fillStyle = 'rgba(148, 163, 184, 0.95)';
-  ctx.fillText('SHOP NOW · OFFICIAL STORE', cx, urlY + urlH + (isLandscape ? 24 : 32) * scaleFactor);
+  if (cleanPrice) {
+    ctx.font = `800 ${Math.round(18 * scaleFactor)}px Inter, sans-serif`;
+    ctx.fillStyle = '#FDE047';
+    ctx.fillText(cleanPrice, cx, urlY + urlH + 22 * scaleFactor);
+  }
   ctx.restore();
+
+  // 4. All 4 Social Platform Cards (YouTube, TikTok, Instagram, Facebook)
+  const platforms: Array<{
+    platform: 'youtube' | 'tiktok' | 'instagram' | 'facebook';
+    label: string;
+    handle: string;
+    border: string;
+  }> = [
+    { platform: 'youtube', label: 'YouTube', handle: '@DbuyStore', border: 'rgba(239, 68, 68, 0.55)' },
+    { platform: 'tiktok', label: 'TikTok', handle: '@dbuy.store', border: 'rgba(45, 212, 191, 0.55)' },
+    { platform: 'instagram', label: 'Instagram', handle: '@dbuy.store', border: 'rgba(236, 72, 153, 0.55)' },
+    { platform: 'facebook', label: 'Facebook', handle: 'DbuyStore', border: 'rgba(59, 130, 246, 0.55)' },
+  ];
+  const cardW = 228 * scaleFactor;
+  const cardH = 74 * scaleFactor;
+  const gap = 18 * scaleFactor;
+  const totalRowW = platforms.length * cardW + (platforms.length - 1) * gap;
+  const startX = cx - totalRowW / 2;
+  const rowY = urlY + urlH + (cleanPrice ? 46 : 32) * scaleFactor;
+
+  platforms.forEach((item, idx) => {
+    const itemAlpha = clamp(alpha * easeWhipOut(clamp((outroTimeSec - 0.35 - idx * 0.08) / 0.38, 0, 1)), 0, 1);
+    const x = startX + idx * (cardW + gap);
+    ctx.save();
+    ctx.globalAlpha = itemAlpha;
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    drawRoundedRect(ctx, x, rowY, cardW, cardH, 16 * scaleFactor);
+    ctx.fill();
+    ctx.strokeStyle = item.border;
+    ctx.lineWidth = 1.6 * scaleFactor;
+    ctx.stroke();
+
+    drawVectorSocialIcon(ctx, item.platform, x + 32 * scaleFactor, rowY + cardH / 2, 34 * scaleFactor);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.font = `700 ${Math.round(13 * scaleFactor)}px Inter, sans-serif`;
+    ctx.fillStyle = '#94A3B8';
+    ctx.fillText(item.label.toUpperCase(), x + 58 * scaleFactor, rowY + cardH * 0.34);
+    ctx.font = `800 ${Math.round(18 * scaleFactor)}px Inter, sans-serif`;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillText(item.handle, x + 58 * scaleFactor, rowY + cardH * 0.67);
+    ctx.restore();
+  });
 
   // Subtle fade-to-dark polish on final 0.2s
   const fadeOut = clamp((outroDurationSec - outroTimeSec) / 0.2, 0, 1);
@@ -1663,6 +1670,18 @@ function renderDBuyBrandedOutroCard(
   }
 
   ctx.restore();
+}
+
+function strokeRoundedRectCompat(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  drawRoundedRect(ctx, x, y, w, h, r);
+  ctx.stroke();
 }
 
 // ============================================================================
@@ -2554,6 +2573,8 @@ export async function renderProMotionCommercialVideo(
     ratingReviewCount?: number;
     ctaText?: string;
     modelUsed?: string;
+    imageAudit?: CommercialImageAuditItem[];
+    tagline?: string;
   },
   onProgress?: (progress: PromoVideoGenerationProgress) => void
 ): Promise<PromoVideoGenerationResult> {
@@ -2579,32 +2600,51 @@ export async function renderProMotionCommercialVideo(
   onProgress?.({
     stage: 'visuals',
     progressPct: 16,
-    message: 'Loading & Analyzing Product Photos for 2.5D Motion Stage...',
-    detail: 'Extracting accent colors & building pre-blurred ambient glow layers',
+    message: 'Isolating Product Subject & Preparing 3D Studio Stage...',
+    detail: 'Filtering out people/collage clutter & extracting clean transparent 3D product cutout',
   });
 
   const directorAccentRgb = hexToRgb(params.dominantColors?.primaryAccent || params.accentColorHex);
-  const uniqueUrls = Array.from(new Set(params.selectedImages.filter(Boolean))).slice(0, 6);
+  const uniqueUrls = filterAndRankCleanProductUrls(params.selectedImages, params.imageAudit).slice(0, 6);
+  if (uniqueUrls.length === 0) {
+    throw new Error(
+      'Valid original product photos are required (missing or placeholder SVG fallback images are not allowed).'
+    );
+  }
+
   const loadedImgs = await Promise.all(uniqueUrls.map((u) => loadImageElement(u)));
   const preparedPhotos: PreparedMotionPhoto[] = [];
 
   for (let i = 0; i < loadedImgs.length; i++) {
     const img = loadedImgs[i];
     if (img) {
-      const prepared = analyzePhotoForMotion(img, uniqueUrls[i], directorAccentRgb);
-      if (aspectRatio === '9:16') {
-        try {
-          prepared.cutoutCanvas = await extractProductCutout(img);
-        } catch {
-          // Keep original image canvas fallback on unexpected pixel read issue
+      const url = uniqueUrls[i];
+      const origIdx = params.selectedImages.indexOf(url);
+      const auditItem = params.imageAudit?.find((a) => a.index === origIdx);
+      const prepared = analyzePhotoForMotion(img, url, directorAccentRgb);
+      try {
+        const cleanCutout = await extractProductCutout(img, { subjectBox: auditItem?.subjectBox });
+        prepared.cutoutCanvas = cleanCutout;
+        const rimCanvas = document.createElement('canvas');
+        rimCanvas.width = Math.min(640, cleanCutout.width);
+        rimCanvas.height = Math.min(640, cleanCutout.height);
+        const rCtx = rimCanvas.getContext('2d');
+        if (rCtx) {
+          rCtx.drawImage(cleanCutout, 0, 0, rimCanvas.width, rimCanvas.height);
+          rCtx.globalCompositeOperation = 'source-in';
+          rCtx.fillStyle = rgbStr(prepared.accentRgb, 1);
+          rCtx.fillRect(0, 0, rimCanvas.width, rimCanvas.height);
+          prepared.rimSilhouetteCanvas = rimCanvas;
         }
+      } catch {
+        // Fallback safely if canvas pixel read is blocked
       }
       preparedPhotos.push(prepared);
     }
   }
 
   if (preparedPhotos.length === 0) {
-    throw new Error('Could not load any selected product photos for video rendering.');
+    throw new Error('Could not load any valid original product photos for 3D video rendering.');
   }
 
   if (typeof document !== 'undefined' && (document as any).fonts?.ready) {
@@ -2650,25 +2690,32 @@ export async function renderProMotionCommercialVideo(
     }
   }
 
+  const introDurationSec = aspectRatio === '9:16' ? DBUY_INTRO_DURATION_SEC : 0;
+  const voiceOffsetSec = aspectRatio === '9:16' ? 1.35 : 0.4;
+
   const initialAudio = await renderCommercialAudioMix({
     musicMood: params.musicMood,
-    requestedDurationSec: rawSceneDuration + DBUY_OUTRO_DURATION_SEC,
+    requestedDurationSec: introDurationSec + rawSceneDuration + DBUY_OUTRO_DURATION_SEC,
     voiceoverAudioBase64: params.voiceoverAudioBase64,
     outroDurationSec: DBUY_OUTRO_DURATION_SEC,
+    voiceStartOffsetSec: voiceOffsetSec,
   });
 
-  // Sync total video duration so the voiceover Subscribe CTA finishes right inside the final 3-second outro
+  // Sync total video duration so the 2s brand intro opens cleanly and voiceover CTA finishes before/during the outro
   const totalDurationSec = initialAudio.hasVoiceover
     ? Math.max(
-        9.0,
-        Math.min(18.0, Math.ceil((0.4 + initialAudio.voiceDurationSec + 0.35) * 10) / 10)
+        aspectRatio === '9:16' ? 9.8 : 9.0,
+        Math.min(18.5, Math.ceil((voiceOffsetSec + initialAudio.voiceDurationSec + 0.4) * 10) / 10)
       )
-    : Math.round((Math.max(8.5, Math.min(11.0, rawSceneDuration)) + DBUY_OUTRO_DURATION_SEC) * 10) / 10;
+    : Math.round(
+        (introDurationSec + Math.max(7.2, Math.min(10.5, rawSceneDuration)) + DBUY_OUTRO_DURATION_SEC) * 10
+      ) / 10;
 
   const targetMainDurationSec = Math.max(
-    4.5,
+    introDurationSec + 4.5,
     Math.round((totalDurationSec - DBUY_OUTRO_DURATION_SEC) * 10) / 10
   );
+  const showcaseSpanSec = Math.max(4.0, targetMainDurationSec - introDurationSec);
 
   const finalAudio =
     Math.abs(initialAudio.finalDurationSec - totalDurationSec) > 0.15
@@ -2678,10 +2725,11 @@ export async function renderProMotionCommercialVideo(
           exactDurationSec: totalDurationSec,
           voiceoverAudioBase64: params.voiceoverAudioBase64,
           outroDurationSec: DBUY_OUTRO_DURATION_SEC,
+          voiceStartOffsetSec: voiceOffsetSec,
         })
       : initialAudio;
 
-  // Build exact scheduled scenes timeline scaled to targetMainDurationSec & anchored to AudioBuffer speech energy
+  // Build exact scheduled scenes timeline covering [introDurationSec .. targetMainDurationSec]
   const scheduledScenes: ScheduledScene[] = [];
   const cleanFullScript = sanitizeSpokenVoiceoverScript(params.voiceoverScript || '');
   const fallbackSentences = cleanFullScript
@@ -2689,8 +2737,8 @@ export async function renderProMotionCommercialVideo(
     .map((s) => s.trim())
     .filter(Boolean);
 
-  // Measure active speech window in decoded Gemini TTS AudioBuffer (starts at 0.4s in mix)
-  let speechStartInMix = 0.4;
+  // Measure active speech window in decoded Gemini TTS AudioBuffer
+  let speechStartInMix = voiceOffsetSec;
   let speechEndInMix = totalDurationSec - 0.25;
   const wordWeightsPerScene: number[][] = [];
   let speechEnergyCdf: number[] = [];
@@ -2706,7 +2754,7 @@ export async function renderProMotionCommercialVideo(
   if (decodedVoiceBuffer && finalAudio.hasVoiceover) {
     const ch = decodedVoiceBuffer.getChannelData(0);
     const sr = decodedVoiceBuffer.sampleRate;
-    const stepSamples = Math.max(1, Math.floor(sr * 0.02)); // 20ms analysis frames
+    const stepSamples = Math.max(1, Math.floor(sr * 0.02));
     const rmsFrames: number[] = [];
     let maxRms = 0;
 
@@ -2727,10 +2775,9 @@ export async function renderProMotionCommercialVideo(
     while (firstFrame < rmsFrames.length - 1 && rmsFrames[firstFrame] < speechThreshold) firstFrame++;
     while (lastFrame > firstFrame && rmsFrames[lastFrame] < speechThreshold) lastFrame--;
 
-    speechStartInMix = 0.4 + firstFrame * 0.02;
-    speechEndInMix = Math.min(totalDurationSec - 0.1, 0.4 + (lastFrame + 1) * 0.02);
+    speechStartInMix = voiceOffsetSec + firstFrame * 0.02;
+    speechEndInMix = Math.min(totalDurationSec - 0.1, voiceOffsetSec + (lastFrame + 1) * 0.02);
 
-    // Build cumulative voiced weight between firstFrame..lastFrame so silent pauses don't advance words prematurely
     const activeSlice = rmsFrames.slice(firstFrame, lastFrame + 1);
     let accum = 0;
     speechEnergyCdf = activeSlice.map((r) => {
@@ -2743,7 +2790,6 @@ export async function renderProMotionCommercialVideo(
     }
   }
 
-  // Allocate scene durations proportionally to word speaking weight when voiceover exists, so scenes switch smoothly between spoken lines
   const sceneTextWeights = sceneSyncedLines.map((line, idx) => {
     const words = line.split(/\s+/).filter(Boolean);
     const charWeight = words.reduce((sum, w) => sum + Math.max(3, w.length + 1.5), 0);
@@ -2752,14 +2798,14 @@ export async function renderProMotionCommercialVideo(
   });
   const totalWordWeight = sceneTextWeights.reduce((a, b) => a + b, 0);
 
-  let cursor = 0;
+  let cursor = introDurationSec;
   for (let i = 0; i < activeScenes.length; i++) {
     const s = activeScenes[i];
-    const ratioDur = (sceneTextWeights[i] / Math.max(1, totalWordWeight)) * targetMainDurationSec;
+    const ratioDur = (sceneTextWeights[i] / Math.max(1, totalWordWeight)) * showcaseSpanSec;
     const dur =
       i === activeScenes.length - 1
-        ? Math.max(1.2, targetMainDurationSec - cursor)
-        : Math.max(1.35, ratioDur);
+        ? Math.max(1.1, targetMainDurationSec - cursor)
+        : Math.max(1.1, ratioDur);
     const photo = preparedPhotos[i % preparedPhotos.length];
     const motionStyle = normalizeMotionStyle(s.motionStyle || s.cameraMotion, i);
 
@@ -2775,7 +2821,6 @@ export async function renderProMotionCommercialVideo(
     cursor += dur;
   }
 
-  // Pre-calculate exact [startSec, endSec] timeline for every spoken word anchored to AudioBuffer speech energy (0ms drift!)
   interface WordAudioSlot {
     sceneIdx: number;
     wordIdxInScene: number;
@@ -2815,27 +2860,27 @@ export async function renderProMotionCommercialVideo(
       }
     }
 
-    // Align scene boundaries cleanly to first spoken word of each subsequent scene (while keeping scene 0 at t=0)
+    // Align scene boundaries smoothly after introDurationSec
     for (let sIdx = 1; sIdx < scheduledScenes.length; sIdx++) {
       const firstWordOfScene = audioAnchoredWordSlots.find((slot) => slot.sceneIdx === sIdx);
       if (firstWordOfScene) {
         const cutSec = clamp(
           firstWordOfScene.startSec - 0.06,
-          scheduledScenes[sIdx - 1].startSec + 1.0,
-          targetMainDurationSec - (scheduledScenes.length - sIdx) * 0.9
+          scheduledScenes[sIdx - 1].startSec + 0.9,
+          targetMainDurationSec - (scheduledScenes.length - sIdx) * 0.85
         );
         scheduledScenes[sIdx - 1].endSec = cutSec;
-        scheduledScenes[sIdx - 1].durationSec = Math.max(0.9, cutSec - scheduledScenes[sIdx - 1].startSec);
+        scheduledScenes[sIdx - 1].durationSec = Math.max(0.85, cutSec - scheduledScenes[sIdx - 1].startSec);
         scheduledScenes[sIdx].startSec = cutSec;
         const nextEnd =
           sIdx === scheduledScenes.length - 1 ? targetMainDurationSec : scheduledScenes[sIdx].endSec;
         scheduledScenes[sIdx].endSec = nextEnd;
-        scheduledScenes[sIdx].durationSec = Math.max(0.9, nextEnd - cutSec);
+        scheduledScenes[sIdx].durationSec = Math.max(0.85, nextEnd - cutSec);
       }
     }
   }
 
-  // Inject crisp whoosh SFX on scene cuts & uplifting shimmer chime on 2.5s DBuy Outro
+  // Inject crisp whoosh SFX on scene cuts & uplifting shimmer chime on Outro
   const cutTimes = scheduledScenes.slice(1).map((s) => s.startSec);
   overlayTransitionSfxIntoAudioBuffer(finalAudio.audioBuffer, cutTimes, targetMainDurationSec);
 
@@ -2849,6 +2894,15 @@ export async function renderProMotionCommercialVideo(
   const includeWebLink = params.includeWebLinkOverlay !== false;
   const particles = generateStudioParticles(30);
 
+  let webglSession: Product3dStudioSession | null = null;
+  if (aspectRatio === '9:16') {
+    webglSession = createProduct3dStudioSession(
+      preparedPhotos.map((p) => (p.cutoutCanvas || p.img) as HTMLCanvasElement),
+      targetWidth,
+      targetHeight
+    );
+  }
+
   const createFrameRenderer = (w: number, h: number) => {
     const canvas = document.createElement('canvas');
     canvas.width = w;
@@ -2857,8 +2911,6 @@ export async function renderProMotionCommercialVideo(
     canvas.setAttribute('height', String(h));
     const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) throw new Error('Failed to initialize 2D motion graphics canvas.');
-
-
 
     const drawOutroAt = (outroT: number, outroBlend: number = 1) => {
       renderDBuyBrandedOutroCard(
@@ -2898,8 +2950,19 @@ export async function renderProMotionCommercialVideo(
           ? mixRgb(prev.photo.secondaryRgb, current.photo.secondaryRgb, easeWhipOut(transProgress))
           : current.photo.secondaryRgb;
 
-      // 9:16 Standard Short: Exact 1080x1920 3D Circular Stage, Spotlights, Solid 3D Cutout & Pricing Block
+      // 9:16 Vertical: 2s 3D Kinetic Intro -> Three.js 360° Isolated Product Studio -> 2.8s Social CTA Outro
       if (aspectRatio === '9:16') {
+        const focusModes: ShowcaseFocusMode[] = [
+          'orbit_360',
+          'texture_macro',
+          'hardware_zipper',
+          preparedPhotos.length > 1 ? 'interior_angle' : 'orbit_360',
+        ];
+        const focusMode = focusModes[activeIdx % focusModes.length];
+        const zoomBoost =
+          focusMode === 'texture_macro' || focusMode === 'hardware_zipper'
+            ? Math.sin(sceneProgress * Math.PI) * 0.48
+            : 0;
         const activeCutout = current.photo.cutoutCanvas || current.photo.img;
         const prevCutout =
           inTransition && prev && prev.photo.url !== current.photo.url
@@ -2917,12 +2980,19 @@ export async function renderProMotionCommercialVideo(
             totalDurationSec,
             isStaticCover: false,
             customBadge: params.discountTag,
+            tagline: params.tagline,
             nextCutout: prevCutout ? activeCutout : null,
             cutoutTransition: prevCutout ? easeWhipOut(transProgress) : 0,
             accentColorHex: params.accentColorHex,
-            rawProductImage: current.photo.img,
+            rawProductImage: activeCutout,
+            webglSession,
+            webglAngleIndex: current.index % preparedPhotos.length,
+            webglNextAngleIndex: prev ? prev.index % preparedPhotos.length : undefined,
+            webglAngleBlend: prevCutout ? easeWhipOut(transProgress) : 0,
+            webglFocusMode: focusMode,
+            webglZoomBoost: zoomBoost,
           },
-          current.scene.role === 'cta' || masterElapsedSec >= Math.max(0, totalDurationSec - DBUY_OUTRO_DURATION_SEC)
+          current.scene.role === 'cta' || masterElapsedSec >= targetMainDurationSec
         );
         return;
       }
@@ -3139,10 +3209,19 @@ export async function renderProMotionCommercialVideo(
 
     const drawFrameAt = (t: number) => {
       if (aspectRatio === '9:16') {
-        const outroStart = Math.max(0, totalDurationSec - DBUY_OUTRO_DURATION_SEC);
+        if (t < DBUY_INTRO_DURATION_SEC) {
+          const introP = clamp(t / DBUY_INTRO_DURATION_SEC, 0, 1);
+          if (webglSession?.isWebglActive) {
+            webglSession.renderIntroFrame(ctx, w, h, t, introP);
+          } else {
+            renderWebsiteIntro(ctx, introP, w, h);
+          }
+          return;
+        }
+        const outroStart = Math.max(DBUY_INTRO_DURATION_SEC + 1, totalDurationSec - DBUY_OUTRO_DURATION_SEC);
         if (t >= outroStart) {
-          const lastScene = scheduledScenes[scheduledScenes.length - 1] || scheduledScenes[0];
-          drawPromoVideoFrame(ctx, lastScene.photo.img, t, totalDurationSec);
+          const outroP = clamp((t - outroStart) / DBUY_OUTRO_DURATION_SEC, 0, 1);
+          renderWebsiteOutro(ctx, outroP, w, h);
           return;
         }
         let current = scheduledScenes[scheduledScenes.length - 1];
@@ -3226,124 +3305,128 @@ export async function renderProMotionCommercialVideo(
     ((enableVoiceover && isBrowserSpeechSynthesisSupported()) ||
       typeof (window as any).VideoEncoder === 'undefined');
 
-  if (shouldUseAudioSyncedRecorder && typeof MediaRecorder !== 'undefined') {
-    try {
-      encoderUsed = 'mediarecorder-fallback';
-      finalWidth = aspectRatio === '16:9' ? 1280 : 720;
-      finalHeight = aspectRatio === '16:9' ? 720 : 1280;
-      const syncedRenderer = createFrameRenderer(finalWidth, finalHeight);
+  try {
+    if (shouldUseAudioSyncedRecorder && typeof MediaRecorder !== 'undefined') {
+      try {
+        encoderUsed = 'mediarecorder-fallback';
+        finalWidth = aspectRatio === '16:9' ? 1280 : 720;
+        finalHeight = aspectRatio === '16:9' ? 720 : 1280;
+        const syncedRenderer = createFrameRenderer(finalWidth, finalHeight);
 
-      const syncResult = await encodeAudioSynced60fpsWithMediaRecorder(
-        syncedRenderer.canvas,
-        TARGET_FPS,
-        scheduledScenes,
-        finalAudio.audioBuffer,
-        syncedRenderer.drawSceneAt,
-        syncedRenderer.drawOutroAt,
-        enableVoiceover,
-        voiceTone,
-        voiceAccent,
-        (pct, detail) => {
-          onProgress?.({
-            stage: pct >= 90 ? 'encoding' : 'rendering',
-            progressPct: pct,
-            message:
-              pct >= 90
-                ? 'Finalizing Audio-Synced 60fps Commercial...'
-                : `Recording ${aspectRatio} 60fps Commercial...`,
-            detail,
-          });
-        }
-      );
-      blob = syncResult.blob;
-      recordedDurationSec = Math.round(syncResult.finalDurationSec * 10) / 10;
-    } catch (errSync) {
-      console.warn('[AUDIO-SYNC] Audio-synced MediaRecorder threw, trying offline WebCodecs:', errSync);
+        const syncResult = await encodeAudioSynced60fpsWithMediaRecorder(
+          syncedRenderer.canvas,
+          TARGET_FPS,
+          scheduledScenes,
+          finalAudio.audioBuffer,
+          syncedRenderer.drawSceneAt,
+          syncedRenderer.drawOutroAt,
+          enableVoiceover,
+          voiceTone,
+          voiceAccent,
+          (pct, detail) => {
+            onProgress?.({
+              stage: pct >= 90 ? 'encoding' : 'rendering',
+              progressPct: pct,
+              message:
+                pct >= 90
+                  ? 'Finalizing Audio-Synced 60fps Commercial...'
+                  : `Recording ${aspectRatio} 60fps Commercial...`,
+              detail,
+            });
+          }
+        );
+        blob = syncResult.blob;
+        recordedDurationSec = Math.round(syncResult.finalDurationSec * 10) / 10;
+      } catch (errSync) {
+        console.warn('[AUDIO-SYNC] Audio-synced MediaRecorder threw, trying offline WebCodecs:', errSync);
+      }
     }
-  }
 
-  // Secondary Path: WebCodecs 60fps H.264/AAC MP4 (used when pre-mixed audio is available or offline rendering)
-  if (!blob) {
-    try {
-      const primaryRenderer = createFrameRenderer(finalWidth, finalHeight);
-      blob = await encode60fpsWithWebCodecs(
-        primaryRenderer.canvas,
-        finalWidth,
-        finalHeight,
+    // Secondary Path: WebCodecs 60fps H.264/AAC MP4 (used when pre-mixed audio is available or offline rendering)
+    if (!blob) {
+      try {
+        const primaryRenderer = createFrameRenderer(finalWidth, finalHeight);
+        blob = await encode60fpsWithWebCodecs(
+          primaryRenderer.canvas,
+          finalWidth,
+          finalHeight,
+          TARGET_FPS,
+          totalDurationSec,
+          finalAudio.audioBuffer,
+          primaryRenderer.drawFrameAt,
+          (pct, detail) => {
+            onProgress?.({
+              stage: pct >= 90 ? 'encoding' : 'rendering',
+              progressPct: pct,
+              message:
+                pct >= 90
+                  ? 'Finalizing 60fps H.264 / AAC Commercial MP4...'
+                  : `Rendering ${aspectRatio} 60fps Commercial...`,
+              detail,
+            });
+          }
+        );
+        encoderUsed = 'webcodecs-mp4';
+      } catch (err1080) {
+        if (resolution === '1080p' && aspectRatio !== '9:16') {
+          try {
+            finalWidth = 1280;
+            finalHeight = 720;
+            const hdRenderer = createFrameRenderer(finalWidth, finalHeight);
+            blob = await encode60fpsWithWebCodecs(
+              hdRenderer.canvas,
+              finalWidth,
+              finalHeight,
+              TARGET_FPS,
+              totalDurationSec,
+              finalAudio.audioBuffer,
+              hdRenderer.drawFrameAt,
+              (pct, detail) => {
+                onProgress?.({
+                  stage: pct >= 90 ? 'encoding' : 'rendering',
+                  progressPct: pct,
+                  message:
+                    pct >= 90
+                      ? 'Finalizing 60fps H.264 / AAC Commercial MP4...'
+                      : `Rendering ${aspectRatio} 60fps HD Commercial...`,
+                  detail,
+                });
+              }
+            );
+            encoderUsed = 'webcodecs-mp4';
+          } catch (err720) {
+            console.warn('[MOTION-COMPOSITOR] WebCodecs unavailable, using MediaRecorder 60fps:', err1080, err720);
+          }
+        } else {
+          console.warn('[MOTION-COMPOSITOR] WebCodecs unavailable, using MediaRecorder 60fps:', err1080);
+        }
+      }
+    }
+
+    // Seamless MediaRecorder 60fps fallback if offline WebCodecs also failed
+    if (!blob) {
+      encoderUsed = 'mediarecorder-fallback';
+      finalWidth = aspectRatio === '9:16' ? 1080 : 1280;
+      finalHeight = aspectRatio === '9:16' ? 1920 : 720;
+      const mrRenderer = createFrameRenderer(finalWidth, finalHeight);
+      blob = await encode60fpsWithMediaRecorder(
+        mrRenderer.canvas,
         TARGET_FPS,
         totalDurationSec,
         finalAudio.audioBuffer,
-        primaryRenderer.drawFrameAt,
+        mrRenderer.drawFrameAt,
         (pct, detail) => {
           onProgress?.({
-            stage: pct >= 90 ? 'encoding' : 'rendering',
+            stage: 'rendering',
             progressPct: pct,
-            message:
-              pct >= 90
-                ? 'Finalizing 60fps H.264 / AAC Commercial MP4...'
-                : `Rendering ${aspectRatio} 60fps Commercial...`,
+            message: `Recording ${aspectRatio} 60fps Commercial...`,
             detail,
           });
         }
       );
-      encoderUsed = 'webcodecs-mp4';
-    } catch (err1080) {
-      if (resolution === '1080p' && aspectRatio !== '9:16') {
-        try {
-          finalWidth = 1280;
-          finalHeight = 720;
-          const hdRenderer = createFrameRenderer(finalWidth, finalHeight);
-          blob = await encode60fpsWithWebCodecs(
-            hdRenderer.canvas,
-            finalWidth,
-            finalHeight,
-            TARGET_FPS,
-            totalDurationSec,
-            finalAudio.audioBuffer,
-            hdRenderer.drawFrameAt,
-            (pct, detail) => {
-              onProgress?.({
-                stage: pct >= 90 ? 'encoding' : 'rendering',
-                progressPct: pct,
-                message:
-                  pct >= 90
-                    ? 'Finalizing 60fps H.264 / AAC Commercial MP4...'
-                    : `Rendering ${aspectRatio} 60fps HD Commercial...`,
-                detail,
-              });
-            }
-          );
-          encoderUsed = 'webcodecs-mp4';
-        } catch (err720) {
-          console.warn('[MOTION-COMPOSITOR] WebCodecs unavailable, using MediaRecorder 60fps:', err1080, err720);
-        }
-      } else {
-        console.warn('[MOTION-COMPOSITOR] WebCodecs unavailable, using MediaRecorder 60fps:', err1080);
-      }
     }
-  }
-
-  // Seamless MediaRecorder 60fps fallback if offline WebCodecs also failed
-  if (!blob) {
-    encoderUsed = 'mediarecorder-fallback';
-    finalWidth = aspectRatio === '9:16' ? 1080 : 1280;
-    finalHeight = aspectRatio === '9:16' ? 1920 : 720;
-    const mrRenderer = createFrameRenderer(finalWidth, finalHeight);
-    blob = await encode60fpsWithMediaRecorder(
-      mrRenderer.canvas,
-      TARGET_FPS,
-      totalDurationSec,
-      finalAudio.audioBuffer,
-      mrRenderer.drawFrameAt,
-      (pct, detail) => {
-        onProgress?.({
-          stage: 'rendering',
-          progressPct: pct,
-          message: `Recording ${aspectRatio} 60fps Commercial...`,
-          detail,
-        });
-      }
-    );
+  } finally {
+    webglSession?.dispose();
   }
 
   const finalVideoDuration = recordedDurationSec || totalDurationSec;

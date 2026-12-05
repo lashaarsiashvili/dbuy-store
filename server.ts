@@ -8246,16 +8246,24 @@ app.post('/api/admin/kling-generate', async (req, res) => {
 
     const rawImage = String(imageUrl || image || '').trim();
     const motionPrompt = String(prompt || '').trim();
-    const negPrompt = String(negativePrompt || negative_prompt || 'blurry, distortion, low quality, glitch, watermark, deformed, ugly').trim();
+    const negPrompt = String(
+      negativePrompt ||
+        negative_prompt ||
+        'people, person, human model, hands, faces, 2D picture frame, flat photo card, collage, infographic text overlays, watermarks, blurry, distortion, low quality, glitch, deformed'
+    ).trim();
     const videoDuration = String(duration === 10 || duration === '10' ? '10' : '5');
     const ratio = String(aspectRatio || aspect_ratio || '9:16');
     const qualityMode = String(mode || 'std').toLowerCase() === 'pro' ? 'pro' : 'std';
     const selectedModelName = String(modelName || model_name || 'kling-4.0-flash').trim();
 
-    if (!rawImage) {
+    if (
+      !rawImage ||
+      rawImage.toLowerCase().startsWith('data:image/svg+xml') ||
+      /placeholder|no[-_]?image|dummyimage/i.test(rawImage)
+    ) {
       return res.status(400).json({
         success: false,
-        error: 'Product image is required. Never use placeholder images.',
+        error: 'Real product image is required. Never use placeholder or SVG fallback images.',
         errorType: 'validation',
       });
     }
@@ -8431,22 +8439,33 @@ app.post('/api/admin/kling-status', handleKlingStatus);
 
 app.post('/api/admin/kling-save-r2', async (req, res) => {
   try {
-    const { videoUrl, title } = req.body || {};
-    if (!videoUrl || !videoUrl.startsWith('http')) {
-      return res.status(400).json({ success: false, error: 'Valid videoUrl is required to save to R2.' });
+    const { videoUrl, videoBase64, mimeType, title } = req.body || {};
+
+    let videoBuffer: Buffer;
+    const isWebm = String(mimeType || '').toLowerCase().includes('webm');
+    const ext = isWebm ? 'webm' : 'mp4';
+
+    if (typeof videoBase64 === 'string' && videoBase64.trim().length > 100) {
+      const cleaned = videoBase64.replace(/^data:[^;]+;base64,/, '').trim();
+      videoBuffer = Buffer.from(cleaned, 'base64');
+    } else if (typeof videoUrl === 'string' && videoUrl.startsWith('http')) {
+      const videoRes = await fetch(videoUrl);
+      if (!videoRes.ok) {
+        return res.status(502).json({ success: false, error: `Failed to download video from Kling (HTTP ${videoRes.status})` });
+      }
+      const arrayBuf = await videoRes.arrayBuffer();
+      videoBuffer = Buffer.from(arrayBuf);
+    } else {
+      return res.status(400).json({ success: false, error: 'Valid videoUrl or videoBase64 is required to save to R2.' });
     }
 
-    const videoRes = await fetch(videoUrl);
-    if (!videoRes.ok) {
-      return res.status(502).json({ success: false, error: `Failed to download video from Kling (HTTP ${videoRes.status})` });
+    if (videoBuffer.length < 1024) {
+      return res.status(400).json({ success: false, error: 'Video payload appears corrupted or empty.' });
     }
-
-    const arrayBuf = await videoRes.arrayBuffer();
-    const videoBuffer = Buffer.from(arrayBuf);
 
     const safeTitle = (title || 'promo-video').toLowerCase().replace(/[^\w\s-]/g, '').replace(/[\s_-]+/g, '-').slice(0, 40) || 'promo-video';
     const uniqueId = `${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    const fileName = `${safeTitle}-kling-9x16-${uniqueId}.mp4`;
+    const fileName = `${safeTitle}-kling-9x16-${uniqueId}.${ext}`;
     const objectKey = `promo-videos/${fileName}`;
 
     try {
@@ -8856,29 +8875,42 @@ ${
 - Distribute the spoken lines cleanly across the 4 scenes' "voiceoverLine" fields so word-by-word subtitles stay perfectly synced (Scene 4 MUST deliver the subscribe call-to-action).
 
 # PART 2: SCENE-BY-SCENE KINETIC TYPOGRAPHY & MOTION CHOREOGRAPHY ("scenes")
-- Output exactly 4 scenes with roles: "hook", "showcase", "benefit", "cta" totaling ~9.6 seconds (followed by a 3s DBuy Branded Outro = ~12.6s total).
+- Output exactly 4 scenes with roles: "hook", "showcase", "benefit", "cta" totaling ~9.6 seconds (followed by a 2s 3D Brand Intro & ~3s DBuy Social Outro).
+- Scene cadence guidance for 9:16 3D studio rendering:
+  * Scene 1 (hook): 360-degree 3D studio orbital reveal of the isolated product alone.
+  * Scene 2 (showcase): Smooth macro zoom highlighting surface/material texture (e.g. vegan leather grain, weave, brushed finish).
+  * Scene 3 (benefit): Smooth 3D close-up showcasing hardware, metallic clasp/zipper, and interior capacity or craftsmanship.
+  * Scene 4 (cta): Clean closing 360-degree hero orbit synced with subscribe CTA.
 - For EACH scene, craft:
-  * "calloutBadge": A punchy 2-4 word feature pill badge tailored to this exact product (examples: "Apple Find My Ready", "Zero Monthly Fees", "Track Anywhere", "Fast USB-C Charge", "Instant Setup").
+  * "calloutBadge": A punchy 2-4 word feature pill badge tailored strictly to this exact product (e.g. "Vegan Leather Finish", "Gold Hardware Clasp", "Spacious Interior", "360° Crafted Form").
   * "headline": Ultra-crisp kinetic display title (2-4 words, punchy).
   * "subheadline": Short supporting benefit (3-6 words).
   * "highlightWord": Single bold power word from that scene to pop in accent color.
-  * "motionStyle": Choose the best dynamic 60fps camera/motion transition from ONLY these 4 values (vary across scenes so every cut feels fresh):
+  * "motionStyle": Choose the best dynamic 60fps camera/motion transition from ONLY these 4 values (vary across scenes):
     - "zoom_punch" (Fast Zoom-Punch with spring snap & impact ring)
-    - "whip_pan" (Whip-Pan Snap directional slide with motion blur)
-    - "tilt_3d" (3D Perspective Tilt floating showcase card)
-    - "light_sweep" (Studio Light Sweep volumetric sheen across surface)
-  * "voiceoverLine": The exact synced spoken phrase for this beat (displayed as bold word-by-word highlighted subtitles).
-  * "visualPrompt": Brief visual direction note for studio backdrop & lighting.
+    - "whip_pan" (Whip-Pan Snap directional slide)
+    - "tilt_3d" (3D Perspective Orbital Tilt showcase)
+    - "light_sweep" (Studio Light Sweep volumetric sheen across texture)
+  * "voiceoverLine": The exact synced spoken phrase for this beat.
+  * "visualPrompt": Pure 3D visual direction focusing 100% on the isolated product alone rotating/floating in a clean 3D studio environment (ZERO people, ZERO human models/hands, ZERO 2D flat picture frames, ZERO infographic text).
 
-# PART 3: CINEMATIC IMAGE-TO-VIDEO PROMPT ("veoPrompt") & MUSIC MOOD ("recommendedMusicMood")
-- "veoPrompt": Write a vivid, cinematic Image-to-Video prompt for Google Veo (${aspectRatio} vertical commercial) animating the exact hero product from the input photo: smooth 3D camera orbit, dramatic studio rim lighting, subtle light rays and physical motion showcasing the real product cleanly without distorted text or watermarks.
+# PART 3: CINEMATIC IMAGE-TO-VIDEO PROMPT ("veoPrompt"), IMAGE AUDIT ("imageAudit") & MUSIC MOOD ("recommendedMusicMood")
+- "veoPrompt": Write a vivid, cinematic Image-to-Video prompt for Google Veo (${aspectRatio} vertical commercial) animating ONLY the isolated hero product floating and rotating 360 degrees in a sleek modern 3D studio environment, with smooth macro zooms into surface texture, metal hardware, zippers, and interior craft — strictly ZERO people, ZERO models/hands, ZERO 2D picture frames or collage cards, ZERO infographic text overlays, and ZERO watermarks.
+- "imageAudit": Audit EVERY attached product image index (0..N-1) so clean product-only shots are prioritized and cluttered/person photos are cropped or excluded:
+  * "index": zero-based image index
+  * "hasPersonOrModel": true if any person, model, face, or human hand appears anywhere in the image
+  * "hasInfographicTextOrCollage": true if the image contains supplier infographic text overlays, arrows, collage grids, or decorative banners
+  * "cleanScore": 0-100 quality score (90+ for clean isolated product alone on plain backdrop; <40 if person/model or heavy text clutter)
+  * "subjectBox": [ymin, xmin, ymax, xmax] normalized 0-1000 tight bounding box enclosing ONLY the standalone product silhouette (excluding models, text labels, or collage frames)
+  * "focusPart": one of ["hero_360", "texture", "hardware_zipper", "interior_capacity", "clutter"]
 - "recommendedMusicMood": Choose the single best matching background music mood from ONLY ["upbeat_tech", "modern_corporate", "chill_lofi", "luxury_ambient"].
 
 # PART 4: ACCENT COLOR ("accentColorHex")
 - Pick one clean vibrant hex color (e.g., "#0D92FF", "#38BDF8", "#F97316", "#10B981", "#A855F7") that harmonizes with the product photos for ambient glow and kinetic badges.
 
 # STRICT NEGATIVE CONSTRAINTS
-- NEVER include meta-instructions, prompt labels, voice/accent names, SKUs, dimensions, or shipping boilerplate inside "fullVoiceoverScript", "calloutBadge", or scene subtitles.
+- NEVER include meta-instructions, prompt labels, voice/accent names, SKUs, dimensions, or shipping boilerplate inside "fullVoiceoverScript", "calloutBadge", or scene descriptions.
+- NEVER include people, models, hands, 2D picture frames, white cards, collage layouts, or embedded infographic text/logos in "veoPrompt" or scene visual prompts.
 - NEVER output words like "voiceover", "American English", "British English", "commercial", or "studio lighting" inside spoken copy.
 
 # PRODUCT INPUT DATA
@@ -8900,12 +8932,30 @@ Product Details: ${rawDescriptionInput}`;
         },
         veoPrompt: {
           type: Type.STRING,
-          description: 'Cinematic Google Veo Image-to-Video prompt with smooth camera orbit, studio rim lighting, and real-product motion.',
+          description: 'Cinematic 3D studio Google Veo Image-to-Video prompt with 360-degree rotation of the isolated product alone, macro texture/hardware zoom, zero people, zero 2D frames, and zero text.',
         },
         fullVoiceoverScript: {
           type: Type.STRING,
           description:
             'Punchy 12-15 second (26-44 word) Hook -> Key Benefit -> Subscribe CTA commercial script ending with "Subscribe to our channel for more amazing deals and shop now at www.dbuystore.com!".',
+        },
+        imageAudit: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            properties: {
+              index: { type: Type.INTEGER },
+              hasPersonOrModel: { type: Type.BOOLEAN },
+              hasInfographicTextOrCollage: { type: Type.BOOLEAN },
+              cleanScore: { type: Type.INTEGER },
+              subjectBox: {
+                type: Type.ARRAY,
+                items: { type: Type.INTEGER },
+              },
+              focusPart: { type: Type.STRING },
+            },
+            required: ['index', 'hasPersonOrModel', 'hasInfographicTextOrCollage', 'cleanScore'],
+          },
         },
         scenes: {
           type: Type.ARRAY,
@@ -8917,7 +8967,7 @@ Product Details: ${rawDescriptionInput}`;
               durationSec: { type: Type.NUMBER },
               calloutBadge: {
                 type: Type.STRING,
-                description: 'Punchy 2-4 word kinetic callout badge (e.g. "Apple Find My Ready").',
+                description: 'Punchy 2-4 word kinetic callout badge tailored to this product.',
               },
               headline: { type: Type.STRING },
               subheadline: { type: Type.STRING },
@@ -9055,6 +9105,23 @@ Product Details: ${rawDescriptionInput}`;
             durationSec: estimatedDurationSec,
           });
 
+    const rawAudit = Array.isArray(parsed?.imageAudit) ? parsed.imageAudit : [];
+    const imageAudit = rawAudit
+      .map((item: any) => ({
+        index: Number(item?.index ?? 0),
+        hasPersonOrModel: Boolean(item?.hasPersonOrModel),
+        hasInfographicTextOrCollage: Boolean(item?.hasInfographicTextOrCollage),
+        cleanScore: Math.max(0, Math.min(100, Number(item?.cleanScore ?? 75))),
+        subjectBox:
+          Array.isArray(item?.subjectBox) && item.subjectBox.length === 4
+            ? (item.subjectBox.map((n: any) =>
+                Math.max(0, Math.min(1000, Number(n) || 0))
+              ) as [number, number, number, number])
+            : undefined,
+        focusPart: typeof item?.focusPart === 'string' ? item.focusPart : undefined,
+      }))
+      .filter((item: any) => Number.isFinite(item.index) && item.index >= 0);
+
     const plan: CommercialVideoPlan = {
       scenes: normalizedScenes,
       fullVoiceoverScript,
@@ -9070,6 +9137,7 @@ Product Details: ${rawDescriptionInput}`;
       negativePrompt: ENFORCED_NEGATIVE_PROMPT,
       modelUsed,
       accentColorHex,
+      ...(imageAudit.length > 0 ? { imageAudit } : {}),
     };
 
     res.json({
@@ -9882,12 +9950,12 @@ app.post('/api/youtube-video/plan', async (req, res) => {
       },
     });
 
-    const promptText = `You are an elite motion-graphics commercial director creating a viral, studio-grade 15–18 second promotional ad for YouTube (${aspectRatio === '9:16' ? 'YouTube Shorts (9:16 vertical)' : 'Standard YouTube (16:9 widescreen)'}).
+    const promptText = `You are an elite 3D motion-graphics commercial director creating a viral, studio-grade 15–18 second promotional ad for YouTube (${aspectRatio === '9:16' ? 'YouTube Shorts (9:16 vertical)' : 'Standard YouTube (16:9 widescreen)'}).
 
-Visually examine the product's design, materials, finish, and silhouette from the provided image(s), along with the product details:
+Visually examine ONLY the isolated product's design, materials, hardware, texture, zippers, compartments, and silhouette from the provided image(s), strictly ignoring any people, models, hands, 2D picture frames, collages, or infographic text overlays:
 - Title: ${title}
 - Price: $${price}${origPrice ? ` (Original: $${origPrice})` : ''}
-- Key Specs & Features: ${features.join('; ') || 'Premium craftsmanship, ergonomic design, high durability'}
+- Key Specs & Features: ${features.join('; ') || 'Premium craftsmanship, refined materials, everyday durability'}
 - Product Image URLs: ${images.join(', ') || 'Official product photos'}
 
 Analyze the product and return a structured JSON commercial plan:
@@ -9895,36 +9963,36 @@ Analyze the product and return a structured JSON commercial plan:
    - primaryAccent: Hex code for the primary vibrant accent color seen in the product (e.g. #0D92FF, #EF4444, #10B981, #F59E0B, #8B5CF6).
    - secondaryGlow: Complementary neon glow hex code.
    - pedestalColor: Sleek ground pedestal highlight hex code (e.g. #1E293B, #0F172A).
-2. visualHook: 2 to 4 punchy words (e.g. "ENGINEERED FOR PEAK AUDIO", "UNRIVALED ERGONOMICS").
+2. visualHook: 2 to 4 punchy words tailored specifically to this product category (no tech clichés unless it is electronics).
 3. discountTag: Formatted discount tag like "-28% OFF" or "SPECIAL LAUNCH PRICE".
 4. ratingScore: Realistic rating score like 4.9.
 5. ratingReviewCount: Realistic review count like 1420.
-6. scenes: Exactly 4 choreographed scenes (3.6s to 4.5s each, total ~15-18s):
-   - Scene 1 (Hook / Attention): Rapid camera entrance, dramatic lighting, bold title hook.
-   - Scene 2 (Feature Showcase): Detailed spec breakdown, glassmorphism callout card.
-   - Scene 3 (Social Proof & Everyday Benefit): 5-star customer rating pop-up, lifestyle reliability benefit.
-   - Scene 4 (Closing Call-to-Action): Price tag reveal, urgent offer, store badge.
+6. scenes: Exactly 4 choreographed 3D showcase scenes (excluding the 2s 3D intro and 3s social CTA outro):
+   - Scene 1 (Hook / 360° 3D Reveal): Smooth 360-degree studio orbital reveal of the isolated product alone.
+   - Scene 2 (Texture & Material Showcase): Smooth macro zoom highlighting leather/surface grain, weave, and finish.
+   - Scene 3 (Hardware, Zipper & Capacity): Multi-angle 3D highlight focusing on metallic hardware, zippers, and spacious interior design.
+   - Scene 4 (Closing Call-to-Action): Final 3D orbit, price tag reveal, and store CTA.
    For each scene:
    - sceneNumber: 1, 2, 3, or 4
    - role: "hook", "showcase", "benefit", or "cta"
-   - roleLabel: Short label (e.g., "The Hook", "Precision Craft", "Verified Quality", "Special Offer")
+   - roleLabel: Short label (e.g., "The Hook", "Precision Craft", "Hardware & Space", "Special Offer")
    - durationSec: number between 3.6 and 4.6
    - headline: 2 to 4 punchy uppercase words
    - subheadline: 4 to 8 words describing the benefit
-   - calloutBadge: Glassmorphism spec badge (e.g. "TITANIUM FRAME", "40H PLAYTIME", "IPX8 WATERPROOF")
-   - specDetail: Concise spec specification (e.g. "Bluetooth 5.3 · Ultra-Low Latency")
-   - voiceover: 1 natural, conversational spoken English sentence (for Scene 4 CTA, MUST be exactly "${SUBSCRIBE_CTA_VOICEOVER}" synced to the final 3-second outro)
+   - calloutBadge: Concise spec/craft badge tailored to this exact product
+   - specDetail: Concise product craft detail
+   - voiceover: 1 natural spoken English sentence (for Scene 4 CTA, MUST be exactly "${SUBSCRIBE_CTA_VOICEOVER}" synced to the final outro)
    - cameraChoreography: one of ["tilt_3d", "parallax_float", "light_sweep", "dof_blur_whip", "zoom_punch"]
 7. fullVoiceoverScript: A seamless 30–48 word English commercial script combining the spoken sentences and closing with "${SUBSCRIBE_CTA_VOICEOVER}".
-8. youtubeTitle: Catchy YouTube title (under 70 chars) with hashtags (e.g. "${title.slice(0, 35)} — Studio Commercial ⚡ #Shorts #DBUY").
+8. youtubeTitle: Catchy YouTube title (under 70 chars) with hashtags.
 9. youtubeDescription: Strictly 5 clean lines for YouTube's clickable hyperlink parser (no walls of text):
-   Line 1: Attention-grabbing 1-sentence YouTuber hook + emoji (e.g. "The ultimate ${title.slice(0, 30)} is finally here! 🔥").
+   Line 1: Attention-grabbing 1-sentence YouTuber hook + emoji.
    Line 2: "👉 Get yours here:"
    Line 3: "${directProductUrl}" (isolated on its own empty line with NO trailing punctuation)
    Line 4: "⚡ Only $${price} (${computeDiscountTag(price, origPrice)}) • ${features[0] ? features[0].slice(0, 30) : 'Premium Craft'}"
-   Line 5: 3-5 hashtags (e.g. "#tech #gadgets #dbuystore #shorts")
+   Line 5: 3-5 relevant hashtags including #dbuystore #shorts
 10. youtubeTags: Array of 6-8 relevant tags.
-11. ctaText: Call-to-action button label ("Shop Now at DBUYStore.com").`;
+11. ctaText: Call-to-action button label ("Shop Now at www.dbuystore.com").`;
 
     const responseSchema = {
       type: Type.OBJECT,

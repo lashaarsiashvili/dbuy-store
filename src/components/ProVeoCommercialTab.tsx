@@ -37,6 +37,10 @@ import {
   generateVeoVideoClip,
   prepareProductImagesForAi,
 } from '../utils/veoCommercialCompositor';
+import {
+  DBUY_OUTRO_DURATION_SEC,
+  isPlaceholderOrInvalidImageUrl,
+} from '../utils/product3dStageRenderer';
 
 interface ProVeoCommercialTabProps {
   product: Product;
@@ -64,7 +68,16 @@ export const ProVeoCommercialTab: React.FC<ProVeoCommercialTabProps> = ({
   onError,
   onToast,
 }) => {
-  const [heroImageUrl, setHeroImageUrl] = useState<string>(images[0] || product.image || '');
+  const validImages = React.useMemo(
+    () => images.filter((u) => !isPlaceholderOrInvalidImageUrl(u)),
+    [images]
+  );
+  const firstValidProductImage =
+    !isPlaceholderOrInvalidImageUrl(product.image) && product.image ? product.image : '';
+
+  const [heroImageUrl, setHeroImageUrl] = useState<string>(
+    validImages[0] || firstValidProductImage || ''
+  );
   const [aspectRatio, setAspectRatio] = useState<CommercialAspectRatio>('9:16');
   const [voiceTone, setVoiceTone] = useState<CommercialVoiceTone>('energetic');
   const [voiceAccent, setVoiceAccent] = useState<CommercialVoiceAccent>('us');
@@ -74,7 +87,7 @@ export const ProVeoCommercialTab: React.FC<ProVeoCommercialTabProps> = ({
     buildProductBoundInitialScript(product)
   );
   const [veoPrompt, setVeoPrompt] = useState<string>(
-    `Smooth 360-degree studio camera orbit around ${product.title || 'the product'}, dramatic cyan and warm rim lighting, sleek dark reflective surface, subtle floating light particles, photorealistic commercial cinematography, sharp product focus, crisp physical motion.`
+    `Smooth 360-degree 3D studio orbit showcasing ONLY the isolated ${product.title || 'product'} floating cleanly over a sleek obsidian studio pedestal, macro camera zoom into surface texture, metallic hardware, zippers, and structural interior, dramatic cyan and warm amber rim lighting, photorealistic commercial cinematography, zero people, zero 2D picture frames, zero text overlays.`
   );
   const [activePlan, setActivePlan] = useState<CommercialVideoPlan | null>(null);
   const [scenes, setScenes] = useState<CommercialScenePlan[]>(() =>
@@ -90,11 +103,11 @@ export const ProVeoCommercialTab: React.FC<ProVeoCommercialTabProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
-    const firstImg = images[0] || product.image || '';
+    const firstImg = validImages[0] || firstValidProductImage || '';
     setHeroImageUrl(firstImg);
     setVoiceoverScript(buildProductBoundInitialScript(product));
     setVeoPrompt(
-      `Smooth cinematic studio camera orbit around ${product.title || 'this product'}, dynamic neon cyan and warm amber rim lighting, sleek obsidian studio surface, subtle volumetric light rays, photorealistic luxury commercial film.`
+      `Smooth 360-degree 3D studio camera orbit showcasing ONLY the isolated ${product.title || 'this product'} floating in a sleek modern 3D studio stage, macro push-in highlighting surface grain, hardware, zippers, and capacity, dynamic cyan and warm amber rim lighting, zero people, zero 2D frames, zero text overlays.`
     );
     setActivePlan(null);
     setScenes(buildDirectorFallbackScenes(product, 'minimalist_studio'));
@@ -105,10 +118,18 @@ export const ProVeoCommercialTab: React.FC<ProVeoCommercialTabProps> = ({
 
   const handlePlanScriptOnly = async () => {
     if (isPlanning || isGenerating) return;
+    const refUrls = Array.from(
+      new Set([heroImageUrl, ...validImages, firstValidProductImage].filter((u) => !isPlaceholderOrInvalidImageUrl(u)))
+    ).slice(0, 3);
+    if (refUrls.length === 0) {
+      const msg = 'No valid original product image found. Placeholder graphics are blocked.';
+      setErrorMessage(msg);
+      onError?.(msg);
+      return;
+    }
     setIsPlanning(true);
     setErrorMessage(null);
     try {
-      const refUrls = Array.from(new Set([heroImageUrl, ...images].filter(Boolean))).slice(0, 3);
       const imagePayloads = await prepareProductImagesForAi(refUrls, {
         maxDim: 512,
         maxCount: 3,
@@ -149,9 +170,11 @@ export const ProVeoCommercialTab: React.FC<ProVeoCommercialTabProps> = ({
 
   const handleGenerateVeoCommercial = async () => {
     if (isGenerating) return;
-    const chosenHero = heroImageUrl || images[0] || product.image;
+    const chosenHeroCandidate = heroImageUrl || validImages[0] || firstValidProductImage;
+    const chosenHero = !isPlaceholderOrInvalidImageUrl(chosenHeroCandidate) ? chosenHeroCandidate : '';
     if (!chosenHero) {
-      const msg = 'No product image found. Add a product photo first to generate a Pro Veo Commercial.';
+      const msg =
+        'No genuine original product image found. Placeholder graphics are strictly blocked.';
       setErrorMessage(msg);
       onError?.(msg);
       return;
@@ -162,11 +185,13 @@ export const ProVeoCommercialTab: React.FC<ProVeoCommercialTabProps> = ({
     setCurrentStep(1);
     setProgressPct(8);
     setStatusMessage(WORKFLOW_STEPS[0].label);
-    setStatusDetail('Sending product details & R2 product photos to Gemini 2.5 Pro...');
+    setStatusDetail('Isolating product object & analyzing original photos via Gemini 2.5 Pro...');
 
     try {
       // STEP 1/4: Writing AI script, cinematic Veo Image-to-Video prompt, and music mood via Gemini
-      const refUrls = Array.from(new Set([chosenHero, ...images].filter(Boolean))).slice(0, 3);
+      const refUrls = Array.from(
+        new Set([chosenHero, ...validImages].filter((u) => !isPlaceholderOrInvalidImageUrl(u)))
+      ).slice(0, 3);
       const visionPayloads = await prepareProductImagesForAi(refUrls, {
         maxDim: 512,
         maxCount: 3,
@@ -256,11 +281,13 @@ export const ProVeoCommercialTab: React.FC<ProVeoCommercialTabProps> = ({
         );
       }
 
-      // STEP 4/4: Compositing Veo clip + voiceover + music + DBuy Outro + verifying MP4 videoWidth > 0
+      // STEP 4/4: Compositing 2s Intro + Veo clip + voiceover + music + Social Outro
       setCurrentStep(4);
       setProgressPct(74);
       setStatusMessage(WORKFLOW_STEPS[3].label);
-      setStatusDetail('Compositing real Veo motion + voiceover + music + 3s DBuy Outro...');
+      setStatusDetail(
+        `Compositing 2s 3D Intro + Veo motion + voiceover + ${DBUY_OUTRO_DURATION_SEC}s Social Outro...`
+      );
 
       const result = await composeVeoCommercialVideo(
         {

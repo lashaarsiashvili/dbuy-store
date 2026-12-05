@@ -86,17 +86,25 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     const body = (await request.json().catch(() => ({}))) as any;
     const rawImage = String(body.imageUrl || body.image || '').trim();
     const prompt = String(body.prompt || '').trim();
-    const negativePrompt = String(body.negativePrompt || body.negative_prompt || 'blurry, distortion, low quality, glitch, watermark, deformed, ugly').trim();
+    const negativePrompt = String(
+      body.negativePrompt ||
+        body.negative_prompt ||
+        'people, person, human model, hands, faces, 2D picture frame, flat photo card, collage, infographic text overlays, watermarks, blurry, distortion, low quality, glitch, deformed'
+    ).trim();
     const duration = String(body.duration === 10 || body.duration === '10' ? '10' : '5');
     const aspectRatio = String(body.aspectRatio || body.aspect_ratio || '9:16');
     const qualityMode = String(body.mode || 'std').toLowerCase() === 'pro' ? 'pro' : 'std';
     const modelName = String(body.modelName || body.model_name || 'kling-4.0-flash').trim();
 
-    if (!rawImage) {
+    if (
+      !rawImage ||
+      rawImage.toLowerCase().startsWith('data:image/svg+xml') ||
+      /placeholder|no[-_]?image|dummyimage/i.test(rawImage)
+    ) {
       return new Response(
         JSON.stringify({
           success: false,
-          error: 'Product image is required. Never use placeholder images.',
+          error: 'Real product image is required. Placeholder or SVG fallback images are prohibited.',
           errorType: 'validation',
         }),
         { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
@@ -125,7 +133,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       image: resolvedImage,
       prompt,
       duration,
-      mode,
+      mode: qualityMode,
     };
 
     if (modelName.startsWith('kling-4.0')) {

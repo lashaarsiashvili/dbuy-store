@@ -59,6 +59,7 @@ import {
   prepareProductImagesForAi,
   renderProMotionCommercialVideo,
 } from '../utils/motionGraphicsCompositor';
+import { isPlaceholderOrInvalidImageUrl } from '../utils/product3dStageRenderer';
 
 interface CommercialVideoStudioProps {
   product: Product;
@@ -94,6 +95,11 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
 
   const normalizedDefaultRatio: CommercialAspectRatio =
     defaultAspectRatio === '16:9' ? '16:9' : '9:16';
+
+  const cleanImages = useMemo(
+    () => images.filter((u) => !isPlaceholderOrInvalidImageUrl(u)),
+    [images]
+  );
 
   // Selected product photos (sequenced across 4 motion beats & analyzed by Gemini AI Director)
   const [selectedImages, setSelectedImages] = useState<string[]>([]);
@@ -146,11 +152,15 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
 
   // Initialize product context & auto-run Gemini AI Director when product changes
   useEffect(() => {
-    const initialSelected = images.slice(0, 6);
+    const initialSelected = cleanImages.slice(0, 6);
     setSelectedImages(initialSelected);
     setAspectRatio(normalizedDefaultRatio);
     setPlan(null);
-    setLocalError(null);
+    setLocalError(
+      initialSelected.length === 0
+        ? 'No valid original product photos found. Dummy or placeholder images are blocked.'
+        : null
+    );
     setRenderProgress(null);
 
     const formattedPrice =
@@ -165,6 +175,11 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
     // Immediately populate crisp kinetic callouts & motion styles so user can see/edit them right away
     setScenes(buildDirectorFallbackScenes(product, prefs.visualTheme));
     setVoiceoverScript(buildProductBoundInitialScript(product));
+
+    if (initialSelected.length === 0) {
+      setIsPlanning(false);
+      return;
+    }
 
     const reqId = ++planRequestIdRef.current;
     let cancelled = false;
@@ -207,7 +222,7 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [product.id, images.join('|'), normalizedDefaultRatio]);
+  }, [product.id, cleanImages.join('|'), normalizedDefaultRatio]);
 
   // Revoke audio blob URL on cache update/unmount
   useEffect(() => {
@@ -247,7 +262,7 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
     return '1080×1920';
   }, [aspectRatio, resolution]);
 
-  const heroImageUrl = selectedImages[0] || images[0] || '';
+  const heroImageUrl = selectedImages[0] || cleanImages[0] || '';
 
   const toggleImage = (url: string) => {
     setSelectedImages((prev) => {
@@ -274,7 +289,12 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
     setIsPlanning(true);
     setLocalError(null);
     try {
-      const chosen = (selectedImages.length > 0 ? selectedImages : images).slice(0, 4);
+      const chosen = (selectedImages.length > 0 ? selectedImages : cleanImages)
+        .filter((u) => !isPlaceholderOrInvalidImageUrl(u))
+        .slice(0, 4);
+      if (chosen.length === 0) {
+        throw new Error('No valid original product photos found. Placeholder images are blocked.');
+      }
       const preparedImages = await prepareProductImagesForAi(chosen, {
         maxDim: 512,
         maxCount: 4,
@@ -422,9 +442,12 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
   const handleRenderCommercial = async () => {
     if (isRendering || isPlanning) return;
 
-    const chosenImages = selectedImages.length > 0 ? selectedImages : images.slice(0, 6);
+    const chosenImages = (selectedImages.length > 0 ? selectedImages : cleanImages.slice(0, 6)).filter(
+      (u) => !isPlaceholderOrInvalidImageUrl(u)
+    );
     if (chosenImages.length === 0) {
-      const msg = 'Select at least 1 product photo to render your commercial video.';
+      const msg =
+        'No valid original product photo found. Dummy or placeholder images cannot be used.';
       setLocalError(msg);
       onError?.(msg);
       return;
@@ -516,6 +539,7 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
           visualTheme,
           musicMood,
           scenes: activeScenes,
+          imageAudit: activePlan?.imageAudit,
           voiceoverScript: sanitizeSpokenVoiceoverScript(activeScript),
           voiceoverAudioBase64: voiceResult?.audioBase64,
           enableVoiceover,
@@ -586,8 +610,8 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
             </h4>
             <p className="text-[11px] text-slate-400">
               {aspectRatio === '9:16'
-                ? '1080×1920 3D Rotating Podium · Auto-Cutout Gloss Showcase & 3s www.dbuystore.com Outro'
-                : `16:9 Widescreen Studio · Audio-Synced Captions & ${DBUY_OUTRO_DURATION_SEC}s DBuy Outro`}
+                ? `1080×1920 3D WebGL Rotating Studio · 2s Intro & ${DBUY_OUTRO_DURATION_SEC}s Social Outro`
+                : `16:9 Widescreen Studio · Audio-Synced Captions & ${DBUY_OUTRO_DURATION_SEC}s Social Outro`}
             </p>
           </div>
         </div>
@@ -602,14 +626,14 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
       <div className="space-y-2">
         <div className="flex items-center justify-between text-xs gap-2">
           <span className="font-bold text-slate-200">
-            Product Scene Photos (Animated across 4 Dynamic Beats &amp; Analyzed by Gemini)
+            Product Scene Photos (Isolated 3D Object Extraction &amp; Gemini Vision Audit)
           </span>
           <span className={`text-[11px] font-bold tabular-nums shrink-0 ${activeTextAccent}`}>
-            {selectedImages.length}/{images.length} selected
+            {selectedImages.length}/{cleanImages.length} selected
           </span>
         </div>
         <div className="grid grid-cols-4 sm:grid-cols-6 gap-2">
-          {images.map((url, idx) => {
+          {cleanImages.map((url, idx) => {
             const checkedIdx = selectedImages.indexOf(url);
             const isChecked = checkedIdx !== -1;
             return (
@@ -1086,10 +1110,10 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
                 />
               )}
               <div className="min-w-0">
-                <div className="text-[11px] font-bold text-white truncate">2.5D/3D Compositor</div>
+                <div className="text-[11px] font-bold text-white truncate">3D WebGL Studio</div>
                 <p className="text-[10px] text-slate-400 leading-snug">
-                  Ambient product glow, Whip-Pan, 3D Tilt, Zoom-Punch &amp; bold active-word
-                  subtitles.
+                  Isolated 360° 3D product orbit, macro texture/hardware zoom &amp; synced bold
+                  subtitles (zero 2D frames).
                 </p>
               </div>
             </div>
@@ -1098,13 +1122,13 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
           {/* Stage C */}
           <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
             <div className="flex items-center justify-between text-[10px] font-extrabold">
-              <span className="text-sky-400">STEP C · AUDIO &amp; OUTRO</span>
-              <span className="text-slate-500">+{DBUY_OUTRO_DURATION_SEC}s Card</span>
+              <span className="text-sky-400">STEP C · INTRO, AUDIO &amp; OUTRO</span>
+              <span className="text-slate-500">2s + {DBUY_OUTRO_DURATION_SEC}s</span>
             </div>
-            <div className="text-[11px] font-bold text-white">Voiceover + DBuy Outro</div>
+            <div className="text-[11px] font-bold text-white">3D Intro + Social Outro</div>
             <p className="text-[10px] text-slate-400 leading-snug">
-              17% auto-ducked beat, whoosh cuts &amp; animated DBuy blue bag logo +{' '}
-              <span className="text-sky-300 font-semibold">www.dbuystore.com</span>.
+              2s 3D <span className="text-sky-300 font-semibold">www.dbuystore.com</span> intro,
+              17% ducked beat &amp; {DBUY_OUTRO_DURATION_SEC}s YouTube/TikTok/IG/FB CTA.
             </p>
           </div>
         </div>
@@ -1133,7 +1157,7 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
               className="mt-0.5 rounded border-slate-600 bg-slate-900 text-cyan-500 focus:ring-cyan-500"
             />
             <span className="leading-snug">
-              Show DBuy corner logo + 3s animated Outro (
+              Include 2s 3D Brand Intro + {DBUY_OUTRO_DURATION_SEC}s Social Follow Outro (
               <code className="text-slate-300">www.dbuystore.com</code>)
             </span>
           </label>

@@ -12,9 +12,11 @@ import {
   prepareProductImagesForAi,
 } from './motionGraphicsCompositor';
 import {
+  CommercialImageAuditItem,
   enforceShortVoiceoverScript,
   SUBSCRIBE_CTA_VOICEOVER,
 } from './videoPromptOptimizer';
+import { isPlaceholderOrInvalidImageUrl } from './product3dStageRenderer';
 
 export interface YouTubeAdPlan {
   dominantColors: {
@@ -27,6 +29,7 @@ export interface YouTubeAdPlan {
   ratingScore: number;
   ratingReviewCount: number;
   scenes: CommercialScenePlan[];
+  imageAudit?: CommercialImageAuditItem[];
   fullVoiceoverScript: string;
   youtubeTitle: string;
   youtubeDescription: string;
@@ -111,10 +114,17 @@ export async function requestYouTubeAdPlan(
   selectedImages: string[],
   aspectRatio: '9:16' | '16:9'
 ): Promise<YouTubeAdPlan> {
+  const cleanSelectedImages = selectedImages.filter((u) => !isPlaceholderOrInvalidImageUrl(u));
+  if (cleanSelectedImages.length === 0) {
+    throw new Error(
+      'No valid original product images found. Dummy or placeholder graphics cannot be used.'
+    );
+  }
+
   // Compress primary product images into base64 payloads for Gemini Multimodal Vision
   let imageParts: Array<{ mimeType: string; data: string }> = [];
   try {
-    const payloads = await prepareProductImagesForAi(selectedImages, {
+    const payloads = await prepareProductImagesForAi(cleanSelectedImages, {
       maxDim: 512,
       maxCount: 2,
       quality: 0.75,
@@ -155,7 +165,7 @@ export async function requestYouTubeAdPlan(
       price: product.price,
       origPrice: product.origPrice,
       features: extractedFeatures,
-      images: selectedImages.slice(0, 6),
+      images: cleanSelectedImages.slice(0, 6),
       imageParts,
     },
     aspectRatio,
@@ -190,6 +200,7 @@ export async function requestYouTubeAdPlan(
         ratingScore: Number(plan.ratingScore) || 4.9,
         ratingReviewCount: Number(plan.ratingReviewCount) || 1280,
         scenes: Array.isArray(plan.scenes) ? plan.scenes : [],
+        imageAudit: Array.isArray(plan.imageAudit) ? plan.imageAudit : undefined,
         fullVoiceoverScript: enforceShortVoiceoverScript(
           String(plan.fullVoiceoverScript || ''),
           {
@@ -201,7 +212,7 @@ export async function requestYouTubeAdPlan(
         youtubeTitle: plan.youtubeTitle || `${product.title} — Official Commercial ⚡ #Shorts`,
         youtubeDescription,
         youtubeTags: Array.isArray(plan.youtubeTags) ? plan.youtubeTags : ['dbuy', 'shorts', 'tech'],
-        ctaText: plan.ctaText || 'Shop Now at DBUYStore.com',
+        ctaText: plan.ctaText || 'Shop at www.dbuystore.com',
         estimatedDurationSec: Number(plan.estimatedDurationSec) || 16.8,
         modelUsed: data.modelUsed || plan.modelUsed || 'gemini-2.5-pro',
       };
@@ -234,7 +245,7 @@ export async function requestYouTubeAdPlan(
       discountTag
     ),
     youtubeTags: ['dbuy', 'dbuystore', 'tech', 'gadgets', 'shorts', 'review', 'shopping'],
-    ctaText: 'Shop Now at DBUYStore.com',
+    ctaText: 'Shop at www.dbuystore.com',
     fullVoiceoverScript: `Upgrade your daily setup with ${product.title.slice(0, 35)}. Engineered with ${f1.slice(0, 40)} for peak performance. ${SUBSCRIBE_CTA_VOICEOVER}`,
     scenes: [
       {
@@ -320,15 +331,22 @@ export async function generateYouTubePromotionalVideo(
     onProgress,
   } = options;
 
+  const cleanImages = selectedImages.filter((u) => !isPlaceholderOrInvalidImageUrl(u));
+  if (cleanImages.length === 0) {
+    throw new Error(
+      'No valid original product images found. Please upload or select a real product image.'
+    );
+  }
+
   onProgress?.({
     stage: 'planning',
     progressPct: 8,
     message: 'Gemini Multimodal Vision Director analyzing product...',
-    detail: 'Extracting dominant colors, 3D camera choreography & commercial hooks',
+    detail: 'Isolating product silhouette, 3D camera choreography & commercial hooks',
   });
 
   // 1. Generate Multimodal Ad Plan with Gemini 2.5 Pro (fallback to Flash)
-  const plan = await requestYouTubeAdPlan(product, selectedImages, aspectRatio);
+  const plan = await requestYouTubeAdPlan(product, cleanImages, aspectRatio);
 
   onProgress?.({
     stage: 'planning',
@@ -384,19 +402,20 @@ export async function generateYouTubePromotionalVideo(
       ? `Only $${Number(product.price).toFixed(Number.isInteger(Number(product.price)) ? 0 : 2)}`
       : 'Special Offer';
   const priceBanner = customPriceBanner || plan.discountTag || formattedPrice;
-  const ctaText = customCta?.trim() || plan.ctaText || 'Shop Now at DBUYStore.com';
+  const ctaText = customCta?.trim() || plan.ctaText || 'Shop at www.dbuystore.com';
 
   // 4. Render client-side video with TRUE 60 FPS Motion Graphics Compositor
   const result = await renderProMotionCommercialVideo(
     {
       product,
-      selectedImages,
+      selectedImages: cleanImages,
       aspectRatio,
       generationMode,
       resolution: '1080p',
       visualTheme: 'tech_modern',
       musicMood,
       scenes,
+      imageAudit: plan.imageAudit,
       voiceoverScript: plan.fullVoiceoverScript,
       voiceoverAudioBase64,
       enableVoiceover,
