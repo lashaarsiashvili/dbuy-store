@@ -3,6 +3,8 @@ import { Product } from '../types';
 import { useStore } from '../context/StoreContext';
 import { Sparkles, Download, RefreshCw, Check, Image as ImageIcon } from 'lucide-react';
 import { CachedImage } from './CachedImage';
+import { extractProductCutout, render1080x19203dStageScene } from '../utils/product3dStageRenderer';
+
 
 export interface GeneratedCoverResult {
   dataUrl: string;
@@ -205,8 +207,29 @@ export async function renderHighCtrProductCover(params: {
   canvas.width = width;
   canvas.height = height;
 
-  // 1. Deep dark luxury studio gradient
+  const imageUrl = product.image || product.images?.[0];
+  const productImg = await loadCorsSafeProductBitmap(imageUrl);
+
+  if (!isLandscape) {
+    let cutoutCanvas: HTMLCanvasElement | null = null;
+    if (productImg) {
+      cutoutCanvas = await extractProductCutout(productImg);
+    }
+    render1080x19203dStageScene(ctx, width, height, product, cutoutCanvas, 0.5, true);
+    const dataUrl = canvas.toDataURL('image/png', 1.0);
+    return {
+      dataUrl,
+      headline: geminiHeadline,
+      subheadline: geminiSub,
+      badge: geminiBadge,
+      modelUsed,
+      aspectRatio,
+    };
+  }
+
+  // 1. Deep dark luxury studio gradient (for 16:9 landscape)
   const bgGrad = ctx.createRadialGradient(
+
     width * 0.5,
     height * 0.44,
     80,
@@ -275,9 +298,6 @@ export async function renderHighCtrProductCover(params: {
   ctx.fillStyle = glowGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // 2. Load Product Image via CORS-safe Fetch -> Blob -> ImageBitmap
-  const imageUrl = product.image || product.images?.[0];
-  const productImg = await loadCorsSafeProductBitmap(imageUrl);
 
   // 3. Draw Pulled-Back, Sharp Center Hero Product (~40% width, aspect-preserving contain)
   let productBox = { x: heroCenterX - 180, y: heroCenterY - 180, w: 360, h: 360 };

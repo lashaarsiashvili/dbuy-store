@@ -1,5 +1,6 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { Product } from '../types';
+import { extractProductCutout, render1080x19203dStageScene } from './product3dStageRenderer';
 import {
   buildCombinedActionVideoPrompt,
   buildProductBoundInitialScript,
@@ -690,6 +691,7 @@ interface AnalyzedProductFrame {
   aspect: number;
   isBrightStudioBg: boolean;
   accentRgb: [number, number, number];
+  cutoutCanvas?: HTMLCanvasElement | HTMLImageElement;
 }
 
 function resolveCanvasSafeImageUrl(rawUrl: string): string {
@@ -816,7 +818,13 @@ async function loadProductImagesForCanvas(urls: string[]): Promise<AnalyzedProdu
   for (let i = 0; i < loaded.length; i++) {
     const img = loaded[i];
     if (img) {
-      frames.push(analyzeProductFrame(img, uniqueUrls[i]));
+      const frame = analyzeProductFrame(img, uniqueUrls[i]);
+      try {
+        frame.cutoutCanvas = await extractProductCutout(img);
+      } catch {
+        frame.cutoutCanvas = img;
+      }
+      frames.push(frame);
     }
   }
   return frames;
@@ -1365,13 +1373,30 @@ function renderSceneVisualLayer(
   height: number,
   globalTimeSec: number,
   visualTheme: CommercialVisualTheme,
-  alpha: number
+  alpha: number,
+  product: Product
 ) {
   if (alpha <= 0.005) return;
 
   const isLandscape = width > height;
   const localT = clamp(globalTimeSec - slice.startSec, 0, slice.durationSec);
   const progress = clamp(localT / Math.max(0.01, slice.durationSec), 0, 1);
+
+  if (!isLandscape && width === 1080 && height === 1920) {
+    ctx.save();
+    ctx.globalAlpha = clamp(alpha, 0, 1);
+    render1080x19203dStageScene(
+      ctx,
+      width,
+      height,
+      product,
+      slice.frame.cutoutCanvas || slice.frame.img,
+      progress,
+      slice.scene.role === 'cta'
+    );
+    ctx.restore();
+    return;
+  }
   const { zoom, panX, panY, bgParallaxX, bgParallaxY } = getKenBurnsTransform(
     slice.scene.cameraMotion,
     progress,
@@ -1555,10 +1580,10 @@ function renderMotionCommercialFrame(
   if (activeSliceIdx > 0 && localTime < CROSSFADE_SEC) {
     const prevSlice = timeline[activeSliceIdx - 1];
     const mix = easeInOutCubic(localTime / CROSSFADE_SEC);
-    renderSceneVisualLayer(ctx, prevSlice, width, height, t, visualTheme, 1 - mix);
-    renderSceneVisualLayer(ctx, activeSlice, width, height, t, visualTheme, mix);
+    renderSceneVisualLayer(ctx, prevSlice, width, height, t, visualTheme, 1 - mix, product);
+    renderSceneVisualLayer(ctx, activeSlice, width, height, t, visualTheme, mix, product);
   } else {
-    renderSceneVisualLayer(ctx, activeSlice, width, height, t, visualTheme, 1);
+    renderSceneVisualLayer(ctx, activeSlice, width, height, t, visualTheme, 1, product);
   }
 
   // Readability Top & Bottom Scrims
