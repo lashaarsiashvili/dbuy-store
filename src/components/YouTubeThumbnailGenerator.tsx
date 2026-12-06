@@ -5,7 +5,7 @@ import { Sparkles, Download, RefreshCw, Check, Image as ImageIcon } from 'lucide
 import { CachedImage } from './CachedImage';
 import {
   buildTwoLineHookHeadline,
-  extractProductCutout,
+  isPlaceholderOrInvalidImageUrl,
   render1080x19203dStageScene,
 } from '../utils/product3dStageRenderer';
 
@@ -218,7 +218,9 @@ export async function renderHighCtrProductCover(params: {
     ]);
   }
 
-  const imageUrl = product.image || product.images?.[0];
+  const imageUrl = [product.image, ...(product.images || [])].find(
+    (u) => Boolean(u) && !isPlaceholderOrInvalidImageUrl(u)
+  );
   if (!imageUrl) {
     throw new Error('Original product image is missing. Cannot render cover without a product photo.');
   }
@@ -228,8 +230,9 @@ export async function renderHighCtrProductCover(params: {
   }
 
   if (!isLandscape) {
-    const cutoutCanvas = await extractProductCutout(productImg);
-    const [h1, h2] = buildTwoLineHookHeadline(product, params.customHeadline);
+    const resolvedInputHeadline =
+      params.customHeadline || (!params.skipAiPlan && geminiHeadline !== 'GAME CHANGER!' ? geminiHeadline : undefined);
+    const [h1, h2] = buildTwoLineHookHeadline(product, resolvedInputHeadline);
     const resolvedHeadline = h2 ? `${h1} / ${h2}` : h1;
     const hasDiscount = op > p && p > 0;
     const resolvedBadge = hasDiscount
@@ -241,11 +244,11 @@ export async function renderHighCtrProductCover(params: {
       width,
       height,
       product,
-      cutoutCanvas,
+      productImg,
       {
         progress: 0.5,
         isStaticCover: true,
-        customHeadline: params.customHeadline,
+        customHeadline: resolvedInputHeadline,
         customBadge: params.customBadge,
       },
       true
@@ -256,7 +259,7 @@ export async function renderHighCtrProductCover(params: {
       headline: resolvedHeadline,
       subheadline: geminiSub,
       badge: resolvedBadge,
-      modelUsed: 'Built-in 3D Stage Engine',
+      modelUsed: 'DBuy 1080×1920 Studio Engine',
       aspectRatio,
     };
   }
@@ -707,7 +710,7 @@ export const YouTubeThumbnailGenerator: React.FC<YouTubeThumbnailGeneratorProps>
                 </span>
               </h2>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                9:16 Shorts Safe Zones (bottom 25% & right 18% kept clear) or 16:9 YouTube (1280×720).
+                1080×1920 Clean Studio Stage Cover or 16:9 YouTube (1280×720).
               </p>
             </div>
           </div>
@@ -867,7 +870,7 @@ export const YouTubeThumbnailGenerator: React.FC<YouTubeThumbnailGeneratorProps>
             <h3 className="text-xs font-bold text-white uppercase tracking-wider flex items-center justify-between">
               <span>Cover Preview</span>
               <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">
-                {aspectRatio === '9:16' ? '1080×1920 Safe Zones' : '1280×720 HD'}
+                {aspectRatio === '9:16' ? '1080×1920 Studio Stage' : '1280×720 HD'}
               </span>
             </h3>
 

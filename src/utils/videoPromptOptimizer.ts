@@ -663,6 +663,24 @@ export function getVoiceStylePrompt(
 }
 
 /**
+ * Formats DBuy branding and domain strictly for TTS audio pronunciation so AI voices
+ * pronounce it clearly as "Dee-Buy Store" / "www.d-buy-store.com" instead of "Dee-byoo-store",
+ * while keeping all visual on-screen copy and subtitles as "DBuy Store" / "www.dbuystore.com".
+ */
+export function formatTextForTtsPronunciation(rawText: string): string {
+  if (!rawText || typeof rawText !== 'string') return '';
+  return rawText
+    .replace(/\bhttps?:\/\/(?:www\.)?dbuystore\.com\b/gi, 'www.d-buy-store.com')
+    .replace(/\bwww\.dbuystore\.com\b/gi, 'www.d-buy-store.com')
+    .replace(/\bdbuystore\.com\b/gi, 'd-buy-store.com')
+    .replace(/\bdbuy\.store\b/gi, 'd-buy dot store')
+    .replace(/@dbuystore\b/gi, 'at Dee-Buy Store')
+    .replace(/\bdbuy\s+store\b/gi, 'Dee-Buy Store')
+    .replace(/\bdbuystore\b/gi, 'Dee-Buy Store')
+    .replace(/\bdbuy\b/gi, 'Dee-Buy');
+}
+
+/**
  * Separates the spoken script cleanly from TTS metadata so meta-instructions,
  * accents, or style descriptions are NEVER embedded into the spoken text payload.
  */
@@ -672,8 +690,9 @@ export function buildEnglishTtsPrompt(
   accent: CommercialVoiceAccent
 ): { voiceName: string; styleInstruction: string; promptText: string } {
   const spokenOnly = sanitizeSpokenVoiceoverScript(script);
+  const phoneticText = formatTextForTtsPronunciation(spokenOnly);
   const { voiceName, styleInstruction } = getVoiceStylePrompt(tone, accent);
-  return { voiceName, styleInstruction, promptText: spokenOnly };
+  return { voiceName, styleInstruction, promptText: phoneticText };
 }
 
 /**

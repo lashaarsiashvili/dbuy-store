@@ -15,6 +15,7 @@ import {
 import {
   DBUY_INTRO_DURATION_SEC,
   DBUY_OUTRO_DURATION_SEC,
+  drawCenteredSubscribeCtaButton,
   drawVectorSocialIcon,
   extractProductCutout,
   isPlaceholderOrInvalidImageUrl,
@@ -712,86 +713,74 @@ function renderDBuyBrandedOutroCard(
   ctx.save();
   ctx.globalAlpha = clamp(alpha, 0, 1);
 
-  const bgGrad = ctx.createLinearGradient(0, 0, width * 0.4, height);
-  bgGrad.addColorStop(0, '#050B18');
-  bgGrad.addColorStop(0.5, '#0B162C');
-  bgGrad.addColorStop(1, '#040812');
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
+  bgGrad.addColorStop(0, '#101827');
+  bgGrad.addColorStop(0.55, '#0B1120');
+  bgGrad.addColorStop(1, '#060911');
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  const auraRadius = Math.max(width, height) * 0.52;
+  const auraRadius = Math.max(width, height) * 0.54;
   const auraGrad = ctx.createRadialGradient(
     width / 2,
     height * 0.36,
-    18,
+    24,
     width / 2,
     height * 0.36,
     auraRadius
   );
-  auraGrad.addColorStop(0, `rgba(13, 146, 255, ${0.26 + pulse * 0.06})`);
-  auraGrad.addColorStop(0.45, 'rgba(0, 102, 255, 0.09)');
-  auraGrad.addColorStop(1, 'rgba(5, 11, 24, 0)');
+  auraGrad.addColorStop(0, 'rgba(148, 163, 184, 0.13)');
+  auraGrad.addColorStop(0.5, 'rgba(30, 41, 59, 0.06)');
+  auraGrad.addColorStop(1, 'rgba(6, 9, 17, 0)');
   ctx.fillStyle = auraGrad;
   ctx.fillRect(0, 0, width, height);
 
   const cx = width / 2;
-  const cy = height * 0.34;
-  const bagSize = 92;
-  const logoSlideY = (1 - enter) * 24;
+  const cy = height * 0.285;
+  const bagSize = 90;
+  const logoSlideY = (1 - enter) * 20;
   const logoScale = 0.88 + enter * 0.12;
 
   ctx.save();
-  ctx.translate(cx, cy - 82 + logoSlideY);
+  ctx.translate(cx, cy - 80 + logoSlideY);
   ctx.scale(logoScale, logoScale);
-  const bagGlow = ctx.createRadialGradient(0, 0, 10, 0, 0, bagSize * 0.9);
-  bagGlow.addColorStop(0, 'rgba(25, 181, 254, 0.34)');
-  bagGlow.addColorStop(1, 'rgba(25, 181, 254, 0)');
-  ctx.fillStyle = bagGlow;
-  ctx.beginPath();
-  ctx.arc(0, 0, bagSize * 0.9, 0, Math.PI * 2);
-  ctx.fill();
   drawOfficialDBuyBagLogo(ctx, 0, 0, bagSize);
   ctx.restore();
 
   ctx.save();
   ctx.globalAlpha = clamp(alpha * enter, 0, 1);
-  const titleY = cy - 4 + (1 - enter) * 18;
-  ctx.font = '900 54px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  const titleY = cy - 8 + (1 - enter) * 16;
+  ctx.font = '900 50px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
   ctx.fillStyle = '#FFFFFF';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('DBUY Store', cx, titleY);
 
   ctx.globalAlpha = clamp(alpha * subEnter, 0, 1);
-  const promptY = titleY + 46 + (1 - subEnter) * 12;
-  ctx.font = '700 24px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  ctx.fillStyle = '#93C5FD';
-  ctx.fillText('Subscribe & Follow for More!', cx, promptY);
+  const promptY = titleY + 42 + (1 - subEnter) * 10;
+  ctx.font = '600 21px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  ctx.fillStyle = '#CBD5E1';
+  ctx.fillText('Shop Worldwide · Official Store Collection', cx, promptY);
   ctx.restore();
 
   const cleanPrice = sanitizeCommercialCopy(priceBannerText);
   const urlText = 'www.dbuystore.com';
   ctx.save();
   ctx.globalAlpha = clamp(alpha * ctaEnter, 0, 1);
-  ctx.font = '900 30px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-  const urlW = ctx.measureText(urlText).width + 76;
-  const urlH = 62;
-  const urlY = cy + 78 + (1 - ctaEnter) * 16;
+  ctx.font = '800 26px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  const urlW = ctx.measureText(urlText).width + 72;
+  const urlH = 54;
+  const urlY = cy + 56 + (1 - ctaEnter) * 14;
 
-  const pillGrad = ctx.createLinearGradient(cx - urlW / 2, urlY, cx + urlW / 2, urlY + urlH);
-  pillGrad.addColorStop(0, '#0066FF');
-  pillGrad.addColorStop(0.55, '#0D92FF');
-  pillGrad.addColorStop(1, '#19B5FE');
-
-  ctx.shadowColor = 'rgba(13, 146, 255, 0.45)';
-  ctx.shadowBlur = 24;
-  ctx.fillStyle = pillGrad;
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+  ctx.shadowBlur = 22;
+  ctx.fillStyle = 'rgba(17, 24, 39, 0.92)';
   drawRoundedRect(ctx, cx - urlW / 2, urlY, urlW, urlH, urlH / 2);
   ctx.fill();
   ctx.shadowBlur = 0;
 
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.35)';
-  ctx.lineWidth = 1.5;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+  ctx.lineWidth = 1.6;
   ctx.stroke();
 
   ctx.fillStyle = '#FFFFFF';
@@ -799,10 +788,26 @@ function renderDBuyBrandedOutroCard(
   ctx.textBaseline = 'middle';
   ctx.fillText(urlText, cx, urlY + urlH / 2 + 1);
 
+  const ctaBtnY = urlY + urlH + 40;
+  const ctaBtnH = 48;
+  drawCenteredSubscribeCtaButton(
+    ctx,
+    cx,
+    ctaBtnY,
+    'SUBSCRIBE FOR MORE DEALS',
+    18,
+    Math.min(width * 0.72, 540),
+    ctaBtnH,
+    1 + pulse * 0.025,
+    true
+  );
+
   if (cleanPrice) {
-    ctx.font = '800 18px Inter, sans-serif';
+    ctx.font = '700 16px Inter, sans-serif';
     ctx.fillStyle = '#FDE047';
-    ctx.fillText(cleanPrice, cx, urlY + urlH + 22);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(cleanPrice, cx, ctaBtnY + ctaBtnH / 2 + 20);
   }
   ctx.restore();
 
@@ -812,44 +817,44 @@ function renderDBuyBrandedOutroCard(
     handle: string;
     border: string;
   }> = [
-    { platform: 'youtube', label: 'YouTube', handle: '@DbuyStore', border: 'rgba(239, 68, 68, 0.55)' },
-    { platform: 'tiktok', label: 'TikTok', handle: '@dbuy.store', border: 'rgba(45, 212, 191, 0.55)' },
-    { platform: 'instagram', label: 'Instagram', handle: '@dbuy.store', border: 'rgba(236, 72, 153, 0.55)' },
-    { platform: 'facebook', label: 'Facebook', handle: 'DbuyStore', border: 'rgba(59, 130, 246, 0.55)' },
+    { platform: 'youtube', label: 'YouTube', handle: '@DbuyStore', border: 'rgba(239, 68, 68, 0.5)' },
+    { platform: 'tiktok', label: 'TikTok', handle: '@dbuy.store', border: 'rgba(255, 255, 255, 0.22)' },
+    { platform: 'instagram', label: 'Instagram', handle: '@dbuy.store', border: 'rgba(255, 255, 255, 0.22)' },
+    { platform: 'facebook', label: 'Facebook', handle: 'DbuyStore', border: 'rgba(255, 255, 255, 0.22)' },
   ];
-  const cardW = 228;
-  const cardH = 74;
-  const gap = 18;
+  const cardW = 224;
+  const cardH = 70;
+  const gap = 16;
   const startX = cx - (platforms.length * cardW + (platforms.length - 1) * gap) / 2;
-  const rowY = urlY + urlH + (cleanPrice ? 44 : 30);
+  const rowY = ctaBtnY + (cleanPrice ? 58 : 42);
 
   platforms.forEach((item, idx) => {
     const itemAlpha = clamp(alpha * easeOutCubic(clamp((outroTimeSec - 0.32 - idx * 0.08) / 0.35, 0, 1)), 0, 1);
     const x = startX + idx * (cardW + gap);
     ctx.save();
     ctx.globalAlpha = itemAlpha;
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillStyle = 'rgba(17, 24, 39, 0.88)';
     drawRoundedRect(ctx, x, rowY, cardW, cardH, 16);
     ctx.fill();
     ctx.strokeStyle = item.border;
-    ctx.lineWidth = 1.6;
+    ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    drawVectorSocialIcon(ctx, item.platform, x + 32, rowY + cardH / 2, 34);
+    drawVectorSocialIcon(ctx, item.platform, x + 32, rowY + cardH / 2, 32);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.font = '700 13px Inter, sans-serif';
+    ctx.font = '700 12px Inter, sans-serif';
     ctx.fillStyle = '#94A3B8';
-    ctx.fillText(item.label.toUpperCase(), x + 58, rowY + cardH * 0.34);
-    ctx.font = '800 18px Inter, sans-serif';
+    ctx.fillText(item.label.toUpperCase(), x + 56, rowY + cardH * 0.34);
+    ctx.font = '800 17px Inter, sans-serif';
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(item.handle, x + 58, rowY + cardH * 0.67);
+    ctx.fillText(item.handle, x + 56, rowY + cardH * 0.67);
     ctx.restore();
   });
 
   const fadeOut = clamp((outroDurationSec - outroTimeSec) / 0.22, 0, 1);
   if (fadeOut < 1) {
-    ctx.fillStyle = `rgba(4, 8, 18, ${(1 - fadeOut) * 0.45})`;
+    ctx.fillStyle = `rgba(6, 9, 17, ${(1 - fadeOut) * 0.45})`;
     ctx.fillRect(0, 0, width, height);
   }
 
@@ -927,23 +932,23 @@ function renderVeoFrameOverlays(
   const safeMaxW = safeRightX - padX;
 
   // Subtle top & bottom readability scrims (never obscuring center product!)
-  const topScrimH = isLandscape ? 92 : 128;
+  const topScrimH = isLandscape ? 92 : Math.round(height * 0.22);
   const topScrim = ctx.createLinearGradient(0, 0, 0, topScrimH);
-  topScrim.addColorStop(0, 'rgba(4, 8, 18, 0.56)');
-  topScrim.addColorStop(1, 'rgba(4, 8, 18, 0)');
+  topScrim.addColorStop(0, 'rgba(6, 9, 17, 0.62)');
+  topScrim.addColorStop(1, 'rgba(6, 9, 17, 0)');
   ctx.fillStyle = topScrim;
   ctx.fillRect(0, 0, width, topScrimH);
 
   const bottomScrimH = isLandscape ? 200 : Math.round(height * 0.36);
   const bottomScrim = ctx.createLinearGradient(0, height - bottomScrimH, 0, height);
-  bottomScrim.addColorStop(0, 'rgba(4, 8, 18, 0)');
-  bottomScrim.addColorStop(0.45, 'rgba(4, 8, 18, 0.5)');
-  bottomScrim.addColorStop(1, 'rgba(4, 8, 18, 0.82)');
+  bottomScrim.addColorStop(0, 'rgba(6, 9, 17, 0)');
+  bottomScrim.addColorStop(0.45, 'rgba(6, 9, 17, 0.5)');
+  bottomScrim.addColorStop(1, 'rgba(6, 9, 17, 0.82)');
   ctx.fillStyle = bottomScrim;
   ctx.fillRect(0, height - bottomScrimH, width, bottomScrimH);
 
-  // Subtle Top-Left Official DBuy Mini Brand Mark
-  const topY = isLandscape ? 38 : 52;
+  // Subtle Top-Left Official DBuy Mini Brand Mark (>= 12% top safe zone on 9:16)
+  const topY = isLandscape ? 38 : Math.round(height * 0.135);
   ctx.save();
   drawOfficialDBuyBagLogo(ctx, padX + 16, topY, 32);
   ctx.font = `800 ${isLandscape ? 18 : 20}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
@@ -1707,10 +1712,11 @@ export async function wrapVideoClipWithDbuyIntroAndOutro(
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.font = `700 ${aspectRatio === '9:16' ? 18 : 15}px Inter, sans-serif`;
-          ctx.fillStyle = 'rgba(241, 245, 249, 0.88)';
+          ctx.fillStyle = 'rgba(241, 245, 249, 0.9)';
           ctx.shadowColor = 'rgba(2, 6, 16, 0.85)';
           ctx.shadowBlur = 10;
-          ctx.fillText('www.dbuystore.com', width / 2, height - (aspectRatio === '9:16' ? 110 : 34));
+          const webY = aspectRatio === '9:16' ? Math.round(height * 0.81) : height - 34;
+          ctx.fillText('www.dbuystore.com', width / 2, webY);
           ctx.restore();
         }
       } else {

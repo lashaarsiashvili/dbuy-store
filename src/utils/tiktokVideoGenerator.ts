@@ -36,6 +36,7 @@ import {
   MANDATORY_STYLE_MODIFIERS,
   normalizeMotionStyle,
   optimizeCommercialVisualPrompt,
+  formatTextForTtsPronunciation,
   sanitizeCommercialCopy,
   sanitizeSpokenVoiceoverScript,
   SUBSCRIBE_CTA_VOICEOVER,
@@ -208,7 +209,7 @@ export async function generateCommercialVoiceover(params: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      script: sanitizeSpokenVoiceoverScript(params.script),
+      script: formatTextForTtsPronunciation(sanitizeSpokenVoiceoverScript(params.script)),
       voiceTone: params.voiceTone,
       accent: params.accent,
     }),
@@ -308,7 +309,8 @@ export function speakWithBrowserSpeechSynthesis(params: {
   stopBrowserSpeechSynthesis();
 
   const startSpeaking = () => {
-    const utterance = new SpeechSynthesisUtterance(cleaned);
+    const phoneticText = formatTextForTtsPronunciation(cleaned);
+    const utterance = new SpeechSynthesisUtterance(phoneticText);
     utterance.lang = params.accent === 'uk' ? 'en-GB' : 'en-US';
     const selectedVoice = pickBestEnglishVoice(params.accent);
     if (selectedVoice) {
@@ -414,7 +416,8 @@ export function speakCommercialScenesWithBoundarySync(options: SpeakScenesSyncOp
       return;
     }
 
-    const utterance = new SpeechSynthesisUtterance(rawText);
+    const phoneticText = formatTextForTtsPronunciation(rawText);
+    const utterance = new SpeechSynthesisUtterance(phoneticText);
     activeUtterance = utterance;
     utterance.lang = options.accent === 'uk' ? 'en-GB' : 'en-US';
     const selectedVoice = pickBestEnglishVoice(options.accent);
@@ -1480,85 +1483,122 @@ function renderSceneVisualLayer(
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
 
-  // 1. Distraction-Free Soft Commercial Studio Cyclorama Backdrop
-  const bgGrad = ctx.createLinearGradient(0, 0, width * 0.35, height);
+  // 1. Sleek Minimalist Charcoal / Midnight Navy Backdrop
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
   if (visualTheme === 'lifestyle_home') {
-    bgGrad.addColorStop(0, '#0C1424');
-    bgGrad.addColorStop(0.58, '#17223B');
-    bgGrad.addColorStop(1, '#060A14');
-  } else if (visualTheme === 'minimalist_studio') {
-    bgGrad.addColorStop(0, '#091122');
-    bgGrad.addColorStop(0.6, '#142038');
-    bgGrad.addColorStop(1, '#060B16');
+    bgGrad.addColorStop(0, '#14151F');
+    bgGrad.addColorStop(0.55, '#111827');
+    bgGrad.addColorStop(1, '#060911');
   } else {
-    bgGrad.addColorStop(0, '#0A101D');
-    bgGrad.addColorStop(0.55, '#121B2E');
-    bgGrad.addColorStop(1, '#060A12');
+    bgGrad.addColorStop(0, '#101827');
+    bgGrad.addColorStop(0.55, '#0B1221');
+    bgGrad.addColorStop(1, '#060911');
   }
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Soft overhead studio key-light with gentle parallax drift (zero 2D background collage)
+  // Soft understated studio radial ambient lighting
   ctx.save();
-  const orbX = width * (0.5 + bgParallaxX * 0.45);
-  const orbY = height * (0.34 + bgParallaxY * 0.35);
-  const orbGrad = ctx.createRadialGradient(orbX, orbY, 20, orbX, orbY, Math.max(width, height) * 0.62);
-  orbGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.24)`);
-  orbGrad.addColorStop(0.55, 'rgba(148, 163, 184, 0.08)');
-  orbGrad.addColorStop(1, 'rgba(6, 10, 18, 0)');
+  const orbX = width * (0.5 + bgParallaxX * 0.25);
+  const orbY = height * (0.42 + bgParallaxY * 0.2);
+  const orbGrad = ctx.createRadialGradient(orbX, orbY, 24, orbX, orbY, Math.max(width, height) * 0.56);
+  orbGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.12)`);
+  orbGrad.addColorStop(0.55, 'rgba(30, 41, 59, 0.08)');
+  orbGrad.addColorStop(1, 'rgba(6, 9, 17, 0)');
   ctx.fillStyle = orbGrad;
   ctx.fillRect(0, 0, width, height);
   ctx.restore();
 
-  // 2. Floating Borderless 3D Isolated Product Presentation (Zero 2D Picture Frames or White Boxes)
-  const stageTop = isLandscape ? 72 : 132;
-  const stageBottom = height - (isLandscape ? 190 : 350);
-  const stageH = Math.max(260, stageBottom - stageTop);
-  const stageW = isLandscape ? Math.round(width * 0.54) : width - 68;
-  const baseStageX = isLandscape ? width - stageW - 56 : (width - stageW) / 2;
-  const stageX = baseStageX + panX * 18;
-  const stageY = stageTop + panY * 12;
+  // 2. Modern Minimalist Rounded Product Card with Soft Drop Shadow & Ken Burns Zoom/Pan
+  const stageTop = isLandscape ? 68 : Math.round(height * 0.14);
+  const stageBottom = height - (isLandscape ? 190 : Math.round(height * 0.22));
+  const maxBoxH = Math.max(240, stageBottom - stageTop);
+  const maxBoxW = isLandscape ? Math.round(width * 0.48) : width - 96;
 
-  const floatY = Math.sin(globalTimeSec * 1.4 + slice.index) * 8;
-  const yawTilt = 0.86 + Math.abs(Math.cos(globalTimeSec * 0.8 + slice.index)) * 0.14;
+  const photo = img;
+  const sw = photo.naturalWidth || photo.width || 400;
+  const sh = photo.naturalHeight || photo.height || 400;
+  const rawAspect = sw / Math.max(1, sh);
+  const clampedAspect = clamp(rawAspect, 0.72, 1.65);
 
-  // Soft studio floor contact shadow
+  let cardW = maxBoxW;
+  let cardH = cardW / clampedAspect;
+  if (cardH > maxBoxH) {
+    cardH = maxBoxH;
+    cardW = cardH * clampedAspect;
+  }
+  cardW = Math.max(maxBoxW * 0.68, cardW);
+  cardH = Math.max(maxBoxH * 0.68, cardH);
+
+  const cardCx = isLandscape ? width - cardW / 2 - 56 : width / 2;
+  const cardCy = stageTop + maxBoxH / 2 + Math.sin(globalTimeSec * 1.2 + slice.index) * 4;
+  const radius = isLandscape ? 24 : 28;
+  const left = -cardW / 2;
+  const top = -cardH / 2;
+
   ctx.save();
-  const shadowX = stageX + stageW / 2 - panX * 10;
-  const shadowY = stageY + stageH - 12 + floatY * 0.25;
-  const shadowGrad = ctx.createRadialGradient(
-    shadowX,
-    shadowY,
-    10,
-    shadowX,
-    shadowY,
-    stageW * 0.44
-  );
-  shadowGrad.addColorStop(0, 'rgba(2, 6, 18, 0.72)');
-  shadowGrad.addColorStop(1, 'rgba(2, 6, 18, 0)');
-  ctx.fillStyle = shadowGrad;
-  ctx.beginPath();
-  ctx.ellipse(shadowX, shadowY, stageW * 0.42, 26, 0, 0, Math.PI * 2);
+  ctx.translate(cardCx, cardCy);
+
+  // Soft natural drop shadow
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.54)';
+  ctx.shadowBlur = 36;
+  ctx.shadowOffsetY = 18;
+  ctx.fillStyle = '#0F172A';
+  drawRoundedRect(ctx, left, top, cardW, cardH, radius);
   ctx.fill();
   ctx.restore();
 
-  // Draw floating isolated product cutout directly onto the 3D studio stage
+  // Clip photo to rounded card & animate via smooth Ken Burns zoom/pan
   ctx.save();
-  ctx.translate(stageX + stageW / 2, stageY + stageH / 2 + floatY);
-  ctx.scale(yawTilt, 1);
-  ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.45)`;
-  ctx.shadowBlur = 28;
-  drawContainCutout(
-    ctx,
-    cutoutSource || img,
-    -stageW / 2,
-    -stageH / 2,
-    stageW,
-    stageH,
-    zoom,
-    panX * 22,
-    panY * 15
-  );
+  drawRoundedRect(ctx, left, top, cardW, cardH, radius);
+  ctx.clip();
+  ctx.fillStyle = '#0F172A';
+  ctx.fillRect(left, top, cardW, cardH);
+
+  const cardAspect = cardW / Math.max(1, cardH);
+  const ratioDiff = Math.max(rawAspect / cardAspect, cardAspect / rawAspect);
+  const kbZoom = Math.max(1.02, zoom);
+  const kbPx = panX * 14;
+  const kbPy = panY * 10;
+
+  if (ratioDiff <= 1.25) {
+    const coverScale = Math.max(cardW / sw, cardH / sh) * kbZoom;
+    const dw = sw * coverScale;
+    const dh = sh * coverScale;
+    ctx.drawImage(photo, -dw / 2 + kbPx, -dh / 2 + kbPy, dw, dh);
+  } else {
+    const bgScale = Math.max(cardW / sw, cardH / sh) * 1.15;
+    const bw = sw * bgScale;
+    const bh = sh * bgScale;
+    ctx.save();
+    ctx.globalAlpha = 0.34;
+    try {
+      ctx.filter = 'blur(16px)';
+    } catch {
+      // Ignore if blur unsupported
+    }
+    ctx.drawImage(photo, -bw / 2, -bh / 2, bw, bh);
+    ctx.restore();
+
+    const containScale = Math.min(cardW / sw, cardH / sh) * (0.95 * kbZoom);
+    const dw = sw * containScale;
+    const dh = sh * containScale;
+    ctx.save();
+    drawRoundedRect(ctx, -dw / 2 + kbPx * 0.5, -dh / 2 + kbPy * 0.5, dw, dh, 14);
+    ctx.clip();
+    ctx.drawImage(photo, -dw / 2 + kbPx * 0.5, -dh / 2 + kbPy * 0.5, dw, dh);
+    ctx.restore();
+  }
+
+  ctx.restore();
+
+  // Thin subtle border
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.lineWidth = 1.5;
+  drawRoundedRect(ctx, left, top, cardW, cardH, radius);
+  ctx.stroke();
+
   ctx.restore();
 
   ctx.restore();
@@ -1596,43 +1636,27 @@ function renderMotionCommercialFrame(
   const sceneProgress = clamp(localTime / Math.max(0.01, activeSlice.durationSec), 0, 1);
 
   if (!isLandscape && width === 1080 && height === 1920) {
-    const focusModes: ShowcaseFocusMode[] = [
-      'orbit_360',
-      'texture_macro',
-      'hardware_zipper',
-      timeline.length > 1 ? 'interior_angle' : 'orbit_360',
-    ];
-    const focusMode = focusModes[activeSliceIdx % focusModes.length];
     const prevSlice =
       activeSliceIdx > 0 && localTime < CROSSFADE_SEC ? timeline[activeSliceIdx - 1] : null;
     const mix = prevSlice ? easeInOutCubic(localTime / CROSSFADE_SEC) : 0;
-    const activeCutout = activeSlice.frame.cutoutCanvas || activeSlice.frame.img;
-    const prevCutout = prevSlice ? prevSlice.frame.cutoutCanvas || prevSlice.frame.img : null;
-    const zoomBoost =
-      focusMode === 'texture_macro' || focusMode === 'hardware_zipper'
-        ? Math.sin(sceneProgress * Math.PI) * 0.45
-        : 0;
+    const activePhoto = activeSlice.frame.img;
+    const prevPhoto = prevSlice ? prevSlice.frame.img : null;
 
     render1080x19203dStageScene(
       ctx,
       width,
       height,
       product,
-      prevCutout || activeCutout,
+      prevPhoto || activePhoto,
       {
         progress: sceneProgress,
         globalTimeSec: t,
         totalDurationSec: totalDuration,
         isStaticCover: false,
-        nextCutout: prevCutout ? activeCutout : null,
-        cutoutTransition: prevCutout ? mix : 0,
-        rawProductImage: activeCutout,
-        webglSession,
-        webglAngleIndex: activeSlice.index,
-        webglNextAngleIndex: prevSlice ? prevSlice.index : undefined,
-        webglAngleBlend: prevSlice ? mix : 0,
-        webglFocusMode: focusMode,
-        webglZoomBoost: zoomBoost,
+        calloutBadge: activeSlice.scene.calloutBadge || activeSlice.scene.headline,
+        nextCutout: prevPhoto ? activePhoto : null,
+        cutoutTransition: prevPhoto ? mix : 0,
+        rawProductImage: activePhoto,
       },
       activeSlice.scene.role === 'cta' || t >= Math.max(0, totalDuration - DBUY_OUTRO_DURATION_SEC)
     );
@@ -2238,14 +2262,7 @@ export async function generateTikTokPromoVideo(
     throw new Error('Failed to initialize 2D rendering context.');
   }
 
-  let webglSession: Product3dStudioSession | null = null;
-  if (aspectRatio === '9:16' && width === 1080 && height === 1920) {
-    webglSession = createProduct3dStudioSession(
-      analyzedFrames.map((f) => (f.cutoutCanvas || f.img) as HTMLCanvasElement),
-      width,
-      height
-    );
-  }
+  const webglSession: Product3dStudioSession | null = null;
 
   const drawFrameAt = (timeSec: number) => {
     renderMotionCommercialFrame(

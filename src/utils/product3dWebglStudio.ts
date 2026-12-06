@@ -602,10 +602,10 @@ export function drawIntroTypographyOverlay(
   // Bold Brand Lockup: "DBUY" (white) + "STORE" (amber gold)
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.shadowColor = 'rgba(56, 189, 248, 0.65)';
-  ctx.shadowBlur = 28;
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+  ctx.shadowBlur = 22;
 
-  ctx.font = '900 104px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+  ctx.font = '900 100px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
   const leftWord = 'DBUY ';
   const rightWord = 'STORE';
   const leftW = ctx.measureText(leftWord).width;
@@ -614,55 +614,57 @@ export function drawIntroTypographyOverlay(
 
   ctx.textAlign = 'left';
   ctx.fillStyle = '#FFFFFF';
-  ctx.fillText(leftWord, startX, -62);
+  ctx.fillText(leftWord, startX, -58);
   ctx.fillStyle = '#F59E0B';
-  ctx.fillText(rightWord, startX + leftW, -62);
+  ctx.fillText(rightWord, startX + leftW, -58);
 
-  // Sleek Glowing 3D Domain Pill: "www.dbuystore.com"
+  // Sleek Minimalist Domain Pill: "www.dbuystore.com"
   ctx.shadowBlur = 0;
   const domainText = 'www.dbuystore.com';
-  ctx.font = '800 44px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
-  const domW = Math.max(580, ctx.measureText(domainText).width + 96);
-  const pillH = 92;
-  const pillY = 36;
+  ctx.font = '700 40px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+  const domW = Math.max(540, ctx.measureText(domainText).width + 96);
+  const pillH = 84;
+  const pillY = 38;
 
   const pillGrad = ctx.createLinearGradient(-domW / 2, pillY - pillH / 2, domW / 2, pillY + pillH / 2);
-  pillGrad.addColorStop(0, 'rgba(15, 23, 42, 0.92)');
-  pillGrad.addColorStop(1, 'rgba(22, 36, 68, 0.94)');
-  ctx.shadowColor = 'rgba(56, 189, 248, 0.55)';
-  ctx.shadowBlur = 24;
+  pillGrad.addColorStop(0, 'rgba(17, 24, 39, 0.92)');
+  pillGrad.addColorStop(1, 'rgba(15, 23, 42, 0.96)');
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.5)';
+  ctx.shadowBlur = 28;
+  ctx.shadowOffsetY = 10;
   ctx.fillStyle = pillGrad;
   ctx.beginPath();
-  ctx.roundRect(-domW / 2, pillY - pillH / 2, domW, pillH, 46);
+  ctx.roundRect(-domW / 2, pillY - pillH / 2, domW, pillH, 42);
   ctx.fill();
   ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
 
-  // Sweep reflection highlight across pill
+  // Subtle sweep sheen highlight across pill
   const sweepX = -domW / 2 + ((p * 1.45) % 1.45) * domW;
   ctx.save();
   ctx.clip();
   const shine = ctx.createLinearGradient(sweepX - 70, 0, sweepX + 70, 0);
   shine.addColorStop(0, 'rgba(255,255,255,0)');
-  shine.addColorStop(0.5, 'rgba(255,255,255,0.22)');
+  shine.addColorStop(0.5, 'rgba(255,255,255,0.14)');
   shine.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = shine;
   ctx.fillRect(-domW / 2, pillY - pillH / 2, domW, pillH);
   ctx.restore();
 
-  ctx.strokeStyle = '#38BDF8';
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.roundRect(-domW / 2, pillY - pillH / 2, domW, pillH, 46);
+  ctx.roundRect(-domW / 2, pillY - pillH / 2, domW, pillH, 42);
   ctx.stroke();
 
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#E0F2FE';
+  ctx.fillStyle = '#F8FAFC';
   ctx.fillText(domainText, 0, pillY + 2);
 
   // Subtle eyebrow subtitle above
-  ctx.font = '700 24px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
-  ctx.fillStyle = 'rgba(186, 230, 253, 0.92)';
-  ctx.fillText('OFFICIAL 3D STUDIO SHOWCASE', 0, -148);
+  ctx.font = '700 22px Inter, -apple-system, BlinkMacSystemFont, sans-serif';
+  ctx.fillStyle = 'rgba(203, 213, 225, 0.85)';
+  ctx.fillText('OFFICIAL STORE COLLECTION', 0, -142);
 
   ctx.restore();
 }

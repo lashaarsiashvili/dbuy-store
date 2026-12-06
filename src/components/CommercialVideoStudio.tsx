@@ -1157,7 +1157,7 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
               className="mt-0.5 rounded border-slate-600 bg-slate-900 text-cyan-500 focus:ring-cyan-500"
             />
             <span className="leading-snug">
-              Include 2s 3D Brand Intro + {DBUY_OUTRO_DURATION_SEC}s Social Follow Outro (
+              Include 2s Brand Intro + {DBUY_OUTRO_DURATION_SEC}s Social Follow Outro (
               <code className="text-slate-300">www.dbuystore.com</code>)
             </span>
           </label>

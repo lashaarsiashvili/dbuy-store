@@ -12,6 +12,7 @@ import {
   normalizeMotionStyle,
   sanitizeCommercialCopy,
   sanitizeSpokenVoiceoverScript,
+  formatTextForTtsPronunciation,
   countWords,
   CommercialVoiceTone,
   CommercialVoiceAccent,
@@ -27,6 +28,7 @@ import {
 import {
   DBUY_INTRO_DURATION_SEC,
   DBUY_OUTRO_DURATION_SEC,
+  drawCenteredSubscribeCtaButton,
   drawVectorSocialIcon,
   extractProductCutout,
   filterAndRankCleanProductUrls,
@@ -555,31 +557,31 @@ function renderDynamicStudioBackground(
   const beatPhase = (t * (bpm / 60)) % 1;
   const beatPulse = Math.pow(1 - beatPhase, 3);
 
-  // Layer 1: Rich Base Studio Gradient matched to visual theme
-  const baseGrad = ctx.createLinearGradient(0, 0, width * 0.35, height);
+  // Layer 1: Sleek Minimalist Charcoal / Midnight Navy Gradient
+  const baseGrad = ctx.createLinearGradient(0, 0, width * 0.28, height);
   if (visualTheme === 'lifestyle_home') {
-    baseGrad.addColorStop(0, '#17141F');
-    baseGrad.addColorStop(0.5, '#1F1B2C');
-    baseGrad.addColorStop(1, '#0D0C14');
+    baseGrad.addColorStop(0, '#14151F');
+    baseGrad.addColorStop(0.55, '#111827');
+    baseGrad.addColorStop(1, '#070A12');
   } else if (visualTheme === 'minimalist_studio') {
-    baseGrad.addColorStop(0, '#0B1325');
-    baseGrad.addColorStop(0.5, '#13203A');
-    baseGrad.addColorStop(1, '#070C17');
+    baseGrad.addColorStop(0, '#111827');
+    baseGrad.addColorStop(0.55, '#0D1526');
+    baseGrad.addColorStop(1, '#060911');
   } else {
-    baseGrad.addColorStop(0, '#040814');
-    baseGrad.addColorStop(0.5, '#091224');
-    baseGrad.addColorStop(1, '#03060E');
+    baseGrad.addColorStop(0, '#0F172A');
+    baseGrad.addColorStop(0.52, '#0B1221');
+    baseGrad.addColorStop(1, '#060911');
   }
   ctx.fillStyle = baseGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Layer 2: Blurred Ambient Product Echo (2.5D Counter-Parallax)
+  // Layer 2: Soft Subtle Ambient Product Echo
   if (blurredBackdrop) {
     ctx.save();
-    ctx.globalAlpha = visualTheme === 'tech_modern' ? 0.24 : 0.3;
-    const parallaxX = Math.sin(t * 0.7) * width * 0.035;
-    const parallaxY = Math.cos(t * 0.55) * height * 0.025;
-    const drawScale = 1.18 + beatPulse * 0.03;
+    ctx.globalAlpha = 0.12;
+    const parallaxX = Math.sin(t * 0.5) * width * 0.02;
+    const parallaxY = Math.cos(t * 0.4) * height * 0.015;
+    const drawScale = 1.15;
     const dw = width * drawScale;
     const dh = height * drawScale;
     ctx.drawImage(
@@ -592,91 +594,39 @@ function renderDynamicStudioBackground(
     ctx.restore();
   }
 
-  // Layer 3: Dynamic 4-Node Animated Dark Gradient Mesh & Ambient Aura
-  const mesh1X = width * (0.24 + Math.sin(t * 0.75) * 0.14);
-  const mesh1Y = height * (0.26 + Math.cos(t * 0.6) * 0.09);
-  const mesh1R = Math.max(width, height) * (0.48 + beatPulse * 0.08);
-  const mesh1 = ctx.createRadialGradient(mesh1X, mesh1Y, 12, mesh1X, mesh1Y, mesh1R);
-  mesh1.addColorStop(0, rgbStr(accentRgb, 0.38 + beatPulse * 0.1));
-  mesh1.addColorStop(0.5, rgbStr(accentRgb, 0.09));
+  // Layer 3: Subtle Soft Ambient Lighting (Zero neon saturation)
+  const mesh1X = width * (0.42 + Math.sin(t * 0.45) * 0.08);
+  const mesh1Y = height * (0.42 + Math.cos(t * 0.4) * 0.06);
+  const mesh1R = Math.max(width, height) * (0.56 + beatPulse * 0.03);
+  const mesh1 = ctx.createRadialGradient(mesh1X, mesh1Y, 16, mesh1X, mesh1Y, mesh1R);
+  mesh1.addColorStop(0, rgbStr(accentRgb, 0.13));
+  mesh1.addColorStop(0.55, 'rgba(30, 41, 59, 0.08)');
   mesh1.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = mesh1;
   ctx.fillRect(0, 0, width, height);
 
-  const mesh2X = width * (0.76 - Math.cos(t * 0.68) * 0.13);
-  const mesh2Y = height * (0.34 + Math.sin(t * 0.72) * 0.09);
-  const mesh2R = Math.max(width, height) * 0.44;
-  const mesh2 = ctx.createRadialGradient(mesh2X, mesh2Y, 12, mesh2X, mesh2Y, mesh2R);
-  mesh2.addColorStop(0, rgbStr(secondaryRgb, 0.28));
-  mesh2.addColorStop(0.55, rgbStr(secondaryRgb, 0.06));
+  const mesh2X = width * (0.65 - Math.cos(t * 0.42) * 0.08);
+  const mesh2Y = height * (0.58 + Math.sin(t * 0.45) * 0.06);
+  const mesh2R = Math.max(width, height) * 0.48;
+  const mesh2 = ctx.createRadialGradient(mesh2X, mesh2Y, 16, mesh2X, mesh2Y, mesh2R);
+  mesh2.addColorStop(0, rgbStr(secondaryRgb, 0.08));
+  mesh2.addColorStop(0.6, 'rgba(15, 23, 42, 0.04)');
   mesh2.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = mesh2;
   ctx.fillRect(0, 0, width, height);
 
-  const mesh3X = width * (0.3 + Math.cos(t * 0.8) * 0.12);
-  const mesh3Y = height * (0.78 - Math.sin(t * 0.65) * 0.07);
-  const mesh3R = Math.max(width, height) * 0.4;
-  const mesh3 = ctx.createRadialGradient(mesh3X, mesh3Y, 10, mesh3X, mesh3Y, mesh3R);
-  mesh3.addColorStop(0, 'rgba(14, 165, 233, 0.2)');
-  mesh3.addColorStop(0.6, 'rgba(14, 165, 233, 0.03)');
-  mesh3.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = mesh3;
-  ctx.fillRect(0, 0, width, height);
-
-  const mesh4X = width * (0.72 + Math.sin(t * 0.62) * 0.1);
-  const mesh4Y = height * (0.74 + Math.cos(t * 0.68) * 0.08);
-  const mesh4R = Math.max(width, height) * 0.42;
-  const mesh4 = ctx.createRadialGradient(mesh4X, mesh4Y, 10, mesh4X, mesh4Y, mesh4R);
-  mesh4.addColorStop(0, 'rgba(99, 102, 241, 0.18)');
-  mesh4.addColorStop(0.55, 'rgba(99, 102, 241, 0.03)');
-  mesh4.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = mesh4;
-  ctx.fillRect(0, 0, width, height);
-
-  // Layer 4: Animated 3D Perspective Studio Grid (lower floor + subtle upper tech grid)
-  ctx.save();
-  const horizonY = height * 0.64;
-  ctx.strokeStyle = rgbStr(accentRgb, 0.14 + beatPulse * 0.04);
-  ctx.lineWidth = Math.max(1, 1.2 * scaleFactor);
-
-  // Perspective radiating lines
-  const gridCols = 10;
-  for (let i = -gridCols; i <= gridCols; i++) {
-    const topX = width / 2 + i * (width * 0.085);
-    const botX = width / 2 + i * (width * 0.26);
-    ctx.beginPath();
-    ctx.moveTo(topX, horizonY);
-    ctx.lineTo(botX, height);
-    ctx.stroke();
-  }
-
-  // Forward-gliding perspective horizontal rings
-  const gridRows = 8;
-  const scrollOffset = (t * 0.55) % 1;
-  for (let r = 0; r < gridRows; r++) {
-    const depth = (r + scrollOffset) / gridRows;
-    const easedDepth = depth * depth;
-    const y = horizonY + easedDepth * (height - horizonY);
-    ctx.globalAlpha = clamp(depth * 0.75, 0, 0.65);
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(width, y);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // Layer 5: Floating Luminous Studio Dust / Bokeh Particles
+  // Layer 4: Understated Ambient Dust Motes
   ctx.save();
   for (const p of particles) {
-    const px = ((p.x + t * p.driftX + Math.sin(t * 1.1 + p.phase) * 0.012) % 1 + 1) % 1;
-    const py = ((p.y - t * p.speedY) % 1 + 1) % 1;
-    const twinkle = 0.55 + 0.45 * Math.sin(t * 3.2 + p.phase);
+    const px = ((p.x + t * p.driftX * 0.6 + Math.sin(t * 0.9 + p.phase) * 0.01) % 1 + 1) % 1;
+    const py = ((p.y - t * p.speedY * 0.7) % 1 + 1) % 1;
+    const twinkle = 0.45 + 0.35 * Math.sin(t * 2.2 + p.phase);
     const x = px * width;
     const y = py * height;
-    const rad = p.radius * scaleFactor * (0.9 + beatPulse * 0.25);
+    const rad = p.radius * scaleFactor * 0.75;
 
-    ctx.globalAlpha = p.alpha * twinkle;
-    ctx.fillStyle = p.phase > Math.PI ? '#FFFFFF' : rgbStr(accentRgb, 1);
+    ctx.globalAlpha = p.alpha * twinkle * 0.42;
+    ctx.fillStyle = '#E2E8F0';
     ctx.beginPath();
     ctx.arc(x, y, rad, 0, Math.PI * 2);
     ctx.fill();
@@ -685,103 +635,121 @@ function renderDynamicStudioBackground(
 }
 
 // ============================================================================
-// Glowing Studio Pedestal & Ground Reflection Beneath 3D Product
+// Modern Minimalist Rounded Product Card with Soft Drop Shadow & Ken Burns
 // ============================================================================
-function renderGlowingStudioPedestal(
+function renderMinimalistProductCard(
   ctx: CanvasRenderingContext2D,
-  stageCenterX: number,
-  pedestalCenterY: number,
-  pedestalRadiusX: number,
-  pedestalRadiusY: number,
-  accentRgb: [number, number, number],
-  pedestalRgb: [number, number, number],
-  beatPulse: number,
-  productHoverOffsetY: number,
+  centerX: number,
+  centerY: number,
+  maxBoxW: number,
+  maxBoxH: number,
+  photo: PreparedMotionPhoto,
+  sceneProgress: number,
+  sceneTimeSec: number,
+  transitionAlpha: number,
+  offsetX: number,
+  offsetY: number,
+  rotRad: number,
+  cardScale: number,
   scaleFactor: number
 ) {
+  const img = photo.img;
+  const sw = img.naturalWidth || img.width || 400;
+  const sh = img.naturalHeight || img.height || 400;
+  const rawAspect = sw / Math.max(1, sh);
+  const clampedAspect = clamp(rawAspect, 0.72, 1.65);
+
+  let cardW = maxBoxW;
+  let cardH = cardW / clampedAspect;
+  if (cardH > maxBoxH) {
+    cardH = maxBoxH;
+    cardW = cardH * clampedAspect;
+  }
+  cardW = Math.max(maxBoxW * 0.68, cardW);
+  cardH = Math.max(maxBoxH * 0.68, cardH);
+
+  const radius = Math.round(24 * scaleFactor);
+  const left = -cardW / 2;
+  const top = -cardH / 2;
+
   ctx.save();
-  // 1. Ambient Floor Spotlight Glow
-  const floorGlow = ctx.createRadialGradient(
-    stageCenterX,
-    pedestalCenterY,
-    pedestalRadiusX * 0.1,
-    stageCenterX,
-    pedestalCenterY,
-    pedestalRadiusX * 1.55
-  );
-  floorGlow.addColorStop(0, rgbStr(accentRgb, 0.32 + beatPulse * 0.12));
-  floorGlow.addColorStop(0.48, rgbStr(accentRgb, 0.08));
-  floorGlow.addColorStop(1, 'rgba(4, 8, 20, 0)');
-  ctx.fillStyle = floorGlow;
-  ctx.beginPath();
-  ctx.ellipse(stageCenterX, pedestalCenterY, pedestalRadiusX * 1.55, pedestalRadiusY * 1.6, 0, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.globalAlpha = clamp(transitionAlpha, 0, 1);
+  ctx.translate(centerX + offsetX, centerY + offsetY);
+  ctx.rotate(rotRad);
+  ctx.scale(cardScale, cardScale);
 
-  // 2. Multi-tier Sleek Pedestal Disc Base (cylinder depth)
-  const discDepth = Math.max(10, 16 * scaleFactor);
-  ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
-  ctx.beginPath();
-  ctx.ellipse(stageCenterX, pedestalCenterY + discDepth, pedestalRadiusX, pedestalRadiusY, 0, 0, Math.PI * 2);
+  // Soft natural layered drop shadow
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.54)';
+  ctx.shadowBlur = 38 * scaleFactor;
+  ctx.shadowOffsetY = 18 * scaleFactor;
+  ctx.fillStyle = '#0F172A';
+  drawRoundedRect(ctx, left, top, cardW, cardH, radius);
   ctx.fill();
+  ctx.restore();
 
-  // Cylinder rim extrusion gradient
-  const cylGrad = ctx.createLinearGradient(stageCenterX - pedestalRadiusX, 0, stageCenterX + pedestalRadiusX, 0);
-  cylGrad.addColorStop(0, rgbStr(pedestalRgb, 0.9));
-  cylGrad.addColorStop(0.5, 'rgba(40, 58, 88, 0.95)');
-  cylGrad.addColorStop(1, rgbStr(pedestalRgb, 0.9));
-  ctx.fillStyle = cylGrad;
-  ctx.fillRect(stageCenterX - pedestalRadiusX, pedestalCenterY, pedestalRadiusX * 2, discDepth);
-  ctx.beginPath();
-  ctx.ellipse(stageCenterX, pedestalCenterY + discDepth, pedestalRadiusX, pedestalRadiusY, 0, 0, Math.PI);
-  ctx.fill();
+  // Clip photo cleanly to rounded card corners
+  ctx.save();
+  drawRoundedRect(ctx, left, top, cardW, cardH, radius);
+  ctx.clip();
 
-  // 3. Top Illuminated Platform Surface
-  const topGrad = ctx.createRadialGradient(
-    stageCenterX,
-    pedestalCenterY - pedestalRadiusY * 0.2,
-    pedestalRadiusX * 0.05,
-    stageCenterX,
-    pedestalCenterY,
-    pedestalRadiusX
-  );
-  topGrad.addColorStop(0, '#FFFFFF');
-  topGrad.addColorStop(0.25, rgbStr(accentRgb, 0.5));
-  topGrad.addColorStop(0.65, 'rgba(15, 23, 42, 0.96)');
-  topGrad.addColorStop(1, 'rgba(8, 14, 28, 0.98)');
-  ctx.fillStyle = topGrad;
-  ctx.beginPath();
-  ctx.ellipse(stageCenterX, pedestalCenterY, pedestalRadiusX, pedestalRadiusY, 0, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.fillStyle = '#0F172A';
+  ctx.fillRect(left, top, cardW, cardH);
 
-  // 4. Concentric Glowing Neon Rings on Pedestal Top
-  ctx.strokeStyle = rgbStr(accentRgb, 0.88 + beatPulse * 0.12);
-  ctx.lineWidth = Math.max(1.8, 2.5 * scaleFactor);
-  ctx.beginPath();
-  ctx.ellipse(stageCenterX, pedestalCenterY, pedestalRadiusX, pedestalRadiusY, 0, 0, Math.PI * 2);
+  // Smooth cinematic Ken Burns zoom + pan
+  const kbEase = 0.5 - 0.5 * Math.cos(clamp(sceneProgress, 0, 1) * Math.PI);
+  const kbZoom = 1.03 + kbEase * 0.08;
+  const kbPanX = Math.sin(sceneTimeSec * 0.55) * (cardW * 0.018);
+  const kbPanY = Math.cos(sceneTimeSec * 0.45) * (cardH * 0.015);
+
+  const cardAspect = cardW / Math.max(1, cardH);
+  const ratioDiff = Math.max(rawAspect / cardAspect, cardAspect / rawAspect);
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  if (ratioDiff <= 1.25) {
+    const coverScale = Math.max(cardW / sw, cardH / sh) * kbZoom;
+    const dw = sw * coverScale;
+    const dh = sh * coverScale;
+    ctx.drawImage(img, -dw / 2 + kbPanX, -dh / 2 + kbPanY, dw, dh);
+  } else {
+    const bgScale = Math.max(cardW / sw, cardH / sh) * 1.15;
+    const bw = sw * bgScale;
+    const bh = sh * bgScale;
+    ctx.save();
+    ctx.globalAlpha = 0.34;
+    try {
+      ctx.filter = 'blur(16px)';
+    } catch {
+      // Ignore if blur unsupported
+    }
+    ctx.drawImage(img, -bw / 2, -bh / 2, bw, bh);
+    ctx.restore();
+
+    const containScale = Math.min(cardW / sw, cardH / sh) * (0.95 * kbZoom);
+    const dw = sw * containScale;
+    const dh = sh * containScale;
+    ctx.save();
+    drawRoundedRect(ctx, -dw / 2 + kbPanX * 0.5, -dh / 2 + kbPanY * 0.5, dw, dh, Math.round(14 * scaleFactor));
+    ctx.clip();
+    ctx.drawImage(img, -dw / 2 + kbPanX * 0.5, -dh / 2 + kbPanY * 0.5, dw, dh);
+    ctx.restore();
+  }
+
+  // Soft edge vignette inside card
+  const vignette = ctx.createRadialGradient(0, 0, Math.min(cardW, cardH) * 0.25, 0, 0, Math.max(cardW, cardH) * 0.72);
+  vignette.addColorStop(0, 'rgba(0, 0, 0, 0)');
+  vignette.addColorStop(1, 'rgba(6, 9, 17, 0.18)');
+  ctx.fillStyle = vignette;
+  ctx.fillRect(left, top, cardW, cardH);
+  ctx.restore();
+
+  // Subtle minimalist hairline border
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.lineWidth = Math.max(1.2, 1.5 * scaleFactor);
+  drawRoundedRect(ctx, left, top, cardW, cardH, radius);
   ctx.stroke();
-
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
-  ctx.lineWidth = Math.max(1, 1.4 * scaleFactor);
-  ctx.beginPath();
-  ctx.ellipse(stageCenterX, pedestalCenterY, pedestalRadiusX * 0.72, pedestalRadiusY * 0.72, 0, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // 5. Dynamic Hover Cast Shadow of Product onto Pedestal
-  const shadowDist = Math.max(0.6, 1 - productHoverOffsetY / (30 * scaleFactor));
-  const shadowScale = lerp(0.85, 1.05, shadowDist);
-  const shadowAlpha = lerp(0.42, 0.78, shadowDist);
-  ctx.fillStyle = `rgba(0, 0, 0, ${shadowAlpha})`;
-  ctx.beginPath();
-  ctx.ellipse(
-    stageCenterX,
-    pedestalCenterY + 2 * scaleFactor,
-    pedestalRadiusX * 0.54 * shadowScale,
-    pedestalRadiusY * 0.46 * shadowScale,
-    0,
-    0,
-    Math.PI * 2
-  );
-  ctx.fill();
 
   ctx.restore();
 }
@@ -1081,202 +1049,63 @@ function renderAnimatedProductStage(
   motionStyle: CommercialMotionStyle,
   sceneProgress: number,
   sceneTimeSec: number,
-  accentRgb: [number, number, number],
+  _accentRgb: [number, number, number],
   transitionAlpha: number,
   isOutgoing: boolean,
   outgoingProgress: number,
-  bpm: number
+  _bpm: number
 ) {
   const isLandscape = width > height;
   const scaleFactor = Math.min(width, height) / 720;
-  const beatPhase = (sceneTimeSec * (bpm / 60)) % 1;
-  const beatPulse = Math.pow(1 - beatPhase, 4);
 
-  // Stage container geometry
-  const stageCenterX = isLandscape ? width / 2 : width * 0.45;
-  const stageCenterY = isLandscape ? height * 0.48 : height * 0.39;
-  const floorY = height * (isLandscape ? 0.72 : 0.60);
+  const stageCenterX = isLandscape ? width / 2 : width * 0.46;
+  const stageCenterY = isLandscape ? height * 0.49 : height * 0.45;
+  const maxBoxW = isLandscape ? width * 0.44 : width * 0.62;
+  const maxBoxH = isLandscape ? height * 0.48 : height * 0.34;
 
-  // 1. Overhead Volumetric Stage Spotlights shining from top corners
-  ctx.save();
-  ctx.globalAlpha = 0.24 * transitionAlpha;
-  // Top-Left Spotlight Beam
-  const tlBeam = ctx.createLinearGradient(0, 0, stageCenterX, floorY);
-  tlBeam.addColorStop(0, 'rgba(255, 255, 255, 0.85)');
-  tlBeam.addColorStop(0.4, rgbStr(accentRgb, 0.55));
-  tlBeam.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = tlBeam;
-  ctx.beginPath();
-  ctx.moveTo(0, 0);
-  ctx.lineTo(width * 0.28, 0);
-  ctx.lineTo(stageCenterX + width * 0.18, floorY);
-  ctx.lineTo(stageCenterX - width * 0.28, floorY);
-  ctx.closePath();
-  ctx.fill();
-
-  // Top-Right Spotlight Beam (Warm Amber & Cool Blue pulse)
-  const trBeam = ctx.createLinearGradient(width, 0, stageCenterX, floorY);
-  trBeam.addColorStop(0, 'rgba(255, 255, 255, 0.75)');
-  trBeam.addColorStop(0.4, `rgba(56, 189, 248, ${0.45 + beatPulse * 0.22})`);
-  trBeam.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = trBeam;
-  ctx.beginPath();
-  ctx.moveTo(width, 0);
-  ctx.lineTo(width * 0.72, 0);
-  ctx.lineTo(stageCenterX + width * 0.28, floorY);
-  ctx.lineTo(stageCenterX - width * 0.18, floorY);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-
-  // 2. 3D Glowing Studio Pedestal & Floor Reflection
-  const maxStageW = isLandscape ? width * 0.46 : width * 0.64;
-  const maxStageH = isLandscape ? height * 0.62 : height * 0.36;
-  const photoAspect = photo.aspect;
-  let pedW = maxStageW;
-  let pedH = pedW / Math.max(0.55, Math.min(1.85, photoAspect));
-  if (pedH > maxStageH) {
-    pedH = maxStageH;
-    pedW = pedH * Math.max(0.55, Math.min(1.85, photoAspect));
-  }
-  pedW = Math.max(pedW, maxStageW * 0.72);
-  pedH = Math.max(pedH, maxStageH * 0.68);
-
-  const pedestalRadiusX = pedW * 0.64;
-  const pedestalRadiusY = pedestalRadiusX * 0.28;
-  const pedestalCenterY = floorY + 12 * scaleFactor;
-  const hoverOffsetY = Math.sin(sceneTimeSec * 2.6) * 8 * scaleFactor;
-
-  renderGlowingStudioPedestal(
-    ctx,
-    stageCenterX,
-    pedestalCenterY,
-    pedestalRadiusX,
-    pedestalRadiusY,
-    accentRgb,
-    [30, 41, 59],
-    beatPulse,
-    hoverOffsetY,
-    scaleFactor
-  );
-
-  // 3. Product Transform & Motion Choreography (3D Perspective Parallax Tilt + Cinematic Zoom-in)
   let tx = 0;
-  let ty = Math.sin(sceneTimeSec * 2.6) * 8 * scaleFactor;
-  let scaleX = 1;
-  let scaleY = 1;
+  let ty = Math.sin(sceneTimeSec * 1.4) * 3.5 * scaleFactor;
+  let cardScale = 1;
   let rotRad = 0;
-  let skewX = 0;
-  let skewY = 0;
 
-  const enterT = clamp(sceneTimeSec / 0.44, 0, 1);
-  const pushIn = lerp(0.92, 1.08, easeOutQuart(sceneProgress));
+  const enterT = clamp(sceneTimeSec / 0.42, 0, 1);
+  const enterEase = easeWhipOut(enterT);
 
   if (motionStyle === 'zoom_punch') {
-    const punch = easeSpringOvershoot(enterT);
-    const punchScale = (lerp(0.58, 1.0, punch) + sceneProgress * 0.045 + beatPulse * 0.025) * pushIn;
-    scaleX = punchScale;
-    scaleY = punchScale;
-    ty += (1 - easeWhipOut(enterT)) * 45 * scaleFactor;
-    rotRad = lerp(-0.045, 0.012, easeWhipOut(enterT)) + Math.sin(sceneTimeSec * 1.9) * 0.01;
-  } else if (motionStyle === 'tilt_3d') {
-    const enter = easeWhipOut(enterT);
-    const tiltWave = Math.sin(sceneProgress * Math.PI * 1.4 - 0.55);
-    const tiltAngle = tiltWave * 0.36;
-    scaleX = (lerp(0.82, 1.04, enter) * (1 - Math.abs(tiltAngle) * 0.16)) * pushIn;
-    scaleY = (lerp(0.84, 1.04, enter) * (1 + Math.abs(tiltAngle) * 0.02)) * pushIn;
-    skewY = tiltAngle * 0.14;
-    rotRad = tiltAngle * 0.07;
-    tx = tiltWave * 18 * scaleFactor;
-    ty += (1 - enter) * 60 * scaleFactor;
+    cardScale = lerp(0.92, 1.0, enterEase);
+    ty += (1 - enterEase) * 18 * scaleFactor;
   } else if (motionStyle === 'parallax_float') {
-    const enter = easeWhipOut(enterT);
-    const floatWave = Math.sin(sceneTimeSec * 1.8);
-    const floatCos = Math.cos(sceneTimeSec * 1.4);
-    scaleX = (lerp(0.88, 1.02, enter) + Math.sin(sceneProgress * Math.PI) * 0.04) * pushIn;
-    scaleY = scaleX;
-    tx = floatCos * 22 * scaleFactor;
-    ty += (1 - enter) * 45 * scaleFactor + floatWave * 14 * scaleFactor;
-    rotRad = floatCos * 0.028;
+    cardScale = lerp(0.95, 1.0, enterEase);
+    tx = Math.cos(sceneTimeSec * 1.1) * 8 * scaleFactor;
+    ty += (1 - enterEase) * 18 * scaleFactor;
   } else {
-    const enter = easeWhipOut(enterT);
-    const baseS = (lerp(0.92, 1.06, enter) + Math.sin(sceneProgress * Math.PI) * 0.03) * pushIn;
-    scaleX = baseS;
-    scaleY = baseS;
-    tx = Math.sin(sceneProgress * Math.PI * 1.2) * 14 * scaleFactor;
-    rotRad = lerp(0.025, -0.02, sceneProgress);
+    cardScale = lerp(0.95, 1.0, enterEase);
+    ty += (1 - enterEase) * 16 * scaleFactor;
+    rotRad = lerp(0.008, -0.006, sceneProgress);
   }
 
   if (isOutgoing) {
     const outEase = easeWhipIn(outgoingProgress);
-    tx -= outEase * width * 0.72;
-    skewX += outEase * 0.18;
-    scaleX *= lerp(1, 0.88, outEase);
-    scaleY *= lerp(1, 0.88, outEase);
+    tx -= outEase * width * 0.35;
+    cardScale *= lerp(1, 0.92, outEase);
   }
 
-  const cutoutCanvas = photo.cutoutCanvas || photo.img;
-  const rimCanvas = photo.rimSilhouetteCanvas || cutoutCanvas;
-  const imgW = cutoutCanvas.width || 400;
-  const imgH = cutoutCanvas.height || 400;
-
-  const maxW = isLandscape ? width * 0.44 : width * 0.62;
-  const maxH = isLandscape ? height * 0.52 : height * 0.35;
-  const fitScale = Math.min(maxW / imgW, maxH / imgH);
-  const prodCenterY = stageCenterY - pedH * 0.2 + ty;
-
-  // 4. Grounded Contact Shadow & Inverted Reflection on Glossy Floor
-  ctx.save();
-  ctx.translate(stageCenterX + tx, pedestalCenterY);
-  ctx.scale(fitScale * scaleX, -fitScale * scaleY * 0.38);
-  ctx.globalAlpha = 0.24 * transitionAlpha;
-  ctx.drawImage(cutoutCanvas, -imgW / 2, -(pedestalCenterY - prodCenterY));
-  ctx.restore();
-
-  // 5. Standalone 3D Hero Object with Rim Highlight & Zero Bounding Box
-  ctx.save();
-  ctx.globalAlpha = clamp(transitionAlpha, 0, 1);
-  ctx.translate(stageCenterX + tx, prodCenterY);
-  ctx.rotate(rotRad);
-  ctx.transform(1, skewY, skewX, 1, 0, 0);
-  ctx.scale(fitScale * scaleX, fitScale * scaleY);
-
-  // Soft ambient back glow / drop shadow behind standalone cutout
-  ctx.save();
-  ctx.shadowColor = rgbStr(accentRgb, 0.85);
-  ctx.shadowBlur = 42 * scaleFactor;
-  ctx.globalAlpha = 0.75;
-  ctx.drawImage(rimCanvas, -imgW / 2, -imgH / 2, imgW, imgH);
-  ctx.restore();
-
-  // Top-down rim highlight silhouette
-  ctx.save();
-  ctx.shadowColor = 'rgba(255, 255, 255, 0.95)';
-  ctx.shadowBlur = 24 * scaleFactor;
-  ctx.globalAlpha = 0.70;
-  ctx.drawImage(rimCanvas, -imgW / 2, -imgH / 2, imgW, imgH);
-  ctx.restore();
-
-  // Draw clean product cutout with zero bounding box
-  ctx.drawImage(cutoutCanvas, -imgW / 2, -imgH / 2, imgW, imgH);
-
-  // Specular light sweep across standalone product
-  const sweepProg = clamp((sceneTimeSec / Math.max(0.1, photo.aspect)) * 2.2 - 0.4, -0.4, 1.4);
-  if (sweepProg >= 0 && sweepProg <= 1) {
-    ctx.save();
-    ctx.globalCompositeOperation = 'source-atop';
-    const sweepX = lerp(-imgW * 0.8, imgW * 0.8, sweepProg);
-    const sweepGrad = ctx.createLinearGradient(sweepX - 70, -imgH, sweepX + 70, imgH);
-    sweepGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-    sweepGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.55)');
-    sweepGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-    ctx.fillStyle = sweepGrad;
-    ctx.fillRect(-imgW / 2, -imgH / 2, imgW, imgH);
-    ctx.restore();
-  }
-
-  ctx.restore();
-  ctx.restore();
+  renderMinimalistProductCard(
+    ctx,
+    stageCenterX,
+    stageCenterY,
+    maxBoxW,
+    maxBoxH,
+    photo,
+    sceneProgress,
+    sceneTimeSec,
+    transitionAlpha,
+    tx,
+    ty,
+    rotRad,
+    cardScale,
+    scaleFactor
+  );
 }
 
 // ============================================================================
@@ -1319,8 +1148,8 @@ function renderKineticCalloutsAndHud(
   ctx.fillStyle = botScrim;
   ctx.fillRect(0, height - botScrimH, width, botScrimH);
 
-  // Top-Left Official DBuy Brand Pill
-  const topY = (isLandscape ? 42 : 56) * scaleFactor;
+  // Top-Left Official DBuy Brand Pill (respects >=12% top safe zone on vertical)
+  const topY = isLandscape ? 42 * scaleFactor : Math.max(height * 0.135, 56 * scaleFactor);
   ctx.save();
   drawOfficialDBuyBagLogo(ctx, padX + 18 * scaleFactor, topY, 36 * scaleFactor);
   ctx.font = `900 ${Math.round(21 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
@@ -1361,7 +1190,7 @@ function renderKineticCalloutsAndHud(
   const badgeText = sanitizeCommercialCopy(scene.calloutBadge || scene.roleLabel || '').toUpperCase();
   const headlineText = sanitizeCommercialCopy(scene.headline || '').toUpperCase();
 
-  const headerAnchorY = isLandscape ? height * 0.13 : height * 0.125;
+  const headerAnchorY = isLandscape ? height * 0.13 : Math.max(height * 0.19, topY + 46 * scaleFactor);
 
   if (badgeText) {
     ctx.save();
@@ -1510,101 +1339,74 @@ function renderDBuyBrandedOutroCard(
   ctx.save();
   ctx.globalAlpha = clamp(alpha, 0, 1);
 
-  // Obsidian-navy flagship studio backdrop
-  const bgGrad = ctx.createLinearGradient(0, 0, width * 0.45, height);
-  bgGrad.addColorStop(0, '#040917');
-  bgGrad.addColorStop(0.5, '#0B1730');
-  bgGrad.addColorStop(1, '#030711');
+  // Sleek charcoal / midnight navy editorial studio backdrop
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
+  bgGrad.addColorStop(0, '#101827');
+  bgGrad.addColorStop(0.55, '#0B1120');
+  bgGrad.addColorStop(1, '#060911');
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Cobalt DBuy radial studio aura
+  // Soft understated ambient studio radial glow
   const auraR = Math.max(width, height) * 0.56;
-  const auraGrad = ctx.createRadialGradient(width / 2, height * 0.36, 16, width / 2, height * 0.36, auraR);
-  auraGrad.addColorStop(0, `rgba(13, 146, 255, ${0.32 + pulse * 0.08})`);
-  auraGrad.addColorStop(0.45, 'rgba(0, 102, 255, 0.12)');
-  auraGrad.addColorStop(1, 'rgba(4, 9, 23, 0)');
+  const auraGrad = ctx.createRadialGradient(width / 2, height * 0.38, 24, width / 2, height * 0.38, auraR);
+  auraGrad.addColorStop(0, 'rgba(148, 163, 184, 0.13)');
+  auraGrad.addColorStop(0.5, 'rgba(30, 41, 59, 0.06)');
+  auraGrad.addColorStop(1, 'rgba(6, 9, 17, 0)');
   ctx.fillStyle = auraGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle floating outro sparkles
-  ctx.save();
-  for (let i = 0; i < Math.min(18, particles.length); i++) {
-    const p = particles[i];
-    const px = ((p.x + outroTimeSec * p.driftX) % 1 + 1) % 1;
-    const py = ((p.y - outroTimeSec * p.speedY * 1.4) % 1 + 1) % 1;
-    ctx.globalAlpha = alpha * p.alpha * 0.7;
-    ctx.fillStyle = i % 2 === 0 ? '#38BDF8' : '#FFFFFF';
-    ctx.beginPath();
-    ctx.arc(px * width, py * height, p.radius * scaleFactor, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-
   const cx = width / 2;
-  const cy = height * 0.34;
+  const cy = height * 0.285;
 
   // 1. Official DBuy Blue Shopping Bag with White Checkmark
-  const bagSize = 98 * scaleFactor;
-  const bagSlideY = (1 - bagEnter) * 28 * scaleFactor;
-  const bagScale = lerp(0.55, 1.0, bagEnter);
+  const bagSize = 90 * scaleFactor;
+  const bagSlideY = (1 - bagEnter) * 24 * scaleFactor;
+  const bagScale = lerp(0.65, 1.0, bagEnter);
 
   ctx.save();
-  ctx.translate(cx, cy - 86 * scaleFactor + bagSlideY);
+  ctx.translate(cx, cy - 82 * scaleFactor + bagSlideY);
   ctx.scale(bagScale, bagScale);
-  const bagGlow = ctx.createRadialGradient(0, 0, 10 * scaleFactor, 0, 0, bagSize * 0.98);
-  bagGlow.addColorStop(0, 'rgba(25, 181, 254, 0.44)');
-  bagGlow.addColorStop(0.6, 'rgba(0, 102, 255, 0.14)');
-  bagGlow.addColorStop(1, 'rgba(25, 181, 254, 0)');
-  ctx.fillStyle = bagGlow;
-  ctx.beginPath();
-  ctx.arc(0, 0, bagSize * 0.98, 0, Math.PI * 2);
-  ctx.fill();
   drawOfficialDBuyBagLogo(ctx, 0, 0, bagSize);
   ctx.restore();
 
-  // 2. "DBUY Store" & Glowing "www.dbuystore.com" Pill
+  // 2. "DBUY Store" & Subtitle
   ctx.save();
   ctx.globalAlpha = clamp(alpha * textEnter, 0, 1);
-  const titleY = cy - 4 * scaleFactor + (1 - textEnter) * 18 * scaleFactor;
-  ctx.font = `900 ${Math.round(52 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  const titleY = cy - 8 * scaleFactor + (1 - textEnter) * 16 * scaleFactor;
+  ctx.font = `900 ${Math.round(50 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
   ctx.fillStyle = '#FFFFFF';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('DBUY Store', cx, titleY);
 
-  const subPromptY = titleY + 46 * scaleFactor;
-  ctx.font = `700 ${Math.round(24 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  ctx.fillStyle = '#93C5FD';
-  ctx.fillText('Subscribe & Follow for More!', cx, subPromptY);
+  const subPromptY = titleY + 42 * scaleFactor;
+  ctx.font = `600 ${Math.round(21 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  ctx.fillStyle = '#CBD5E1';
+  ctx.fillText('Shop Worldwide · Official Store Collection', cx, subPromptY);
   ctx.restore();
 
-  // 3. Glowing Animated CTA Pill: www.dbuystore.com
+  // 3. Domain Pill + Non-Overflowing Red "SUBSCRIBE FOR MORE DEALS" CTA Button
   const cleanPrice = sanitizeCommercialCopy(priceBannerText);
   const urlText = ctaText && /dbuystore\.com/i.test(ctaText) ? ctaText : 'www.dbuystore.com';
   ctx.save();
   ctx.globalAlpha = clamp(alpha * ctaEnter, 0, 1);
-  const urlFontSize = Math.round(30 * scaleFactor);
-  ctx.font = `900 ${urlFontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  const urlW = ctx.measureText(urlText).width + 82 * scaleFactor;
-  const urlH = 62 * scaleFactor;
+  const urlFontSize = Math.round(26 * scaleFactor);
+  ctx.font = `800 ${urlFontSize}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
+  const urlW = ctx.measureText(urlText).width + 72 * scaleFactor;
+  const urlH = 54 * scaleFactor;
   const urlX = cx - urlW / 2;
-  const urlY = cy + 78 * scaleFactor + (1 - ctaEnter) * 16 * scaleFactor;
+  const urlY = cy + 56 * scaleFactor + (1 - ctaEnter) * 14 * scaleFactor;
 
-  const pillGrad = ctx.createLinearGradient(urlX, urlY, urlX + urlW, urlY + urlH);
-  pillGrad.addColorStop(0, '#0055FF');
-  pillGrad.addColorStop(0.5, '#0D92FF');
-  pillGrad.addColorStop(1, '#19B5FE');
-
-  ctx.shadowColor = `rgba(13, 146, 255, ${0.52 + pulse * 0.25})`;
-  ctx.shadowBlur = (28 + pulse * 14) * scaleFactor;
-  ctx.fillStyle = pillGrad;
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+  ctx.shadowBlur = 22 * scaleFactor;
+  ctx.fillStyle = 'rgba(17, 24, 39, 0.92)';
   drawRoundedRect(ctx, urlX, urlY, urlW, urlH, urlH / 2);
   ctx.fill();
   ctx.shadowBlur = 0;
 
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.48)';
-  ctx.lineWidth = 2 * scaleFactor;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+  ctx.lineWidth = 1.6 * scaleFactor;
   strokeRoundedRectCompat(ctx, urlX, urlY, urlW, urlH, urlH / 2);
 
   ctx.fillStyle = '#FFFFFF';
@@ -1612,10 +1414,28 @@ function renderDBuyBrandedOutroCard(
   ctx.textBaseline = 'middle';
   ctx.fillText(urlText, cx, urlY + urlH / 2 + 1 * scaleFactor);
 
+  // Red CTA Button with guaranteed internal padding so text stays cleanly inside borders
+  const ctaBtnY = urlY + urlH + 40 * scaleFactor;
+  const ctaBtnH = 48 * scaleFactor;
+  const ctaPulse = 1 + pulse * 0.025;
+  drawCenteredSubscribeCtaButton(
+    ctx,
+    cx,
+    ctaBtnY,
+    'SUBSCRIBE FOR MORE DEALS',
+    Math.round(18 * scaleFactor),
+    Math.min(width * 0.72, 540 * scaleFactor),
+    ctaBtnH,
+    ctaPulse,
+    true
+  );
+
   if (cleanPrice) {
-    ctx.font = `800 ${Math.round(18 * scaleFactor)}px Inter, sans-serif`;
+    ctx.font = `700 ${Math.round(16 * scaleFactor)}px Inter, sans-serif`;
     ctx.fillStyle = '#FDE047';
-    ctx.fillText(cleanPrice, cx, urlY + urlH + 22 * scaleFactor);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(cleanPrice, cx, ctaBtnY + ctaBtnH / 2 + 20 * scaleFactor);
   }
   ctx.restore();
 
@@ -1626,46 +1446,46 @@ function renderDBuyBrandedOutroCard(
     handle: string;
     border: string;
   }> = [
-    { platform: 'youtube', label: 'YouTube', handle: '@DbuyStore', border: 'rgba(239, 68, 68, 0.55)' },
-    { platform: 'tiktok', label: 'TikTok', handle: '@dbuy.store', border: 'rgba(45, 212, 191, 0.55)' },
-    { platform: 'instagram', label: 'Instagram', handle: '@dbuy.store', border: 'rgba(236, 72, 153, 0.55)' },
-    { platform: 'facebook', label: 'Facebook', handle: 'DbuyStore', border: 'rgba(59, 130, 246, 0.55)' },
+    { platform: 'youtube', label: 'YouTube', handle: '@DbuyStore', border: 'rgba(239, 68, 68, 0.5)' },
+    { platform: 'tiktok', label: 'TikTok', handle: '@dbuy.store', border: 'rgba(255, 255, 255, 0.22)' },
+    { platform: 'instagram', label: 'Instagram', handle: '@dbuy.store', border: 'rgba(255, 255, 255, 0.22)' },
+    { platform: 'facebook', label: 'Facebook', handle: 'DbuyStore', border: 'rgba(255, 255, 255, 0.22)' },
   ];
-  const cardW = 228 * scaleFactor;
-  const cardH = 74 * scaleFactor;
-  const gap = 18 * scaleFactor;
+  const cardW = 224 * scaleFactor;
+  const cardH = 70 * scaleFactor;
+  const gap = 16 * scaleFactor;
   const totalRowW = platforms.length * cardW + (platforms.length - 1) * gap;
   const startX = cx - totalRowW / 2;
-  const rowY = urlY + urlH + (cleanPrice ? 46 : 32) * scaleFactor;
+  const rowY = ctaBtnY + (cleanPrice ? 58 : 42) * scaleFactor;
 
   platforms.forEach((item, idx) => {
     const itemAlpha = clamp(alpha * easeWhipOut(clamp((outroTimeSec - 0.35 - idx * 0.08) / 0.38, 0, 1)), 0, 1);
     const x = startX + idx * (cardW + gap);
     ctx.save();
     ctx.globalAlpha = itemAlpha;
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+    ctx.fillStyle = 'rgba(17, 24, 39, 0.88)';
     drawRoundedRect(ctx, x, rowY, cardW, cardH, 16 * scaleFactor);
     ctx.fill();
     ctx.strokeStyle = item.border;
-    ctx.lineWidth = 1.6 * scaleFactor;
+    ctx.lineWidth = 1.5 * scaleFactor;
     ctx.stroke();
 
-    drawVectorSocialIcon(ctx, item.platform, x + 32 * scaleFactor, rowY + cardH / 2, 34 * scaleFactor);
+    drawVectorSocialIcon(ctx, item.platform, x + 32 * scaleFactor, rowY + cardH / 2, 32 * scaleFactor);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'middle';
-    ctx.font = `700 ${Math.round(13 * scaleFactor)}px Inter, sans-serif`;
+    ctx.font = `700 ${Math.round(12 * scaleFactor)}px Inter, sans-serif`;
     ctx.fillStyle = '#94A3B8';
-    ctx.fillText(item.label.toUpperCase(), x + 58 * scaleFactor, rowY + cardH * 0.34);
-    ctx.font = `800 ${Math.round(18 * scaleFactor)}px Inter, sans-serif`;
+    ctx.fillText(item.label.toUpperCase(), x + 56 * scaleFactor, rowY + cardH * 0.34);
+    ctx.font = `800 ${Math.round(17 * scaleFactor)}px Inter, sans-serif`;
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(item.handle, x + 58 * scaleFactor, rowY + cardH * 0.67);
+    ctx.fillText(item.handle, x + 56 * scaleFactor, rowY + cardH * 0.67);
     ctx.restore();
   });
 
   // Subtle fade-to-dark polish on final 0.2s
   const fadeOut = clamp((outroDurationSec - outroTimeSec) / 0.2, 0, 1);
   if (fadeOut < 1) {
-    ctx.fillStyle = `rgba(3, 7, 17, ${(1 - fadeOut) * 0.45})`;
+    ctx.fillStyle = `rgba(6, 9, 17, ${(1 - fadeOut) * 0.45})`;
     ctx.fillRect(0, 0, width, height);
   }
 
@@ -1713,209 +1533,71 @@ function renderCinematicStudioScene(
   const scaleFactor = Math.min(width, height) / 720;
   const sceneProgress = clamp(sceneTimeSec / Math.max(0.1, sceneDurationSec), 0, 1);
 
-  // 1. Dark Volumetric Studio Backdrop (Deep obsidian-navy, volumetric lighting cone)
+  // 1. Sleek Minimalist Charcoal / Midnight Navy Studio Backdrop
   const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
-  bgGrad.addColorStop(0, '#040711');
-  bgGrad.addColorStop(0.42, '#091325');
-  bgGrad.addColorStop(0.70, '#060B18');
-  bgGrad.addColorStop(1, '#020408');
+  bgGrad.addColorStop(0, '#111827');
+  bgGrad.addColorStop(0.55, '#0B1221');
+  bgGrad.addColorStop(1, '#060911');
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Overhead Volumetric Softbox Spotlight Cone
-  const coneOriginX = width / 2;
-  const coneOriginY = -height * 0.08;
-  const coneRadius = Math.max(width, height) * 0.72;
-  const coneGrad = ctx.createRadialGradient(coneOriginX, coneOriginY, 20, coneOriginX, coneOriginY, coneRadius);
-  coneGrad.addColorStop(0, rgbStr(activeAccent, 0.28));
-  coneGrad.addColorStop(0.35, rgbStr(activeSecondary, 0.12));
-  coneGrad.addColorStop(0.7, 'rgba(9, 19, 37, 0.05)');
-  coneGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = coneGrad;
+  // Soft understated ambient studio radial light
+  const softGlow = ctx.createRadialGradient(
+    width / 2,
+    height * 0.46,
+    24,
+    width / 2,
+    height * 0.46,
+    Math.max(width, height) * 0.56
+  );
+  softGlow.addColorStop(0, rgbStr(activeAccent, 0.12));
+  softGlow.addColorStop(0.55, 'rgba(30, 41, 59, 0.08)');
+  softGlow.addColorStop(1, 'rgba(6, 9, 17, 0)');
+  ctx.fillStyle = softGlow;
   ctx.fillRect(0, 0, width, height);
 
-  // Volumetric angled light shafts descending across studio
+  // Subtle ambient dust motes
   ctx.save();
-  ctx.globalAlpha = 0.08;
-  const beamAngle = Math.sin(sceneTimeSec * 0.6) * 0.08;
-  ctx.translate(width / 2, 0);
-  ctx.rotate(beamAngle);
-  const beamGrad = ctx.createLinearGradient(-width * 0.3, 0, width * 0.3, height);
-  beamGrad.addColorStop(0, '#FFFFFF');
-  beamGrad.addColorStop(0.5, rgbStr(activeAccent, 0.6));
-  beamGrad.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = beamGrad;
-  ctx.beginPath();
-  ctx.moveTo(-width * 0.15, 0);
-  ctx.lineTo(width * 0.15, 0);
-  ctx.lineTo(width * 0.45, height);
-  ctx.lineTo(-width * 0.45, height);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
-
-  // Floating volumetric dust particles
-  ctx.save();
-  for (let i = 0; i < Math.min(24, particles.length); i++) {
+  for (let i = 0; i < Math.min(18, particles.length); i++) {
     const p = particles[i];
-    const px = ((p.x + masterElapsedSec * p.driftX * 0.6) % 1 + 1) % 1;
-    const py = ((p.y - masterElapsedSec * p.speedY * 0.8) % 1 + 1) % 1;
-    ctx.globalAlpha = p.alpha * 0.45;
-    ctx.fillStyle = i % 2 === 0 ? rgbStr(activeAccent, 0.8) : '#E2E8F0';
+    const px = ((p.x + masterElapsedSec * p.driftX * 0.5) % 1 + 1) % 1;
+    const py = ((p.y - masterElapsedSec * p.speedY * 0.65) % 1 + 1) % 1;
+    ctx.globalAlpha = p.alpha * 0.28;
+    ctx.fillStyle = '#E2E8F0';
     ctx.beginPath();
-    ctx.arc(px * width, py * height, p.radius * scaleFactor * 0.9, 0, Math.PI * 2);
+    ctx.arc(px * width, py * height, p.radius * scaleFactor * 0.75, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.restore();
 
-  const safeCenterX = isLandscape ? width / 2 : width * 0.45;
-  // 2. Glossy Reflective Dark Studio Floor Plane (Safe zone above bottom 25%)
-  const floorY = height * (isLandscape ? 0.72 : 0.60);
-  const floorH = height - floorY;
+  const safeCenterX = isLandscape ? width / 2 : width * 0.46;
+  const floorY = height * (isLandscape ? 0.75 : 0.66);
 
-  const floorGrad = ctx.createLinearGradient(0, floorY, 0, height);
-  floorGrad.addColorStop(0, 'rgba(12, 22, 42, 0.85)');
-  floorGrad.addColorStop(0.2, 'rgba(6, 11, 22, 0.96)');
-  floorGrad.addColorStop(1, '#020306');
-  ctx.fillStyle = floorGrad;
-  ctx.fillRect(0, floorY, width, floorH);
+  // 2. Modern Minimalist Rounded Product Card with Soft Drop Shadow & Smooth Ken Burns
+  const stageCenterY = isLandscape ? height * 0.50 : height * 0.45;
+  const maxBoxW = isLandscape ? width * 0.44 : width * 0.62;
+  const maxBoxH = isLandscape ? height * 0.48 : height * 0.34;
+  const levitationY = Math.sin(sceneTimeSec * 1.4 + activeIdx) * (4 * scaleFactor);
+  const enterEase = easeWhipOut(clamp(sceneTimeSec / 0.42, 0, 1));
 
-  // Horizon line neon sheen
-  const horizGrad = ctx.createLinearGradient(0, floorY - 1, width, floorY - 1);
-  horizGrad.addColorStop(0, 'rgba(13, 146, 255, 0)');
-  horizGrad.addColorStop(0.3, rgbStr(activeAccent, 0.25));
-  horizGrad.addColorStop(0.5, rgbStr(activeSecondary, 0.5));
-  horizGrad.addColorStop(0.7, rgbStr(activeAccent, 0.25));
-  horizGrad.addColorStop(1, 'rgba(13, 146, 255, 0)');
-  ctx.fillStyle = horizGrad;
-  ctx.fillRect(0, floorY - 1, width, 2);
+  renderMinimalistProductCard(
+    ctx,
+    safeCenterX,
+    stageCenterY,
+    maxBoxW,
+    maxBoxH,
+    current.photo,
+    sceneProgress,
+    sceneTimeSec,
+    inTransition ? clamp(transProgress * 1.4, 0, 1) : 1,
+    0,
+    levitationY + (1 - enterEase) * 16 * scaleFactor,
+    0,
+    lerp(0.95, 1.0, enterEase),
+    scaleFactor
+  );
 
-  // 3. 3D Glowing Elliptical Studio Pedestal Disc
-  const pedCenterX = safeCenterX;
-  const pedCenterY = floorY + 12 * scaleFactor;
-  const pedRadiusX = isLandscape ? width * 0.24 : width * 0.30;
-  const pedRadiusY = pedRadiusX * 0.28;
-
-  // Outer ambient glow of pedestal
-  ctx.save();
-  ctx.beginPath();
-  ctx.ellipse(pedCenterX, pedCenterY, pedRadiusX * 1.25, pedRadiusY * 1.25, 0, 0, Math.PI * 2);
-  const pedAura = ctx.createRadialGradient(pedCenterX, pedCenterY, pedRadiusX * 0.1, pedCenterX, pedCenterY, pedRadiusX * 1.25);
-  pedAura.addColorStop(0, rgbStr(activeAccent, 0.32));
-  pedAura.addColorStop(0.6, rgbStr(activeSecondary, 0.1));
-  pedAura.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = pedAura;
-  ctx.fill();
-
-  // Sleek metallic disc
-  ctx.beginPath();
-  ctx.ellipse(pedCenterX, pedCenterY, pedRadiusX, pedRadiusY, 0, 0, Math.PI * 2);
-  const discGrad = ctx.createLinearGradient(pedCenterX - pedRadiusX, pedCenterY, pedCenterX + pedRadiusX, pedCenterY);
-  discGrad.addColorStop(0, '#0F172A');
-  discGrad.addColorStop(0.5, '#1E293B');
-  discGrad.addColorStop(1, '#0A0F1D');
-  ctx.fillStyle = discGrad;
-  ctx.fill();
-
-  // Neon glowing rim ring
-  ctx.beginPath();
-  ctx.ellipse(pedCenterX, pedCenterY, pedRadiusX, pedRadiusY, 0, 0, Math.PI * 2);
-  ctx.strokeStyle = rgbStr(activeAccent, 0.9);
-  ctx.lineWidth = 2.5 * scaleFactor;
-  ctx.shadowColor = rgbStr(activeAccent, 1);
-  ctx.shadowBlur = 18 * scaleFactor;
-  ctx.stroke();
-  ctx.restore();
-
-  // 4. Floating 3D Product Choreography & Camera Push-In (Zoomed-out 9:16 Safe Zone framing)
-  const photo = current.photo;
-  const cutoutCanvas = photo.cutoutCanvas || photo.img;
-  const rimCanvas = photo.rimSilhouetteCanvas || cutoutCanvas;
-  const imgW = cutoutCanvas.width || 400;
-  const imgH = cutoutCanvas.height || 400;
-
-  const pushIn = lerp(0.94, 1.07, easeOutQuart(sceneProgress));
-  const maxW = isLandscape ? width * 0.44 : width * 0.62;
-  const maxH = isLandscape ? height * 0.52 : height * 0.35;
-  const fitScale = Math.min(maxW / imgW, maxH / imgH);
-  const targetScale = fitScale * pushIn;
-
-  // Floating harmonic levitation (smooth bobbing)
-  const levitationY = Math.sin(sceneTimeSec * 1.8 + activeIdx) * (8 * scaleFactor);
-  const stageCenterY = isLandscape ? height * 0.44 : height * 0.38;
-  const prodCenterY = stageCenterY + levitationY;
-
-  // 3D Perspective Tilt & Camera Motion
-  let rotRad = 0;
-  let skewX = 0;
-  let skewY = 0;
-  let driftX = 0;
-  const motionStyle = current.motionStyle || 'tilt_3d';
-
-  if (motionStyle === 'tilt_3d') {
-    const tiltWave = Math.sin(sceneProgress * Math.PI * 1.3 - 0.4);
-    rotRad = tiltWave * 0.04;
-    skewY = tiltWave * 0.05;
-    driftX = tiltWave * 10 * scaleFactor;
-  } else if (motionStyle === 'light_sweep') {
-    rotRad = Math.sin(sceneProgress * Math.PI) * 0.02;
-  } else if (motionStyle === 'parallax_float') {
-    driftX = Math.sin(sceneTimeSec * 1.4) * 12 * scaleFactor;
-    rotRad = Math.cos(sceneTimeSec * 1.2) * 0.025;
-  } else if (motionStyle === 'zoom_punch') {
-    const punchT = clamp(sceneTimeSec / 0.45, 0, 1);
-    rotRad = lerp(-0.04, 0.01, easeSpringOvershoot(punchT));
-  }
-
-  // 5. Real Inverted Mirror Reflection on Glossy Floor
-  ctx.save();
-  ctx.translate(pedCenterX + driftX, pedCenterY);
-  ctx.scale(targetScale, -targetScale * 0.42);
-  ctx.globalAlpha = 0.24;
-  ctx.drawImage(cutoutCanvas, -imgW / 2, -(pedCenterY - prodCenterY));
-
-  ctx.globalCompositeOperation = 'destination-out';
-  const reflFade = ctx.createLinearGradient(0, 0, 0, imgH);
-  reflFade.addColorStop(0, 'rgba(0,0,0,0)');
-  reflFade.addColorStop(0.5, 'rgba(0,0,0,0.6)');
-  reflFade.addColorStop(1, 'rgba(0,0,0,1)');
-  ctx.fillStyle = reflFade;
-  ctx.fillRect(-imgW, 0, imgW * 2, imgH * 2);
-  ctx.restore();
-
-  // 6. The Floating 3D Product with Dramatic Rim Lighting & Specular Light Sweep
-  ctx.save();
-  ctx.translate(pedCenterX + driftX, prodCenterY);
-  ctx.rotate(rotRad);
-  ctx.transform(1, skewY, skewX, 1, 0, 0);
-  ctx.scale(targetScale, targetScale);
-
-  ctx.save();
-  ctx.shadowColor = rgbStr(activeAccent, 0.95);
-  ctx.shadowBlur = 36 * scaleFactor;
-  ctx.globalAlpha = 0.85;
-  ctx.drawImage(rimCanvas, -imgW / 2, -imgH / 2, imgW, imgH);
-  ctx.restore();
-
-  ctx.drawImage(cutoutCanvas, -imgW / 2, -imgH / 2, imgW, imgH);
-
-  const sweepProg = clamp((sceneTimeSec / sceneDurationSec) * 2.2 - 0.4, -0.4, 1.4);
-  if (sweepProg >= 0 && sweepProg <= 1) {
-    ctx.save();
-    ctx.globalCompositeOperation = 'source-atop';
-    const sweepX = lerp(-imgW * 0.8, imgW * 0.8, sweepProg);
-    const sweepGrad = ctx.createLinearGradient(sweepX - 70, -imgH, sweepX + 70, imgH);
-    sweepGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-    sweepGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.48)');
-    sweepGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-    ctx.fillStyle = sweepGrad;
-    ctx.fillRect(-imgW / 2, -imgH / 2, imgW, imgH);
-    ctx.restore();
-  }
-
-  ctx.restore();
-
-  // 7. Cinematic Commercial Badges & Typography (strictly within 9:16 Safe Zones)
+  // 3. Cinematic Commercial Badges & Typography (strictly within >=12% top safe zone on 9:16)
   const transAlpha = inTransition ? clamp(transProgress * 1.5, 0, 1) : 1;
   const exitAlpha = clamp((sceneDurationSec - sceneTimeSec) / 0.22, 0, 1);
   const uiAlpha = clamp(transAlpha * exitAlpha, 0, 1);
@@ -1923,9 +1605,9 @@ function renderCinematicStudioScene(
   ctx.save();
   ctx.globalAlpha = uiAlpha;
 
-  const topTagY = isLandscape ? 38 * scaleFactor : 54 * scaleFactor;
+  const topTagY = isLandscape ? 38 * scaleFactor : Math.max(height * 0.13, 54 * scaleFactor);
   ctx.font = `800 ${Math.round(11 * scaleFactor)}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-  ctx.fillStyle = rgbStr(activeAccent, 0.9);
+  ctx.fillStyle = '#94A3B8';
   ctx.textAlign = 'center';
   ctx.fillText('DBUY OFFICIAL COMMERCIAL', safeCenterX, topTagY);
 
@@ -2387,7 +2069,9 @@ async function encodeAudioSynced60fpsWithMediaRecorder(
     }
 
     const sc = scheduledScenes[idx];
-    const text = sc.scene.voiceoverLine ? sanitizeSpokenVoiceoverScript(sc.scene.voiceoverLine) : '';
+    const text = sc.scene.voiceoverLine
+      ? formatTextForTtsPronunciation(sanitizeSpokenVoiceoverScript(sc.scene.voiceoverLine))
+      : '';
 
     isSceneSpeaking = false;
     isSceneSpeechEnded = false;
@@ -2894,14 +2578,7 @@ export async function renderProMotionCommercialVideo(
   const includeWebLink = params.includeWebLinkOverlay !== false;
   const particles = generateStudioParticles(30);
 
-  let webglSession: Product3dStudioSession | null = null;
-  if (aspectRatio === '9:16') {
-    webglSession = createProduct3dStudioSession(
-      preparedPhotos.map((p) => (p.cutoutCanvas || p.img) as HTMLCanvasElement),
-      targetWidth,
-      targetHeight
-    );
-  }
+  const webglSession: Product3dStudioSession | null = null;
 
   const createFrameRenderer = (w: number, h: number) => {
     const canvas = document.createElement('canvas');
@@ -2950,30 +2627,17 @@ export async function renderProMotionCommercialVideo(
           ? mixRgb(prev.photo.secondaryRgb, current.photo.secondaryRgb, easeWhipOut(transProgress))
           : current.photo.secondaryRgb;
 
-      // 9:16 Vertical: 2s 3D Kinetic Intro -> Three.js 360° Isolated Product Studio -> 2.8s Social CTA Outro
+      // 9:16 Vertical: 2s Brand Intro -> Clean 3-Layer 1080x1920 Stage Showcase -> 2.8s Social CTA Outro
       if (aspectRatio === '9:16') {
-        const focusModes: ShowcaseFocusMode[] = [
-          'orbit_360',
-          'texture_macro',
-          'hardware_zipper',
-          preparedPhotos.length > 1 ? 'interior_angle' : 'orbit_360',
-        ];
-        const focusMode = focusModes[activeIdx % focusModes.length];
-        const zoomBoost =
-          focusMode === 'texture_macro' || focusMode === 'hardware_zipper'
-            ? Math.sin(sceneProgress * Math.PI) * 0.48
-            : 0;
-        const activeCutout = current.photo.cutoutCanvas || current.photo.img;
-        const prevCutout =
-          inTransition && prev && prev.photo.url !== current.photo.url
-            ? prev.photo.cutoutCanvas || prev.photo.img
-            : null;
+        const activePhoto = current.photo.img;
+        const prevPhoto =
+          inTransition && prev && prev.photo.url !== current.photo.url ? prev.photo.img : null;
         render1080x19203dStageScene(
           ctx,
           w,
           h,
           params.product,
-          prevCutout || activeCutout,
+          prevPhoto || activePhoto,
           {
             progress: sceneProgress,
             globalTimeSec: masterElapsedSec,
@@ -2981,16 +2645,11 @@ export async function renderProMotionCommercialVideo(
             isStaticCover: false,
             customBadge: params.discountTag,
             tagline: params.tagline,
-            nextCutout: prevCutout ? activeCutout : null,
-            cutoutTransition: prevCutout ? easeWhipOut(transProgress) : 0,
+            calloutBadge: current.scene.calloutBadge || current.scene.headline,
+            nextCutout: prevPhoto ? activePhoto : null,
+            cutoutTransition: prevPhoto ? easeWhipOut(transProgress) : 0,
             accentColorHex: params.accentColorHex,
-            rawProductImage: activeCutout,
-            webglSession,
-            webglAngleIndex: current.index % preparedPhotos.length,
-            webglNextAngleIndex: prev ? prev.index % preparedPhotos.length : undefined,
-            webglAngleBlend: prevCutout ? easeWhipOut(transProgress) : 0,
-            webglFocusMode: focusMode,
-            webglZoomBoost: zoomBoost,
+            rawProductImage: activePhoto,
           },
           current.scene.role === 'cta' || masterElapsedSec >= targetMainDurationSec
         );
@@ -3038,43 +2697,18 @@ export async function renderProMotionCommercialVideo(
         bpm
       );
 
-      // 1b. Glowing 3D Studio Pedestal & Floor Reflection beneath Product
+      // 1b. Pre-compute layout anchors for floating overlay badges cleanly below product card
       const isLandscape = w > h;
       const scaleFactor = Math.min(w, h) / 720;
-      const beatPhase = (sceneTimeSec * (bpm / 60)) % 1;
-      const beatPulse = Math.pow(1 - beatPhase, 3);
-      const stageCenterX = isLandscape ? w / 2 : w * 0.45;
-      const stageCenterY = isLandscape ? h * 0.48 : h * 0.39;
-      const maxStageW = isLandscape ? w * 0.46 : w * 0.64;
-      const maxStageH = isLandscape ? h * 0.62 : h * 0.36;
+      const stageCenterY = isLandscape ? h * 0.49 : h * 0.45;
+      const maxStageW = isLandscape ? w * 0.44 : w * 0.62;
+      const maxStageH = isLandscape ? h * 0.48 : h * 0.34;
       let cardW = maxStageW;
-      let cardH = cardW / Math.max(0.55, Math.min(1.85, current.photo.aspect));
+      let cardH = cardW / Math.max(0.72, Math.min(1.65, current.photo.aspect));
       if (cardH > maxStageH) {
         cardH = maxStageH;
-        cardW = cardH * Math.max(0.55, Math.min(1.85, current.photo.aspect));
       }
-      cardW = Math.max(cardW, maxStageW * 0.72);
       cardH = Math.max(cardH, maxStageH * 0.68);
-
-      const pedestalRgb: [number, number, number] =
-        hexToRgb(params.dominantColors?.pedestalColor) || [30, 41, 59];
-      const pedestalCenterY = stageCenterY + cardH * 0.46;
-      const pedestalRadiusX = cardW * 0.64;
-      const pedestalRadiusY = pedestalRadiusX * 0.28;
-      const hoverOffsetY = Math.sin(sceneTimeSec * 2.6) * 8 * scaleFactor;
-
-      renderGlowingStudioPedestal(
-        ctx,
-        stageCenterX,
-        pedestalCenterY,
-        pedestalRadiusX,
-        pedestalRadiusY,
-        activeAccent,
-        pedestalRgb,
-        beatPulse,
-        hoverOffsetY,
-        scaleFactor
-      );
 
       // 2. Outgoing Whip-Cut Product Card during crisp 0.28s transition
       if (inTransition && prev) {
@@ -3211,11 +2845,7 @@ export async function renderProMotionCommercialVideo(
       if (aspectRatio === '9:16') {
         if (t < DBUY_INTRO_DURATION_SEC) {
           const introP = clamp(t / DBUY_INTRO_DURATION_SEC, 0, 1);
-          if (webglSession?.isWebglActive) {
-            webglSession.renderIntroFrame(ctx, w, h, t, introP);
-          } else {
-            renderWebsiteIntro(ctx, introP, w, h);
-          }
+          renderWebsiteIntro(ctx, introP, w, h);
           return;
         }
         const outroStart = Math.max(DBUY_INTRO_DURATION_SEC + 1, totalDurationSec - DBUY_OUTRO_DURATION_SEC);
