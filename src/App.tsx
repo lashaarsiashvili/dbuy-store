@@ -27,6 +27,7 @@ import { ProductDetailPage } from './components/ProductDetailPage';
 import { CategoryPage } from './components/CategoryPage';
 import { VerifiedDeliveriesPage } from './components/VerifiedDeliveriesPage';
 import { AdsGallery } from './components/AdsGallery';
+import { PromoVideoStudioPage } from './components/PromoVideoStudioPage';
 import { AuthCallbackPage } from './components/AuthCallbackPage';
 import { InstagramBioPage } from './components/InstagramBioPage';
 import { ToastContainer } from './components/ToastContainer';
@@ -307,6 +308,7 @@ const MainLayout: React.FC = () => {
         'my-orders': 'My Placed Orders',
         deliveries: 'Verified Live Customer Deliveries',
         campaigns: 'Tbilisi Ad Campaigns',
+        'promo-video': '9:16 Promo Video',
         'auth-callback': 'Google Authentication',
         bio: 'Instagram Shop · @dbuy.store',
       };
@@ -326,6 +328,7 @@ const MainLayout: React.FC = () => {
         'my-orders': 'ჩემი შეკვეთები',
         deliveries: 'ვერიფიცირებული მიწოდებები',
         campaigns: 'თბილისის სარეკლამო კამპანიები',
+        'promo-video': '9:16 სარეკლამო ვიდეო',
         'auth-callback': 'Google ავტორიზაცია',
         bio: 'Instagram მაღაზია · @dbuy.store',
       };
@@ -388,6 +391,7 @@ const MainLayout: React.FC = () => {
         {currentPage === 'my-orders' && <MyOrdersPage />}
         {currentPage === 'deliveries' && <PolicyPages policyType="deliveries" />}
         {currentPage === 'campaigns' && <AdsGallery />}
+        {currentPage === 'promo-video' && <PromoVideoStudioPage />}
         {currentPage === 'admin' && <AdminDashboard />}
         {currentPage === 'checkout' && <CheckoutPage />}
         {currentPage === 'auth-callback' && <AuthCallbackPage />}

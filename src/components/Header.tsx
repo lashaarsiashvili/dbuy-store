@@ -807,6 +807,19 @@ export const Header: React.FC = () => {
             >
               Gift Cards
             </button>
+
+            {/* 9:16 Promo Video */}
+            <button
+              type="button"
+              onClick={() => setCurrentPage('promo-video')}
+              className={`text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                currentPage === 'promo-video'
+                  ? 'text-blue-600 dark:text-blue-400 font-semibold'
+                  : 'text-[#1E293B] dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400'
+              }`}
+            >
+              Promo Video
+            </button>
           </div>
 
           {/* Right Trust Promises */}

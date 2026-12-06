@@ -141,6 +141,14 @@ export const Footer: React.FC = () => {
                   {t('nav.myOrders')}
                 </button>
               </li>
+              <li>
+                <button
+                  onClick={() => setCurrentPage('promo-video')}
+                  className="hover:text-white transition-colors cursor-pointer text-left"
+                >
+                  9:16 Promo Video
+                </button>
+              </li>
             </ul>
           </div>
 
