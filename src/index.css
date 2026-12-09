@@ -1245,3 +1245,126 @@ iframe[title*="PayPal"] {
   overflow: hidden !important;
 }
 
+/* ==========================================================================
+   Black Friday Product Card Discount Badge
+   Top-left corner card badge with crimson header, charcoal body, warm gold
+   accent border/inner glow, and crisp typography scaled for desktop & mobile
+   ========================================================================== */
+.product-card-badge-slot {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 10;
+  pointer-events: none;
+}
+
+.black-friday-badge {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 74px;
+  border-radius: 10px;
+  overflow: hidden;
+  background-color: #0f172a;
+  border: 1.5px solid rgba(245, 158, 11, 0.88);
+  box-shadow:
+    0 6px 14px rgba(0, 0, 0, 0.32),
+    0 2px 5px rgba(0, 0, 0, 0.22),
+    0 0 8px rgba(245, 158, 11, 0.22);
+  user-select: none;
+  pointer-events: none;
+}
+
+.black-friday-badge-header {
+  background: linear-gradient(180deg, #dc2626 0%, #b91c1c 100%);
+  color: #ffffff !important;
+  font-size: 7.8px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  text-align: center;
+  white-space: nowrap;
+  padding: 3.5px 4px 3px;
+  border-bottom: 1px solid rgba(0, 0, 0, 0.35);
+}
+
+.black-friday-badge-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(180deg, #0f172a 0%, #111111 100%);
+  padding: 4px 4px 4.5px;
+  box-shadow: inset 0 0 10px rgba(245, 158, 11, 0.28);
+}
+
+.black-friday-badge-percent {
+  color: #ffffff !important;
+  font-size: 19px;
+  font-weight: 900;
+  line-height: 0.96;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.black-friday-badge-off {
+  color: #ffffff !important;
+  font-size: 17px;
+  font-weight: 900;
+  line-height: 0.95;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+  margin-top: 1px;
+}
+
+.black-friday-badge-sub {
+  color: rgba(255, 255, 255, 0.94) !important;
+  font-size: 7.4px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  margin-top: 3px;
+}
+
+@media (max-width: 768px) {
+  .black-friday-badge {
+    width: 60px;
+    border-radius: 8px;
+    border-width: 1.25px;
+    box-shadow:
+      0 4px 10px rgba(0, 0, 0, 0.28),
+      0 1px 4px rgba(0, 0, 0, 0.2),
+      0 0 6px rgba(245, 158, 11, 0.2);
+  }
+
+  .black-friday-badge-header {
+    font-size: 6.3px;
+    letter-spacing: 0.02em;
+    padding: 2.5px 2px 2px;
+  }
+
+  .black-friday-badge-body {
+    padding: 3px 3px 3.5px;
+    box-shadow: inset 0 0 8px rgba(245, 158, 11, 0.26);
+  }
+
+  .black-friday-badge-percent {
+    font-size: 15px;
+  }
+
+  .black-friday-badge-off {
+    font-size: 13.5px;
+    margin-top: 1px;
+  }
+
+  .black-friday-badge-sub {
+    font-size: 6.2px;
+    letter-spacing: 0.04em;
+    margin-top: 2px;
+  }
+}
+
+

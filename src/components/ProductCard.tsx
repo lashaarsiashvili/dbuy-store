@@ -50,40 +50,46 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
     navigateToProduct(product.id);
   };
 
+  const resolvedOrigPrice =
+    product.origPrice ?? product.originalPrice ?? product.original_price ?? 0;
   const discountPercent =
-    product.origPrice && product.origPrice > product.price
-      ? Math.round(((product.origPrice - product.price) / product.origPrice) * 100)
+    resolvedOrigPrice > 0 && resolvedOrigPrice > product.price
+      ? Math.round(((resolvedOrigPrice - product.price) / resolvedOrigPrice) * 100)
       : 0;
 
-  // Determine badge type matching the reference picture:
-  // - If discountPercent > 0 (like -20% on HyperX or -25% on Sony Blue), show `-XX%` in soft pink pill
-  // - Else if product.badge === 'Best Seller', show `Bestseller` in solid blue pill
-  // - Else if product.badge === 'New', show `New` in solid green pill
   const renderBadge = () => {
     if (discountPercent > 0) {
       return (
-        <span className="inline-flex items-center justify-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FFD9DF] text-[#9F1239] tracking-tight">
-          -{discountPercent}%
-        </span>
+        <div
+          className="black-friday-badge"
+          aria-label={`Black Friday -${discountPercent}% OFF Mega Deal`}
+        >
+          <div className="black-friday-badge-header">BLACK FRIDAY</div>
+          <div className="black-friday-badge-body">
+            <span className="black-friday-badge-percent">-{discountPercent}%</span>
+            <span className="black-friday-badge-off">OFF</span>
+            <span className="black-friday-badge-sub">MEGA DEAL</span>
+          </div>
+        </div>
       );
     }
     if (product.badge === 'Best Seller') {
       return (
-        <span className="inline-flex items-center justify-center px-3 py-0.5 rounded-full text-[11px] font-bold bg-[#2563EB] text-white tracking-tight shadow-2xs">
+        <span className="product-card-badge inline-flex items-center justify-center px-3 py-0.5 rounded-full text-[11px] font-bold bg-[#2563EB] text-white tracking-tight shadow-2xs">
           Bestseller
         </span>
       );
     }
     if (product.badge === 'New') {
       return (
-        <span className="inline-flex items-center justify-center px-3 py-0.5 rounded-full text-[11px] font-bold bg-[#10B981] text-white tracking-tight shadow-2xs">
+        <span className="product-card-badge inline-flex items-center justify-center px-3 py-0.5 rounded-full text-[11px] font-bold bg-[#10B981] text-white tracking-tight shadow-2xs">
           New
         </span>
       );
     }
     if (product.badge === 'Hot Deal') {
       return (
-        <span className="inline-flex items-center justify-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FFD9DF] text-[#9F1239] tracking-tight">
+        <span className="product-card-badge inline-flex items-center justify-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FFD9DF] text-[#9F1239] tracking-tight">
           Deal
         </span>
       );
@@ -113,22 +119,24 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           borderTopRightRadius: '20px',
         }}
       >
-        {/* Floating Top Controls: Badge (Left) & Wishlist Heart (Right) */}
-        <div className="product-card-badge-container absolute top-2.5 left-2.5 right-2.5 z-10 flex items-center justify-between pointer-events-none">
-          <div className="pointer-events-auto">{renderBadge()}</div>
-          <button
-            type="button"
-            onClick={handleWishlistToggle}
-            aria-label={isFavorite ? t('wishlist.remove') : t('wishlist.add')}
-            className="product-card-wishlist-btn pointer-events-auto w-7 h-7 rounded-full flex items-center justify-center text-[#64748B] dark:text-slate-200 hover:text-red-500 dark:hover:text-red-400 transition-colors cursor-pointer bg-white/90 dark:bg-slate-900/85 backdrop-blur-xs shadow-2xs"
-          >
-            <Heart
-              className={`w-[18px] h-[18px] transition-transform duration-200 group-hover:scale-110 ${
-                isFavorite ? 'fill-red-500 text-red-500' : 'stroke-[1.8]'
-              }`}
-            />
-          </button>
+        {/* Top-Left Badge (Black Friday Discount Badge or Fallback Status Badge) */}
+        <div className="product-card-badge-slot absolute top-[10px] left-[10px] z-10 pointer-events-none">
+          {renderBadge()}
         </div>
+
+        {/* Top-Right Wishlist Heart Button */}
+        <button
+          type="button"
+          onClick={handleWishlistToggle}
+          aria-label={isFavorite ? t('wishlist.remove') : t('wishlist.add')}
+          className="product-card-wishlist-btn absolute top-[10px] right-[10px] z-10 pointer-events-auto w-7 h-7 rounded-full flex items-center justify-center text-[#64748B] dark:text-slate-200 hover:text-red-500 dark:hover:text-red-400 transition-colors cursor-pointer bg-white/90 dark:bg-slate-900/85 backdrop-blur-xs shadow-2xs"
+        >
+          <Heart
+            className={`w-[18px] h-[18px] transition-transform duration-200 group-hover:scale-110 ${
+              isFavorite ? 'fill-red-500 text-red-500' : 'stroke-[1.8]'
+            }`}
+          />
+        </button>
 
         {imgSrc ? (
           <CachedImage
@@ -197,9 +205,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
             <span className="product-card-price text-[17px] sm:text-[18px] font-extrabold text-[#0F172A] dark:text-white tracking-tight tabular-nums">
               {formatPrice(product.price)}
             </span>
-            {product.origPrice && product.origPrice > product.price && (
+            {resolvedOrigPrice > product.price && (
               <span className="product-card-orig-price text-[12px] font-medium text-[#94A3B8] line-through tabular-nums">
-                {formatPrice(product.origPrice)}
+                {formatPrice(resolvedOrigPrice)}
               </span>
             )}
           </div>
