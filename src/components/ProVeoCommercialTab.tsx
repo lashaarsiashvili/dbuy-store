@@ -29,7 +29,11 @@ import {
 import {
   buildDirectorFallbackScenes,
   buildProductBoundInitialScript,
+  countWords,
+  DBUY_SHORTS_ENGINE_CONFIG,
   ENFORCED_NEGATIVE_PROMPT,
+  estimateSpeechDurationSec,
+  getSpeakingRateForTone,
   sanitizeSpokenVoiceoverScript,
 } from '../utils/videoPromptOptimizer';
 import {
@@ -87,7 +91,7 @@ export const ProVeoCommercialTab: React.FC<ProVeoCommercialTabProps> = ({
     buildProductBoundInitialScript(product)
   );
   const [veoPrompt, setVeoPrompt] = useState<string>(
-    `Smooth 360-degree 3D studio orbit showcasing ONLY the isolated ${product.title || 'product'} floating cleanly over a sleek obsidian studio pedestal, macro camera zoom into surface texture, metallic hardware, zippers, and structural interior, dramatic cyan and warm amber rim lighting, photorealistic commercial cinematography, zero people, zero 2D picture frames, zero text overlays.`
+    `Vibrant deep-purple and royal-violet commercial studio cyclorama (#2E1065 to #6D28D9) with dramatic overhead volumetric spotlight beams and floating purple bokeh particles, showcasing ONLY the cleanly extracted 3D ${product.title || 'product'} hovering effortlessly above a glowing silver-and-white circular pedestal with concentric violet floor rings, smooth 3D orbit and macro push-in highlighting craft and key details, zero people, zero 2D picture frames, zero source text overlays, zero watermarks.`
   );
   const [activePlan, setActivePlan] = useState<CommercialVideoPlan | null>(null);
   const [scenes, setScenes] = useState<CommercialScenePlan[]>(() =>
@@ -102,12 +106,15 @@ export const ProVeoCommercialTab: React.FC<ProVeoCommercialTabProps> = ({
   const [statusDetail, setStatusDetail] = useState('');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const voWordCount = countWords(voiceoverScript);
+  const voEstimatedSec = estimateSpeechDurationSec(voiceoverScript, getSpeakingRateForTone(voiceTone));
+
   useEffect(() => {
     const firstImg = validImages[0] || firstValidProductImage || '';
     setHeroImageUrl(firstImg);
     setVoiceoverScript(buildProductBoundInitialScript(product));
     setVeoPrompt(
-      `Smooth 360-degree 3D studio camera orbit showcasing ONLY the isolated ${product.title || 'this product'} floating in a sleek modern 3D studio stage, macro push-in highlighting surface grain, hardware, zippers, and capacity, dynamic cyan and warm amber rim lighting, zero people, zero 2D frames, zero text overlays.`
+      `Vibrant deep-purple and royal-violet commercial studio cyclorama (#2E1065 to #6D28D9) with overhead volumetric spotlight beams and subtle bokeh particles, showcasing ONLY the cleanly extracted 3D ${product.title || 'this product'} floating above a glowing silver-and-white circular pedestal with concentric violet rings, smooth orbital reveal and macro detail push-in, zero people, zero 2D frames, zero source text overlays, zero watermarks.`
     );
     setActivePlan(null);
     setScenes(buildDirectorFallbackScenes(product, 'minimalist_studio'));
@@ -281,12 +288,12 @@ export const ProVeoCommercialTab: React.FC<ProVeoCommercialTabProps> = ({
         );
       }
 
-      // STEP 4/4: Compositing 2s Intro + Veo clip + voiceover + music + Social Outro
+      // STEP 4/4: Compositing Purple Spotlight Hook + Veo clip + Calm Voiceover + 3.0s www.dbuystore.com Outro
       setCurrentStep(4);
       setProgressPct(74);
       setStatusMessage(WORKFLOW_STEPS[3].label);
       setStatusDetail(
-        `Compositing 2s 3D Intro + Veo motion + voiceover + ${DBUY_OUTRO_DURATION_SEC}s Social Outro...`
+        `Compositing Veo 3D podium motion + calm ${getSpeakingRateForTone(voiceTone).toFixed(2)}x voiceover + ${DBUY_OUTRO_DURATION_SEC.toFixed(1)}s www.dbuystore.com Outro...`
       );
 
       const result = await composeVeoCommercialVideo(
@@ -337,11 +344,11 @@ export const ProVeoCommercialTab: React.FC<ProVeoCommercialTabProps> = ({
             <div className="text-sm font-black text-white flex items-center gap-2 flex-wrap">
               <span>{isKa ? 'Pro AI რეკლამა (Google Veo)' : 'Pro AI Commercial (Real Veo Video)'}</span>
               <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-black text-emerald-300 uppercase">
-                Unlimited · Up to 15s
+                Calm Pacing · Up to {Math.round(DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.maxTotalVideoDurationSec)}s
               </span>
             </div>
             <p className="text-[11px] text-slate-400">
-              Gemini 2.5 Pro script + Google Veo Image-to-Video + AI voiceover + auto-ducking music → single verified MP4
+              Purple 3D Podium Veo Video + Calm AI Voiceover + {DBUY_OUTRO_DURATION_SEC.toFixed(1)}s Subscribe &amp; www.dbuystore.com Outro
             </p>
           </div>
         </div>
@@ -459,7 +466,7 @@ export const ProVeoCommercialTab: React.FC<ProVeoCommercialTabProps> = ({
       <div className="space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider">
-            12–15s Commercial Voiceover Script
+            Commercial Voiceover Script ({voWordCount} words · ~{voEstimatedSec}s @ {getSpeakingRateForTone(voiceTone).toFixed(2)}x)
           </label>
           <button
             type="button"
@@ -482,7 +489,7 @@ export const ProVeoCommercialTab: React.FC<ProVeoCommercialTabProps> = ({
           onChange={(e) => setVoiceoverScript(e.target.value)}
           rows={2}
           className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-100 focus:outline-none focus:border-red-500 resize-none"
-          placeholder="12-15 second commercial voiceover script..."
+          placeholder="Calm commercial voiceover synced ahead of the 3.0s www.dbuystore.com outro..."
         />
 
         <div className="space-y-1">

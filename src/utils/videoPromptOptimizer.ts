@@ -1,6 +1,78 @@
 // ============================================================================
-// Commercial Video Ad Pipeline — Shared Types, Product Binding & In-Use Prompts
+// Commercial Video Ad Pipeline — Config, Pacing Calculator & Storyboards
 // ============================================================================
+
+/**
+ * PLUGGABLE ENGINE CONFIGURATION FOR DBUY STORE (www.dbuystore.com)
+ * ----------------------------------------------------------------------------
+ * Customize brand identity, 3.0s outro timing, purple studio spotlight palette,
+ * and calm voiceover pacing parameters in one place across Standard (Canvas/WebGL),
+ * Google Veo, Kling Wrapper, and 9:16 Cover generation workflows.
+ */
+export const DBUY_SHORTS_ENGINE_CONFIG = {
+  brand: {
+    brandName: 'DBUY STORE',
+    websiteUrl: 'www.dbuystore.com',
+    youtubeHandle: '@DbuyStore',
+    socialHandles: {
+      tiktok: '@dbuy.store',
+      instagram: '@dbuy.store',
+      facebook: 'DbuyStore',
+    },
+    tagline: 'Tech for a Better You',
+    subscribeCtaLabel: 'SUBSCRIBE FOR MORE DEALS',
+    // Immediate Opening Hook at t=0 (disable pre-hook dark intro card)
+    enableOpeningIntroCard: false,
+    introDurationSec: 0,
+    // Final 3.0 seconds dedicated to DBUY STORE brand outro + subscribe CTA
+    outroDurationSec: 3.0,
+    // Gentle lead-in before voiceover begins so first syllable never clips
+    voiceStartOffsetSec: 0.25,
+  },
+  voiceoverPacing: {
+    // Calm, authoritative commercial pace (~0.88x–0.92x) so narration never rushes
+    targetRate: 0.90,
+    minRate: 0.88,
+    maxRate: 0.92,
+    rateByTone: {
+      calm_luxury: 0.88,
+      friendly: 0.90,
+      energetic: 0.92,
+    } as Record<'energetic' | 'calm_luxury' | 'friendly', number>,
+    // Average clear English studio speech cadence at 1.0x before applying pace rate
+    wordsPerSecAt1x: 2.38,
+    sentencePauseSec: 0.36,
+    commaPauseSec: 0.16,
+    sceneTailBufferSec: 0.28,
+    minSceneDurationSec: 2.4,
+    maxSceneDurationSec: 8.5,
+    maxTotalVideoDurationSec: 28.0,
+  },
+  purpleStudioPalette: {
+    bgTop: '#1A0738',
+    bgMid: '#4C1D95',
+    bgUpperGlow: '#7C3AED',
+    bgFloor: '#0F0524',
+    spotlightBeam: 'rgba(233, 213, 255, 0.26)',
+    podiumRimTop: '#F8FAFC',
+    podiumRimMid: '#A78BFA',
+    podiumBase: '#2E1065',
+    neonRing: 'rgba(196, 181, 253, 0.82)',
+    accentGold: '#FACC15',
+    accentGoldDeep: '#F59E0B',
+    headlineWhite: '#FFFFFF',
+    badgeRedTop: '#EF4444',
+    badgeRedBottom: '#DC2626',
+    glassCardBg: 'rgba(22, 11, 46, 0.80)',
+    glassCardBorder: 'rgba(216, 180, 254, 0.42)',
+  },
+  visualRules: {
+    stripSourceTextAndWatermarks: true,
+    use3dFloatingProduct: true,
+    enableSpotlightBeams: true,
+    enablePodiumRings: true,
+  },
+} as const;
 
 export type CommercialAspectRatio = '9:16' | '16:9';
 
@@ -177,10 +249,10 @@ export function normalizeMotionStyle(
 }
 
 export const MANDATORY_STYLE_MODIFIERS =
-  'isolated photorealistic 3D studio product rotating 360 degrees in a sleek modern 3D studio environment, smooth weightless floating physics, volumetric spotlight sweep, macro camera zoom into surface texture, metallic hardware, zipper and interior compartments, 60fps ultra-smooth commercial finish, zero people, zero human models, zero hands, zero 2D picture frames, zero flat cards or collages, zero infographic text overlays, zero watermarks';
+  'isolated photorealistic 3D product hovering cleanly over a glowing silver-and-white circular pedestal inside a vibrant deep-purple and royal-violet studio backdrop (#2E1065 to #6D28D9), overhead volumetric spotlight beams, soft bokeh particles, crisp specular rim lighting, smooth weightless floating physics, 60fps commercial finish, zero people, zero human models, zero hands, zero 2D picture frames, zero flat cards or collages, zero source photo text overlays, zero watermarks';
 
 export const ENFORCED_NEGATIVE_PROMPT =
-  'people, person, human model, hands, faces, silhouettes of people, 2D picture frame, flat photo card, collage, split-screen boxes, infographic text overlays, callout arrows, subtitles, captions, on-screen text, letters, words, watermarks, logos, digital stamps, static slideshow, frozen still frame, distorted product geometry, cluttered background, blurry, low quality';
+  'people, person, human model, hands, faces, silhouettes of people, gloomy dark black background, 2D picture frame, flat photo card, collage, split-screen boxes, source text overlays, stickers, callout arrows, subtitles, captions, on-screen text, letters, words, watermarks, logos, digital stamps, static slideshow, frozen still frame, distorted product geometry, cluttered background, blurry, low quality';
 
 export const COMMERCIAL_ASPECT_RATIO_OPTIONS: Array<{
   value: CommercialAspectRatio;
@@ -411,12 +483,178 @@ export function verifyVoiceoverBindsProduct(
   return false;
 }
 
-export const SUBSCRIBE_CTA_VOICEOVER =
-  'Subscribe to our channel for more amazing deals and shop now at www.dbuystore.com!';
+export function getSpeakingRateForTone(tone: CommercialVoiceTone = 'friendly'): number {
+  const rate = DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.rateByTone[tone] ?? DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.targetRate;
+  return Math.max(
+    DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.minRate,
+    Math.min(DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.maxRate, rate)
+  );
+}
 
 /**
- * Builds a punchy, high-converting 10–15 second commercial voiceover script
- * (Hook -> Value/Demo -> Subscribe CTA, ~22–38 words) derived strictly from the product.
+ * Estimates calm, unhurried narration duration in seconds (~0.88x–0.92x commercial pace)
+ * factoring in word count, longer polysyllabic words, comma breaths, and sentence pauses.
+ */
+export function estimateSpeechDurationSec(
+  text: string,
+  paceRate: number = DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.targetRate
+): number {
+  const cleaned = sanitizeSpokenVoiceoverScript(text || '');
+  if (!cleaned) return 0;
+
+  const rate = Math.max(
+    DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.minRate,
+    Math.min(DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.maxRate, paceRate || 0.9)
+  );
+  const words = cleaned
+    .split(/\s+/)
+    .filter((token) => Boolean(token) && !/^[—–-]+$/.test(token));
+  if (words.length === 0) return 0;
+
+  // Polysyllabic / longer product words naturally take slightly longer to articulate cleanly
+  const weightedWordCount = words.reduce((acc, word) => {
+    const bare = word.replace(/[^a-z0-9]/gi, '');
+    if (bare.length >= 10) return acc + 1.38;
+    if (bare.length >= 7) return acc + 1.18;
+    if (bare.length <= 2) return acc + 0.78;
+    return acc + 1.0;
+  }, 0);
+
+  const sentenceCount = Math.max(0, (cleaned.match(/[.!?]+/g) || []).length - 1);
+  const commaCount = (cleaned.match(/[,;:—–]/g) || []).length;
+
+  const wordsPerSec = DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.wordsPerSecAt1x * rate;
+  const speechSec = weightedWordCount / Math.max(1.2, wordsPerSec);
+  const pauseSec =
+    sentenceCount * DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.sentencePauseSec +
+    commaCount * DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.commaPauseSec;
+
+  return Math.round((speechSec + pauseSec + 0.24) * 10) / 10;
+}
+
+export interface VoiceoverPacingPlan {
+  speakingRate: number;
+  estimatedVoiceSec: number;
+  introDurationSec: number;
+  voiceStartOffsetSec: number;
+  bodyDurationSec: number;
+  outroDurationSec: number;
+  totalDurationSec: number;
+  sceneDurationsSec: number[];
+}
+
+/**
+ * Dynamically allocates per-scene durations from each scene's spoken voiceover line
+ * (and actual decoded AudioBuffer duration when available) so narration never rushes or clips.
+ */
+export function allocateSceneDurationsFromVoiceover(
+  scenes: CommercialScenePlan[],
+  fullScript?: string,
+  options?: {
+    voiceTone?: CommercialVoiceTone;
+    actualVoiceDurationSec?: number;
+  }
+): CommercialScenePlan[] {
+  if (!Array.isArray(scenes) || scenes.length === 0) return [];
+  const rate = getSpeakingRateForTone(options?.voiceTone || 'friendly');
+  const cfg = DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing;
+  const fallbackSentences = sanitizeSpokenVoiceoverScript(fullScript || '')
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const rawDurations = scenes.map((scene, idx) => {
+    const line =
+      sanitizeSpokenVoiceoverScript(scene.voiceoverLine || scene.voiceover || '') ||
+      fallbackSentences[idx] ||
+      '';
+    const speechDur = estimateSpeechDurationSec(line, rate);
+    const padded = speechDur > 0 ? speechDur + cfg.sceneTailBufferSec : Math.max(cfg.minSceneDurationSec, Number(scene.durationSec) || 2.8);
+    return Math.max(cfg.minSceneDurationSec, Math.min(cfg.maxSceneDurationSec, padded));
+  });
+
+  const sumRaw = rawDurations.reduce((a, b) => a + b, 0);
+  let targetBodySum = sumRaw;
+  if (typeof options?.actualVoiceDurationSec === 'number' && options.actualVoiceDurationSec > 0.5) {
+    // Give spoken audio extra tail margin so narration finishes crisply before the final 3.0s outro
+    const desiredMin = options.actualVoiceDurationSec + cfg.sceneTailBufferSec * 1.4;
+    targetBodySum = Math.max(sumRaw, desiredMin);
+  }
+
+  const scale = sumRaw > 0 ? targetBodySum / sumRaw : 1;
+  return scenes.map((scene, idx) => {
+    const scaled = Math.round(rawDurations[idx] * scale * 10) / 10;
+    return {
+      ...scene,
+      durationSec: Math.max(cfg.minSceneDurationSec, scaled),
+    };
+  });
+}
+
+/**
+ * Full pacing calculator returning coordinated Opening Hook, Middle Product Value,
+ * Voiceover offset, and Final 3.0s DBUY STORE Outro bounds.
+ */
+export function calculateVoiceoverPacing(params: {
+  script?: string;
+  scenes?: CommercialScenePlan[];
+  voiceTone?: CommercialVoiceTone;
+  actualVoiceDurationSec?: number;
+  outroDurationSec?: number;
+  introDurationSec?: number;
+  voiceStartOffsetSec?: number;
+}): VoiceoverPacingPlan {
+  const speakingRate = getSpeakingRateForTone(params.voiceTone || 'friendly');
+  const introDurationSec = params.introDurationSec ?? DBUY_SHORTS_ENGINE_CONFIG.brand.introDurationSec;
+  const outroDurationSec = params.outroDurationSec ?? DBUY_SHORTS_ENGINE_CONFIG.brand.outroDurationSec;
+  const voiceStartOffsetSec = params.voiceStartOffsetSec ?? DBUY_SHORTS_ENGINE_CONFIG.brand.voiceStartOffsetSec;
+
+  const timedScenes =
+    params.scenes && params.scenes.length > 0
+      ? allocateSceneDurationsFromVoiceover(params.scenes, params.script, {
+          voiceTone: params.voiceTone,
+          actualVoiceDurationSec: params.actualVoiceDurationSec,
+        })
+      : [];
+
+  const estimatedFromScript = estimateSpeechDurationSec(params.script || '', speakingRate);
+  const estimatedVoiceSec =
+    typeof params.actualVoiceDurationSec === 'number' && params.actualVoiceDurationSec > 0.5
+      ? Math.round(params.actualVoiceDurationSec * 10) / 10
+      : estimatedFromScript;
+
+  const sceneDurationsSec = timedScenes.map((s) => s.durationSec);
+  const scenesSum = sceneDurationsSec.reduce((a, b) => a + b, 0);
+  const minVoiceWindow =
+    estimatedVoiceSec > 0
+      ? Math.max(0.5, voiceStartOffsetSec + estimatedVoiceSec + DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.sceneTailBufferSec - introDurationSec)
+      : 6.5;
+
+  const bodyDurationSec = Math.round(Math.max(6.5, scenesSum, minVoiceWindow) * 10) / 10;
+  const totalDurationSec = Math.min(
+    DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.maxTotalVideoDurationSec,
+    Math.round((introDurationSec + bodyDurationSec + outroDurationSec) * 10) / 10
+  );
+
+  return {
+    speakingRate,
+    estimatedVoiceSec,
+    introDurationSec,
+    voiceStartOffsetSec,
+    bodyDurationSec,
+    outroDurationSec,
+    totalDurationSec,
+    sceneDurationsSec,
+  };
+}
+
+export const SUBSCRIBE_CTA_VOICEOVER =
+  'Subscribe to our channel and visit www.dbuystore.com to shop yours today!';
+
+/**
+ * Builds a calm, structured commercial voiceover script
+ * (Opening Hook -> Middle Value & Features -> Final 3s Subscribe & www.dbuystore.com CTA)
+ * with crisp sentence boundaries so TTS never rushes or clips.
  */
 export function buildProductBoundInitialScript(product: {
   title?: string;
@@ -436,11 +674,11 @@ export function buildProductBoundInitialScript(product: {
     .replace(/^[-–—:\s]+/, '')
     .split(/\s+/)
     .filter(Boolean)
-    .slice(0, 9)
+    .slice(0, 8)
     .join(' ')
     .replace(/[.,;:!?]+$/, '');
 
-  const secondaryBenefit = (rawFeatures[1] || 'sleek modern design built for daily life')
+  const secondaryBenefit = (rawFeatures[1] || 'compact portable power built for fast results')
     .replace(/^[-–—:\s]+/, '')
     .split(/\s+/)
     .filter(Boolean)
@@ -453,16 +691,16 @@ export function buildProductBoundInitialScript(product: {
     : 'effortless everyday performance';
   const lowerSecondary = secondaryBenefit
     ? `${secondaryBenefit.charAt(0).toLowerCase()}${secondaryBenefit.slice(1)}`
-    : 'sleek modern design built for daily life';
+    : 'compact portable power built for fast results';
 
   const candidate = sanitizeSpokenVoiceoverScript(
-    `Ready to upgrade with ${shortName}? Experience ${lowerPrimary}, paired with ${lowerSecondary}. ${SUBSCRIBE_CTA_VOICEOVER}`
+    `Meet ${shortName}. Built for ${lowerPrimary}. Featuring ${lowerSecondary} for effortless results. ${SUBSCRIBE_CTA_VOICEOVER}`
   );
-  if (countWords(candidate) <= 46) {
+  if (countWords(candidate) <= 44) {
     return candidate;
   }
   return sanitizeSpokenVoiceoverScript(
-    `Meet ${shortName}. Built for ${lowerPrimary} and effortless daily performance. ${SUBSCRIBE_CTA_VOICEOVER}`
+    `Meet ${shortName}. Built for ${lowerPrimary}. Designed for effortless daily performance. ${SUBSCRIBE_CTA_VOICEOVER}`
   );
 }
 
@@ -564,22 +802,22 @@ export function optimizeCommercialVisualPrompt(
 
   const themeDirection: Record<CommercialVisualTheme, string> = {
     minimalist_studio:
-      'clean modern obsidian-to-navy 3D studio cyclorama with sweeping volumetric softbox reflections and soft contact shadow',
+      'vibrant deep-purple and royal-violet 3D studio cyclorama with overhead volumetric spotlight beams, soft bokeh dust motes, and a glowing circular white-and-silver 3D podium with concentric purple neon floor rings',
     lifestyle_home:
-      'clean architectural 3D studio podium bathed in warm directional rim light and subtle studio bokeh depth',
+      'rich royal-violet and amethyst 3D commercial stage lit by overhead dual spotlights, warm golden rim highlights, and a luminous circular 3D pedestal with clean soft depth shadow',
     tech_modern:
-      'sleek flagship 3D studio turntable with dramatic cyan and warm amber rim lighting, subtle floating light particles, and reflective slate floor',
+      'high-contrast electric-violet and ultra-purple 3D studio turntable with dramatic overhead volumetric spotlights, glowing white circular podium deck, neon lavender rings, and crisp specular rim light',
   };
 
   if (!cleaned) {
     const subject = sanitizeCommercialCopy(productTitle || 'the isolated hero product');
-    cleaned = `Photorealistic 3D studio showcase of the isolated ${subject} alone rotating smoothly 360 degrees while floating weightlessly, with smooth macro camera zooms into material texture, metal hardware, zippers, and craft details`;
+    cleaned = `Photorealistic 3D studio showcase of the isolated ${subject} hovering prominently over a glowing circular pedestal with rim highlights, subtle 3D tilt, and smooth camera push-in to craftsmanship details`;
   }
 
   const lower = cleaned.toLowerCase();
   const additions: string[] = [];
 
-  if (!lower.includes('3d studio') && !lower.includes('cyclorama') && !lower.includes('turntable')) {
+  if (!lower.includes('purple') && !lower.includes('violet') && !lower.includes('podium')) {
     additions.push(themeDirection[visualTheme]);
   }
   if (!lower.includes('zero 2d') && !lower.includes('zero people')) {
@@ -591,7 +829,7 @@ export function optimizeCommercialVisualPrompt(
 
 /**
  * Builds the cohesive Google Veo Image-to-Video master commercial motion prompt
- * focusing 100% on the isolated product alone in 3D space (zero people, zero 2D frames, zero clutter).
+ * focusing 100% on the isolated product alone on a glowing circular podium in a vibrant purple studio.
  */
 export function buildCombinedActionVideoPrompt(params: {
   product: {
@@ -614,11 +852,11 @@ export function buildCombinedActionVideoPrompt(params: {
 
   const themeLook: Record<CommercialVisualTheme, string> = {
     minimalist_studio:
-      'clean modern 3D studio cyclorama with animated softbox light sweeps and soft floor reflection',
+      'vibrant deep-purple and violet 3D studio cyclorama with volumetric overhead spotlight beams, glowing white-and-silver circular 3D pedestal, concentric purple floor rings, and soft bokeh highlights',
     lifestyle_home:
-      'sleek architectural 3D studio turntable with warm volumetric rim light and refined shadow depth',
+      'rich amethyst-violet 3D commercial podium stage with dramatic overhead spotlights, warm rim accents, and soft reflective depth',
     tech_modern:
-      'dark flagship 3D studio turntable with sweeping cyan and warm amber rim lights across a reflective floor',
+      'vivid royal-purple and neon-violet 3D studio pedestal with twin overhead spotlights, bright rim highlights, and luminous circular floor rings',
   };
 
   const leadSceneMotion = params.scenes
@@ -627,13 +865,13 @@ export function buildCombinedActionVideoPrompt(params: {
     .filter(Boolean)
     .join(' Then transition smoothly: ');
 
-  return `Photorealistic 3D studio commercial film (${params.aspectRatio} vertical) showcasing ONLY the isolated "${cleanTitle}" floating and rotating 360 degrees cleanly on its own. ${
-    topFeatures ? `Highlight craft details cleanly: ${topFeatures}. ` : ''
+  return `Photorealistic 3D studio commercial film (${params.aspectRatio} vertical) showcasing ONLY the isolated "${cleanTitle}" cleanly extracted without any photo frames or clutter, hovering in 3D over a glowing circular studio podium. ${
+    topFeatures ? `Highlight craft & features cleanly: ${topFeatures}. ` : ''
   }Environment: ${themeLook[params.visualTheme]}. ${
     leadSceneMotion
       ? `Motion choreography: ${leadSceneMotion}. `
-      : 'Begin with a fluid 360-degree 3D studio orbit around the isolated product, glide smoothly into macro close-ups revealing surface texture, metal hardware, zipper craft, and interior depth, then return to a balanced hero reveal. '
-  }Preserve exact product shape, color, and proportions faithfully. ZERO people, ZERO human models or hands, ZERO 2D flat photo frames or cards, ZERO collages, ZERO infographic text overlays, ZERO captions, ZERO watermarks.`;
+      : 'Open immediately on a crisp 3D pedestal hero shot under purple overhead spotlights, sweep smoothly around product angles and close-up details, and finish centered above the glowing podium. '
+  }Preserve exact product shape, colors, and proportions faithfully. ZERO people, ZERO human models or hands, ZERO 2D flat photo frames or cards, ZERO collages, ZERO source photo text overlays, ZERO captions, ZERO watermarks.`;
 }
 
 export function getVoiceStylePrompt(
@@ -645,20 +883,20 @@ export function getVoiceStylePrompt(
   if (tone === 'energetic') {
     return {
       voiceName: 'Puck',
-      styleInstruction: `Crisp, confident, upbeat ${regionNote} product showcase narration`,
+      styleInstruction: `Crisp, confident, upbeat ${regionNote} product showcase narration spoken at an unhurried 0.92x commercial pace with clear articulation and crisp natural pauses between sentences`,
     };
   }
 
   if (tone === 'calm_luxury') {
     return {
       voiceName: 'Charon',
-      styleInstruction: `Calm, refined, smooth ${regionNote} luxury product showcase narration`,
+      styleInstruction: `Calm, refined, smooth ${regionNote} commercial narration spoken at a measured 0.88x broadcast pace with unhurried phrasing and gentle pauses between sentences`,
     };
   }
 
   return {
     voiceName: 'Kore',
-    styleInstruction: `Warm, natural, professional ${regionNote} product showcase narration`,
+    styleInstruction: `Warm, clear, trustworthy ${regionNote} commercial narration spoken at a relaxed 0.90x studio pace with clean sentence pauses so every product benefit lands clearly`,
   };
 }
 
@@ -688,11 +926,12 @@ export function buildEnglishTtsPrompt(
   script: string,
   tone: CommercialVoiceTone,
   accent: CommercialVoiceAccent
-): { voiceName: string; styleInstruction: string; promptText: string } {
+): { voiceName: string; styleInstruction: string; promptText: string; targetRate: number } {
   const spokenOnly = sanitizeSpokenVoiceoverScript(script);
   const phoneticText = formatTextForTtsPronunciation(spokenOnly);
   const { voiceName, styleInstruction } = getVoiceStylePrompt(tone, accent);
-  return { voiceName, styleInstruction, promptText: phoneticText };
+  const targetRate = getSpeakingRateForTone(tone);
+  return { voiceName, styleInstruction, promptText: phoneticText, targetRate };
 }
 
 /**
@@ -833,7 +1072,8 @@ export function generateFallbackSpeechWav(script: string): string {
 
 /**
  * Generates clean, product-bound 4-scene kinetic callout & motion storyboard defaults
- * (~9.6s main + 3s DBuy Outro = ~12.6s total) before or alongside Gemini Director planning.
+ * (Opening 3D Podium Hook -> Middle Angles & Features -> Closing CTA Bridge -> Final 3.0s Outro)
+ * with dynamic durations calculated directly from calm commercial voiceover pacing.
  */
 export function buildDirectorFallbackScenes(
   product: {
@@ -842,7 +1082,8 @@ export function buildDirectorFallbackScenes(
     features?: string[];
     price?: number;
   },
-  visualTheme: CommercialVisualTheme = 'minimalist_studio'
+  visualTheme: CommercialVisualTheme = 'minimalist_studio',
+  voiceTone: CommercialVoiceTone = 'friendly'
 ): CommercialScenePlan[] {
   const cleanTitle = sanitizeCommercialCopy(product.title || 'Featured Collection');
   const shortName = extractSpeakableProductName(cleanTitle);
@@ -850,15 +1091,15 @@ export function buildDirectorFallbackScenes(
     .map((f) => sanitizeSpokenVoiceoverScript(String(f || '')))
     .filter(Boolean);
 
-  const badge1 = (cleanedFeatures[0] || 'Signature Design')
+  const badge1 = (cleanedFeatures[0] || 'Fast Everyday Performance')
     .split(/\s+/)
     .slice(0, 4)
     .join(' ');
-  const badge2 = (cleanedFeatures[1] || 'Fine Craftsmanship')
+  const badge2 = (cleanedFeatures[1] || 'USB Charging & Compact')
     .split(/\s+/)
     .slice(0, 4)
     .join(' ');
-  const badge3 = (cleanedFeatures[2] || 'Everyday Versatility')
+  const badge3 = (cleanedFeatures[2] || 'Built For Real Results')
     .split(/\s+/)
     .slice(0, 4)
     .join(' ');
@@ -874,21 +1115,22 @@ export function buildDirectorFallbackScenes(
       ? `Only $${(Math.round(Number(product.price) * 100) / 100).toFixed(
           Number.isInteger(Number(product.price)) ? 0 : 2
         )}`
-      : 'Limited Stock';
+      : 'Limited Offer';
 
-  return [
+  const scenes: CommercialScenePlan[] = [
     {
       sceneNumber: 1,
       role: 'hook',
-      roleLabel: '360° 3D Reveal',
-      durationSec: 2.3,
+      roleLabel: 'Opening Hook · 3D Podium',
+      durationSec: 2.8,
       headline: shortName.toUpperCase(),
-      subheadline: badge1,
+      subheadline: `${badge1.toUpperCase()} // ${badge2.toUpperCase()}`,
       calloutBadge: badge1,
-      highlightWord: shortName.split(/\s+/)[0] || 'SIGNATURE',
-      voiceoverLine: sentences[0] || `Ready to upgrade with ${shortName}?`,
+      specDetail: badge1,
+      highlightWord: shortName.split(/\s+/)[0] || 'FEATURED',
+      voiceoverLine: sentences[0] || `Meet ${shortName}.`,
       visualPrompt: optimizeCommercialVisualPrompt(
-        `Smooth 360-degree 3D studio reveal of isolated ${cleanTitle} floating over reflective studio podium`,
+        `Immediate hero hook showcasing isolated ${cleanTitle} floating in 3D over a glowing silver circular podium in a vibrant purple studio with overhead spotlights`,
         visualTheme,
         cleanTitle
       ),
@@ -899,16 +1141,17 @@ export function buildDirectorFallbackScenes(
     {
       sceneNumber: 2,
       role: 'showcase',
-      roleLabel: 'Texture & Material',
-      durationSec: 2.5,
+      roleLabel: 'Angles & Core Features',
+      durationSec: 3.0,
       headline: badge1.toUpperCase(),
-      subheadline: badge2,
+      subheadline: badge2.toUpperCase(),
       calloutBadge: badge2,
-      highlightWord: badge1.split(/\s+/)[0] || 'PREMIUM',
+      specDetail: badge2,
+      highlightWord: badge1.split(/\s+/)[0] || 'POWER',
       voiceoverLine:
-        sentences[1] || `Crafted with ${badge1.toLowerCase()} for effortless everyday elegance.`,
+        sentences[1] || `Built for ${badge1.toLowerCase()}, with ${badge2.toLowerCase()} in seconds.`,
       visualPrompt: optimizeCommercialVisualPrompt(
-        `Smooth macro zoom gliding across leather weave, material texture, and stitching details of isolated ${cleanTitle}`,
+        `Smooth 3D orbit revealing alternate angles, finish details, and key hardware of isolated ${cleanTitle} under bright purple studio spotlights`,
         visualTheme,
         cleanTitle
       ),
@@ -919,16 +1162,19 @@ export function buildDirectorFallbackScenes(
     {
       sceneNumber: 3,
       role: 'benefit',
-      roleLabel: 'Hardware & Capacity',
-      durationSec: 2.5,
+      roleLabel: 'Real-World Value',
+      durationSec: 2.8,
       headline: badge2.toUpperCase(),
-      subheadline: badge3,
+      subheadline: badge3.toUpperCase(),
       calloutBadge: badge3,
-      highlightWord: badge2.split(/\s+/)[0] || 'CRAFTED',
+      specDetail: badge3,
+      highlightWord: badge2.split(/\s+/)[0] || 'SMART',
       voiceoverLine:
-        sentences[2] || `Finished with ${badge2.toLowerCase()} and spacious daily storage.`,
+        sentences[2] && sentences[2] !== SUBSCRIBE_CTA_VOICEOVER
+          ? sentences[2]
+          : `Designed with ${badge3.toLowerCase()} for effortless everyday results.`,
       visualPrompt: optimizeCommercialVisualPrompt(
-        `3D orbital close-up highlighting metallic hardware, zippers, clasps, and multi-angle form of isolated ${cleanTitle}`,
+        `Dynamic macro close-up pushing into functional details and build quality of isolated ${cleanTitle} hovering above the glowing pedestal`,
         visualTheme,
         cleanTitle
       ),
@@ -939,15 +1185,16 @@ export function buildDirectorFallbackScenes(
     {
       sceneNumber: 4,
       role: 'cta',
-      roleLabel: 'Urgency CTA',
-      durationSec: 2.3,
-      headline: 'SHOP AT DBUYSTORE',
-      subheadline: `${priceTag} · Worldwide Shipping`,
+      roleLabel: 'Offer & 3s Outro Handoff',
+      durationSec: 3.0,
+      headline: shortName.toUpperCase(),
+      subheadline: `${priceTag.toUpperCase()} · DBUY STORE`,
       calloutBadge: priceTag,
+      specDetail: 'www.dbuystore.com',
       highlightWord: 'DBUY',
-      voiceoverLine: SUBSCRIBE_CTA_VOICEOVER,
+      voiceoverLine: sentences[sentences.length - 1] || SUBSCRIBE_CTA_VOICEOVER,
       visualPrompt: optimizeCommercialVisualPrompt(
-        `Final 360-degree hero studio spin of isolated ${cleanTitle} with golden volumetric rim glow`,
+        `Final 3D hero reveal of isolated ${cleanTitle} above the spotlighted circular purple podium with warm golden rim highlights`,
         visualTheme,
         cleanTitle
       ),
@@ -956,5 +1203,7 @@ export function buildDirectorFallbackScenes(
       cameraMotion: 'zoom_punch',
     },
   ];
+
+  return allocateSceneDurationsFromVoiceover(scenes, script, { voiceTone });
 }
 

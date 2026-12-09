@@ -371,7 +371,7 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
         ? 'Google Veo AI'
         : 'AI';
     const outroSuffix = result.hasBrandedOutro
-      ? ` + 2s Intro & ${DBUY_OUTRO_DURATION_SEC}s Social Outro`
+      ? ` + ${DBUY_OUTRO_DURATION_SEC.toFixed(1)}s www.dbuystore.com Outro`
       : '';
     const formatExt = result.file.type.includes('webm') ? 'WebM' : 'MP4';
     setStatusAlert({
@@ -690,7 +690,7 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
                 <Sparkles className="w-3.5 h-3.5 shrink-0" />
                 <span>Mode 1: Standard</span>
               </span>
-              <span className="text-[10px] opacity-85 font-medium truncate max-w-full">Slideshow + Captions</span>
+              <span className="text-[10px] opacity-85 font-medium truncate max-w-full">3D Purple Podium + VO</span>
             </button>
 
             <button

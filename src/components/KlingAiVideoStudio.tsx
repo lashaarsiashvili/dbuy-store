@@ -276,11 +276,11 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
         return;
       }
 
-      // Wrap generated 9:16 Kling AI clip with mandatory 2s 3D Intro + 2.8s Social CTA Outro
+      // Wrap generated 9:16 Kling AI clip with cohesive 3.0s DBUY STORE purple studio outro
       setStatusMessage(
         isKa
-          ? `ემატება 2წმ 3D ინტრო და ${DBUY_OUTRO_DURATION_SEC}წმ სოც. აუტრო (www.dbuystore.com)...`
-          : `Adding 2s 3D www.dbuystore.com Intro & ${DBUY_OUTRO_DURATION_SEC}s Social CTA Outro...`
+          ? `ემატება ${DBUY_OUTRO_DURATION_SEC.toFixed(1)}წმ www.dbuystore.com სოც. აუტრო...`
+          : `Adding ${DBUY_OUTRO_DURATION_SEC.toFixed(1)}s www.dbuystore.com Brand & Subscribe Outro...`
       );
 
       const wrapped = await wrapVideoClipWithDbuyIntroAndOutro(
@@ -304,8 +304,8 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
       setStatusMessage(isKa ? 'ბრენდირებული 9:16 ვიდეო მზადაა!' : 'Branded 9:16 video successfully generated!');
       addToast(
         isKa
-          ? '✨ Kling AI 9:16 სარეკლამო ვიდეო (3D ინტრო + აუტრო) მზადაა!'
-          : '✨ Kling AI 9:16 Promo Video with 3D Intro & Social Outro is ready!',
+          ? `✨ Kling AI 9:16 სარეკლამო ვიდეო (${DBUY_OUTRO_DURATION_SEC.toFixed(1)}წმ აუტრო) მზადაა!`
+          : `✨ Kling AI 9:16 Promo Video with ${DBUY_OUTRO_DURATION_SEC.toFixed(1)}s www.dbuystore.com Outro is ready!`,
         'success'
       );
 

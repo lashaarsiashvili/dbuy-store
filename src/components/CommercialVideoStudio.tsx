@@ -50,7 +50,10 @@ import {
 import {
   buildDirectorFallbackScenes,
   buildProductBoundInitialScript,
+  calculateVoiceoverPacing,
   countWords,
+  estimateSpeechDurationSec,
+  getSpeakingRateForTone,
   normalizeMotionStyle,
   sanitizeSpokenVoiceoverScript,
 } from '../utils/videoPromptOptimizer';
@@ -250,10 +253,19 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
       : '';
 
   const wordCount = useMemo(() => countWords(voiceoverScript), [voiceoverScript]);
+  const pacingPreview = useMemo(
+    () =>
+      calculateVoiceoverPacing({
+        script: voiceoverScript,
+        scenes,
+        voiceTone,
+      }),
+    [voiceoverScript, scenes, voiceTone]
+  );
   const estimatedSpeechSec = useMemo(() => {
     if (wordCount === 0) return 0;
-    return Math.round((wordCount / 2.65) * 10) / 10;
-  }, [wordCount]);
+    return estimateSpeechDurationSec(voiceoverScript, getSpeakingRateForTone(voiceTone));
+  }, [voiceoverScript, wordCount, voiceTone]);
 
   const outputDimensionsLabel = useMemo(() => {
     if (aspectRatio === '16:9') {
@@ -318,7 +330,7 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
       setVoiceoverScript(nextPlan.fullVoiceoverScript);
       setShowSceneInspector(true);
       onToast?.(
-        'Gemini AI Director crafted a 12s Hook → Benefit → CTA script, kinetic callout badges & camera choreography.',
+        'Gemini AI Director crafted a Purple Spotlight Hook → Value → CTA script, dynamic scene pacing & camera choreography.',
         'success'
       );
     } catch (err: any) {
@@ -469,8 +481,8 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
         setRenderProgress({
           stage: 'planning',
           progressPct: 6,
-          message: 'Step A · Gemini AI Director Crafting 12s Commercial...',
-          detail: 'Analyzing photos for Hook → Benefit → CTA script, callout badges & camera moves',
+          message: 'Step A · Gemini AI Director Crafting Paced Commercial...',
+          detail: 'Analyzing photos for 3D Purple Spotlight Hook → Value → 3.0s Outro & calm VO pacing',
         });
 
         try {
@@ -610,8 +622,8 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
             </h4>
             <p className="text-[11px] text-slate-400">
               {aspectRatio === '9:16'
-                ? `1080×1920 3D WebGL Rotating Studio · 2s Intro & ${DBUY_OUTRO_DURATION_SEC}s Social Outro`
-                : `16:9 Widescreen Studio · Audio-Synced Captions & ${DBUY_OUTRO_DURATION_SEC}s Social Outro`}
+                ? `1080×1920 Purple Spotlight 3D Podium · Calm VO Pacing & ${DBUY_OUTRO_DURATION_SEC.toFixed(1)}s www.dbuystore.com Outro`
+                : `16:9 Widescreen Studio · Audio-Synced Captions & ${DBUY_OUTRO_DURATION_SEC.toFixed(1)}s Social Outro`}
             </p>
           </div>
         </div>
@@ -838,7 +850,7 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
             {isPlanning ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Directing 12s Script &amp; Motion...</span>
+                <span>Directing Paced Script &amp; Motion...</span>
               </>
             ) : (
               <>
@@ -859,18 +871,18 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
           </div>
         )}
 
-        {/* Editable 12s Commercial Voiceover Script (Hook -> Key Benefit -> Urgency CTA) */}
+        {/* Editable Calm Commercial Voiceover Script (Opening Hook -> Product Value -> 3s Outro CTA) */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-[11px] gap-2">
             <span className="font-semibold text-slate-300">
-              12s Commercial Script (Hook → Key Benefit → Urgency CTA)
+              Commercial Voiceover Script (0.88x–0.92x Calm Pace · Auto-Sized Scenes)
             </span>
             <span
               className={`font-bold tabular-nums shrink-0 ${
-                wordCount >= 14 && wordCount <= 48 ? 'text-emerald-400' : 'text-amber-300'
+                wordCount >= 14 && wordCount <= 52 ? 'text-emerald-400' : 'text-amber-300'
               }`}
             >
-              {wordCount} words · ~{estimatedSpeechSec}s speech
+              {wordCount} words · ~{estimatedSpeechSec}s VO · {pacingPreview.totalDurationSec.toFixed(1)}s total (+{DBUY_OUTRO_DURATION_SEC.toFixed(1)}s outro)
             </span>
           </div>
           <textarea
@@ -1091,7 +1103,7 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
             <div className="text-[11px] font-bold text-white">Script &amp; Kinetic Callouts</div>
             <p className="text-[10px] text-slate-400 leading-snug">
               Analyzes {selectedImages.length} photo{selectedImages.length === 1 ? '' : 's'} +
-              product copy for a punchy 12s Hook → Benefit → CTA script &amp; transition cues.
+              product copy for a calm Hook → Value → CTA script &amp; dynamically timed scenes.
             </p>
           </div>
 
@@ -1110,10 +1122,10 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
                 />
               )}
               <div className="min-w-0">
-                <div className="text-[11px] font-bold text-white truncate">3D WebGL Studio</div>
+                <div className="text-[11px] font-bold text-white truncate">3D Purple Podium</div>
                 <p className="text-[10px] text-slate-400 leading-snug">
-                  Isolated 360° 3D product orbit, macro texture/hardware zoom &amp; synced bold
-                  subtitles (zero 2D frames).
+                  Cleanly extracted 3D product over glowing circular pedestal &amp; purple spotlights
+                  (zero source clutter).
                 </p>
               </div>
             </div>
@@ -1122,13 +1134,14 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
           {/* Stage C */}
           <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 space-y-1">
             <div className="flex items-center justify-between text-[10px] font-extrabold">
-              <span className="text-sky-400">STEP C · INTRO, AUDIO &amp; OUTRO</span>
-              <span className="text-slate-500">2s + {DBUY_OUTRO_DURATION_SEC}s</span>
+              <span className="text-purple-400">STEP C · AUDIO &amp; 3S OUTRO</span>
+              <span className="text-slate-500">{DBUY_OUTRO_DURATION_SEC.toFixed(1)}s Outro</span>
             </div>
-            <div className="text-[11px] font-bold text-white">3D Intro + Social Outro</div>
+            <div className="text-[11px] font-bold text-white">Subscribe + www.dbuystore.com</div>
             <p className="text-[10px] text-slate-400 leading-snug">
-              2s 3D <span className="text-sky-300 font-semibold">www.dbuystore.com</span> intro,
-              17% ducked beat &amp; {DBUY_OUTRO_DURATION_SEC}s YouTube/TikTok/IG/FB CTA.
+              Calm {getSpeakingRateForTone(voiceTone).toFixed(2)}x VO, 17% ducked beat &amp;{' '}
+              {DBUY_OUTRO_DURATION_SEC.toFixed(1)}s{' '}
+              <span className="text-purple-300 font-semibold">www.dbuystore.com</span> + Subscribe outro.
             </p>
           </div>
         </div>
@@ -1157,7 +1170,7 @@ export const CommercialVideoStudio: React.FC<CommercialVideoStudioProps> = ({
               className="mt-0.5 rounded border-slate-600 bg-slate-900 text-cyan-500 focus:ring-cyan-500"
             />
             <span className="leading-snug">
-              Include 2s Brand Intro + {DBUY_OUTRO_DURATION_SEC}s Social Follow Outro (
+              Include {DBUY_OUTRO_DURATION_SEC.toFixed(1)}s DBUY STORE Subscribe Outro (
               <code className="text-slate-300">www.dbuystore.com</code>)
             </span>
           </label>

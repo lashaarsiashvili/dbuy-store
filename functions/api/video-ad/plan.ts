@@ -1,5 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
 import {
+  allocateSceneDurationsFromVoiceover,
   buildCombinedActionVideoPrompt,
   CommercialAspectRatio,
   CommercialMotionStyle,
@@ -10,6 +11,7 @@ import {
   CommercialVisualTheme,
   CommercialVoiceTone,
   countWords,
+  DBUY_SHORTS_ENGINE_CONFIG,
   ENFORCED_NEGATIVE_PROMPT,
   enforceShortVoiceoverScript,
   MANDATORY_STYLE_MODIFIERS,
@@ -19,6 +21,10 @@ import {
   sanitizeSpokenVoiceoverScript,
   SUBSCRIBE_CTA_VOICEOVER,
 } from '../../../src/utils/videoPromptOptimizer';
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
 
 const CORS_HEADERS = {
   'Content-Type': 'application/json',
@@ -32,10 +38,10 @@ export async function onRequestOptions() {
 }
 
 const ROLE_LABELS: Record<CommercialSceneRole, string> = {
-  hook: 'Hook & Reveal',
-  showcase: 'Key Benefit',
-  benefit: 'Feature Proof',
-  cta: 'Urgency CTA',
+  hook: 'Opening Hook · 3D Podium',
+  showcase: 'Angles & Core Features',
+  benefit: 'Real-World Value',
+  cta: 'Offer & 3s Outro Handoff',
 };
 
 interface InlineImageInput {
@@ -177,57 +183,59 @@ export async function onRequestPost(context: any) {
     const rawDescriptionInput = `${description || title}.${featuresText}${priceText}`.trim();
 
     const prompt = `# ROLE & OBJECTIVE
-You are a high-converting TikTok, Instagram Reels & YouTube Shorts AI Commercial Director creating a punchy 12-second product ad for DBuy Store.
+You are a high-converting YouTube Shorts, Instagram Reels & TikTok AI Commercial Director creating a vibrant Purple Studio 3D Product Ad for ${DBUY_SHORTS_ENGINE_CONFIG.brand.brandName} (${DBUY_SHORTS_ENGINE_CONFIG.brand.websiteUrl}).
 ${
   inlineImages.length > 0
-    ? `You are viewing ${inlineImages.length} real product photo(s) attached to this request. Study the exact product design, colors, finishes, standout features, and everyday use case.`
+    ? `You are viewing ${inlineImages.length} real product photo(s) attached to this request. Study ONLY the isolated product silhouette, colors, finishes, charging/power features, and real-world value — ignoring any source text overlays, stickers, watermarks, or cluttered flat templates.`
     : ''
 }
 
-# PART 1: PUNCHY 12-SECOND COMMERCIAL SCRIPT ("fullVoiceoverScript")
-- Structure strictly as: Hook -> Key Benefit -> Proof/Demo -> Subscribe & Shop CTA.
-- Target 26 to 42 words total (3 to 4 crisp, energetic sentences) tailored to a "${voiceTone}" voice delivery.
-- Sound like a viral high-converting social brand ad — natural, vivid, scroll-stopping, and benefit-led.
-- MUST end with this exact closing sentence synced to the final 3-second outro: "${SUBSCRIBE_CTA_VOICEOVER}"
-- Distribute the spoken lines cleanly across the 4 scenes' "voiceoverLine" fields for narration voiceover (Scene 4 MUST deliver the subscribe call-to-action).
+# PART 1: CALM, NATURAL COMMERCIAL VOICEOVER ("fullVoiceoverScript")
+- Structure strictly across 3 story beats:
+  1) Opening Hook (immediate 3D podium showcase)
+  2) Middle Product Value (angles, standout features, real-world convenience)
+  3) Closing Bridge + Outro CTA
+- Target 26 to 40 words total (4 clean, well-punctuated sentences) spoken at a calm, unhurried commercial pace (~${DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.targetRate.toFixed(2)}x) with natural breathing pauses between sentences so narration NEVER rushes or clips.
+- MUST end with this exact closing sentence synced just ahead of the final 3.0-second www.dbuystore.com + Subscribe outro: "${SUBSCRIBE_CTA_VOICEOVER}"
+- Distribute the spoken lines cleanly across the 4 scenes' "voiceoverLine" fields (Scene 4 MUST deliver the subscribe & shop CTA).
 
-# PART 2: SCENE-BY-SCENE KINETIC TYPOGRAPHY & MOTION CHOREOGRAPHY ("scenes")
-- Output exactly 4 scenes with roles: "hook", "showcase", "benefit", "cta" totaling ~9.6 seconds (followed by a 2s 3D Brand Intro & ~3s DBuy Social Outro).
-- Scene cadence guidance for 9:16 3D studio rendering:
-  * Scene 1 (hook): 360-degree 3D studio orbital reveal of the isolated product alone.
-  * Scene 2 (showcase): Smooth macro zoom highlighting surface/material texture (e.g. vegan leather grain, weave, brushed finish).
-  * Scene 3 (benefit): Smooth 3D close-up showcasing hardware, metallic clasp/zipper, and interior capacity or craftsmanship.
-  * Scene 4 (cta): Clean closing 360-degree hero orbit synced with subscribe CTA.
+# PART 2: SCENE-BY-SCENE STORYBOARD & 3D PURPLE PODIUM CHOREOGRAPHY ("scenes")
+- Output exactly 4 scenes with roles: "hook", "showcase", "benefit", "cta". Note: there is NO dark 2s opening intro—Scene 1 opens IMMEDIATELY on the vibrant purple 3D spotlight podium, and after Scene 4 the renderer appends the dedicated 3.0s DBUY STORE Subscribe + www.dbuystore.com outro.
+- Scene cadence guidance for 9:16 Purple Spotlight 3D Podium rendering:
+  * Scene 1 (hook): Immediate floating 3D product hero reveal on a glowing silver-and-white circular podium under volumetric purple overhead spotlights (#2E1065 to #6D28D9).
+  * Scene 2 (showcase): Smooth 3D perspective angle shift highlighting core features, power/charging capability, and surface craftsmanship.
+  * Scene 3 (benefit): Dynamic macro close-up proving fast real-world performance and build reliability.
+  * Scene 4 (cta): Final spotlight hero orbit with crisp offer framing leading cleanly into the 3.0s www.dbuystore.com Subscribe outro.
 - For EACH scene, craft:
-  * "calloutBadge": A punchy 2-4 word feature pill badge tailored strictly to this exact product (e.g. "Vegan Leather Finish", "Gold Hardware Clasp", "Spacious Interior", "360° Crafted Form").
-  * "headline": Ultra-crisp kinetic display title (2-4 words, punchy).
-  * "subheadline": Short supporting benefit (3-6 words).
-  * "highlightWord": Single bold power word from that scene to pop in accent color.
+  * "calloutBadge": A crisp 2-4 word feature pill badge tailored strictly to this exact product (e.g. "USB Fast Charging", "Fast Ice Removal", "Cordless Portable Power", "Limited Deal").
+  * "headline": Bold 2-4 word uppercase product hook headline.
+  * "subheadline": Concise benefit highlight (3-6 words, e.g. "FAST ICE REMOVAL // USB CHARGING").
+  * "highlightWord": Single bold power word from that scene to pop in gold accent.
   * "motionStyle": Choose the best dynamic 60fps camera/motion transition from ONLY these 4 values (vary across scenes):
+    - "tilt_3d" (3D Perspective Orbital Tilt on circular podium)
+    - "light_sweep" (Overhead Purple Spotlight Volumetric Sweep)
     - "zoom_punch" (Fast Zoom-Punch with spring snap & impact ring)
     - "whip_pan" (Whip-Pan Snap directional slide)
-    - "tilt_3d" (3D Perspective Orbital Tilt showcase)
-    - "light_sweep" (Studio Light Sweep volumetric sheen across texture)
-  * "voiceoverLine": The exact spoken narration phrase for this beat.
-  * "visualPrompt": Pure 3D visual direction focusing 100% on the isolated product alone rotating/floating in a clean 3D studio environment (ZERO people, ZERO human models/hands, ZERO 2D flat picture frames, ZERO infographic text).
+  * "voiceoverLine": The exact natural spoken narration sentence for this scene.
+  * "visualPrompt": Vibrant purple & violet studio 3D direction focusing 100% on the cleanly extracted product hovering over a glowing circular pedestal with volumetric spotlights (ZERO people, ZERO human models/hands, ZERO 2D flat picture frames, ZERO source text overlays or watermarks).
 
 # PART 3: CINEMATIC IMAGE-TO-VIDEO PROMPT ("veoPrompt"), IMAGE AUDIT ("imageAudit") & MUSIC MOOD ("recommendedMusicMood")
-- "veoPrompt": Write a vivid, cinematic Image-to-Video prompt for Google Veo (${aspectRatio} vertical commercial) animating ONLY the isolated hero product floating and rotating 360 degrees in a sleek modern 3D studio environment, with smooth macro zooms into surface texture, metal hardware, zippers, and interior craft — strictly ZERO people, ZERO models/hands, ZERO 2D picture frames or collage cards, ZERO infographic text overlays, and ZERO watermarks.
+- "veoPrompt": Write a vivid, cinematic Image-to-Video prompt for Google Veo (${aspectRatio} vertical commercial) animating ONLY the cleanly extracted 3D product floating and rotating smoothly above a glowing silver-and-white circular podium inside a vibrant deep-purple and royal-violet studio backdrop (#2E1065 to #6D28D9) with overhead volumetric spotlight beams and soft bokeh particles — strictly ZERO people, ZERO models/hands, ZERO 2D picture frames or collage cards, ZERO source photo text overlays, and ZERO watermarks.
 - "imageAudit": Audit EVERY attached product image index (0..N-1) so clean product-only shots are prioritized and cluttered/person photos are cropped or excluded:
   * "index": zero-based image index
   * "hasPersonOrModel": true if any person, model, face, or human hand appears anywhere in the image
-  * "hasInfographicTextOrCollage": true if the image contains supplier infographic text overlays, arrows, collage grids, or decorative banners
+  * "hasInfographicTextOrCollage": true if the image contains supplier infographic text overlays, arrows, collage grids, stickers, or decorative banners
   * "cleanScore": 0-100 quality score (90+ for clean isolated product alone on plain backdrop; <40 if person/model or heavy text clutter)
   * "subjectBox": [ymin, xmin, ymax, xmax] normalized 0-1000 tight bounding box enclosing ONLY the standalone product silhouette (excluding models, text labels, or collage frames)
   * "focusPart": one of ["hero_360", "texture", "hardware_zipper", "interior_capacity", "clutter"]
 - "recommendedMusicMood": Choose the single best matching background music mood from ONLY ["upbeat_tech", "modern_corporate", "chill_lofi", "luxury_ambient"].
 
 # PART 4: ACCENT COLOR ("accentColorHex")
-- Pick one clean vibrant hex color (e.g., "#0D92FF", "#38BDF8", "#F97316", "#10B981", "#A855F7") that harmonizes with the product photos for ambient glow and kinetic badges.
+- Pick one clean vibrant hex color (preferring luminous violet/gold/cyan accents like "#A78BFA", "#FACC15", "#7C3AED", "#38BDF8") that harmonizes with the vibrant purple studio palette and product finish.
 
 # STRICT NEGATIVE CONSTRAINTS
 - NEVER include meta-instructions, prompt labels, voice/accent names, SKUs, dimensions, or shipping boilerplate inside "fullVoiceoverScript", "calloutBadge", or scene descriptions.
-- NEVER include people, models, hands, 2D picture frames, white cards, collage layouts, or embedded infographic text/logos in "veoPrompt" or scene visual prompts.
+- NEVER include people, models, hands, gloomy black backgrounds, 2D picture frames, white cards, collage layouts, or embedded infographic text/logos in "veoPrompt" or scene visual prompts.
 - NEVER output words like "voiceover", "American English", "British English", "commercial", or "studio lighting" inside spoken copy.
 
 # PRODUCT INPUT DATA
@@ -336,7 +344,6 @@ Product Details: ${rawDescriptionInput}`;
     const parsed = JSON.parse(rawText);
     const rawScenes = Array.isArray(parsed?.scenes) ? parsed.scenes : [];
     const expectedRoles: CommercialSceneRole[] = ['hook', 'showcase', 'benefit', 'cta'];
-    const defaultDurations = [2.3, 2.5, 2.5, 2.3];
 
     const fullVoiceoverScript = enforceShortVoiceoverScript(
       String(parsed?.fullVoiceoverScript || ''),
@@ -348,9 +355,8 @@ Product Details: ${rawDescriptionInput}`;
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const normalizedScenes: CommercialScenePlan[] = expectedRoles.map((expectedRole, idx) => {
+    const initialScenes: CommercialScenePlan[] = expectedRoles.map((expectedRole, idx) => {
       const src = rawScenes[idx] || {};
-      const durationSec = defaultDurations[idx] || 2.4;
       const motionStyle: CommercialMotionStyle = normalizeMotionStyle(
         String(src.motionStyle || src.cameraMotion || ''),
         idx
@@ -378,7 +384,7 @@ Product Details: ${rawDescriptionInput}`;
         sceneNumber: idx + 1,
         role: expectedRole,
         roleLabel: ROLE_LABELS[expectedRole],
-        durationSec,
+        durationSec: Math.max(2.4, Math.min(8.0, Number(src.durationSec) || 3.2)),
         calloutBadge,
         headline,
         subheadline: sanitizeCommercialCopy(String(src.subheadline || '')).slice(0, 72),
@@ -395,10 +401,16 @@ Product Details: ${rawDescriptionInput}`;
       };
     });
 
+    const normalizedScenes = allocateSceneDurationsFromVoiceover(
+      initialScenes,
+      fullVoiceoverScript,
+      { voiceTone }
+    );
+
     const estimatedDurationSec =
       Math.round(normalizedScenes.reduce((sum, s) => sum + s.durationSec, 0) * 10) / 10;
     const rawHex = String(parsed?.accentColorHex || '').trim();
-    const accentColorHex = /^#[0-9a-fA-F]{6}$/.test(rawHex) ? rawHex : '#0D92FF';
+    const accentColorHex = /^#[0-9a-fA-F]{6}$/.test(rawHex) ? rawHex : '#A78BFA';
 
     const rawMood = String(parsed?.recommendedMusicMood || '').trim();
     const recommendedMusicMood: CommercialMusicMood =

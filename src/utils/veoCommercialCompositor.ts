@@ -4,6 +4,7 @@ import {
   CommercialAspectRatio,
   CommercialMusicMood,
   CommercialScenePlan,
+  DBUY_SHORTS_ENGINE_CONFIG,
   ENFORCED_NEGATIVE_PROMPT,
   sanitizeCommercialCopy,
 } from './videoPromptOptimizer';
@@ -236,15 +237,33 @@ export async function prepareProductImagesForAi(
         const ctx = canvas.getContext('2d');
         if (!ctx) continue;
 
-        // Clean dark obsidian-navy 3D studio cyclorama backdrop
+        // Vibrant Purple & Violet 3D Studio Cyclorama + Circular Pedestal Stage (match Mode 1 aesthetic)
+        const pal = DBUY_SHORTS_ENGINE_CONFIG.purpleStudioPalette;
         const bgGrad = ctx.createLinearGradient(0, 0, 0, targetH);
-        bgGrad.addColorStop(0, '#060B16');
-        bgGrad.addColorStop(0.55, '#111C33');
-        bgGrad.addColorStop(1, '#040811');
+        bgGrad.addColorStop(0, pal.bgTop);
+        bgGrad.addColorStop(0.45, '#5B21B6');
+        bgGrad.addColorStop(0.78, '#2E1065');
+        bgGrad.addColorStop(1, pal.bgFloor);
         ctx.fillStyle = bgGrad;
         ctx.fillRect(0, 0, targetW, targetH);
 
-        // Overhead studio radial key glow
+        // Twin overhead volumetric spotlight cones
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        const beamGrad = ctx.createLinearGradient(targetW * 0.25, 0, targetW * 0.5, targetH * 0.78);
+        beamGrad.addColorStop(0, 'rgba(243, 232, 255, 0.26)');
+        beamGrad.addColorStop(1, 'rgba(139, 92, 246, 0)');
+        ctx.fillStyle = beamGrad;
+        ctx.beginPath();
+        ctx.moveTo(targetW * 0.14, 0);
+        ctx.lineTo(targetW * 0.86, 0);
+        ctx.lineTo(targetW * 0.96, targetH * 0.78);
+        ctx.lineTo(targetW * 0.04, targetH * 0.78);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+
+        // Radial lilac studio key light
         const keyGlow = ctx.createRadialGradient(
           targetW / 2,
           targetH * 0.42,
@@ -253,38 +272,69 @@ export async function prepareProductImagesForAi(
           targetH * 0.42,
           Math.max(targetW, targetH) * 0.52
         );
-        keyGlow.addColorStop(0, 'rgba(56, 189, 248, 0.22)');
-        keyGlow.addColorStop(0.6, 'rgba(13, 146, 255, 0.06)');
-        keyGlow.addColorStop(1, 'rgba(4, 8, 17, 0)');
+        keyGlow.addColorStop(0, 'rgba(216, 180, 254, 0.36)');
+        keyGlow.addColorStop(0.6, 'rgba(124, 58, 237, 0.14)');
+        keyGlow.addColorStop(1, 'rgba(15, 5, 36, 0)');
         ctx.fillStyle = keyGlow;
         ctx.fillRect(0, 0, targetW, targetH);
 
-        // Grounding elliptical contact shadow under floating object
-        const shadowY = Math.round(targetH * 0.74);
-        const shadowGrad = ctx.createRadialGradient(
+        // Luminous 3D circular pedestal + neon floor rings underneath isolated product
+        const podiumY = Math.round(targetH * 0.75);
+        const podRx = Math.round(targetW * 0.34);
+        const podRy = Math.round(targetW * 0.075);
+
+        ctx.strokeStyle = 'rgba(216, 180, 254, 0.55)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.ellipse(targetW / 2, podiumY + 12, podRx * 1.24, podRy * 1.32, 0, 0, Math.PI * 2);
+        ctx.stroke();
+
+        const podTopGrad = ctx.createRadialGradient(
           targetW / 2,
-          shadowY,
+          podiumY,
           8,
           targetW / 2,
-          shadowY,
-          targetW * 0.34
+          podiumY,
+          podRx
         );
-        shadowGrad.addColorStop(0, 'rgba(2, 6, 14, 0.72)');
-        shadowGrad.addColorStop(1, 'rgba(2, 6, 14, 0)');
-        ctx.fillStyle = shadowGrad;
+        podTopGrad.addColorStop(0, '#FFFFFF');
+        podTopGrad.addColorStop(0.7, '#EDE9FE');
+        podTopGrad.addColorStop(1, '#A78BFA');
+        ctx.fillStyle = podTopGrad;
         ctx.beginPath();
-        ctx.ellipse(targetW / 2, shadowY, targetW * 0.34, Math.round(targetW * 0.08), 0, 0, Math.PI * 2);
+        ctx.ellipse(targetW / 2, podiumY, podRx, podRy, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        const pad = Math.round(Math.min(targetW, targetH) * 0.12);
-        const availW = targetW - pad * 2;
-        const availH = targetH - pad * 2;
+        // Grounding elliptical contact shadow under floating object
+        const shadowGrad = ctx.createRadialGradient(
+          targetW / 2,
+          podiumY - 2,
+          6,
+          targetW / 2,
+          podiumY - 2,
+          podRx * 0.68
+        );
+        shadowGrad.addColorStop(0, 'rgba(15, 5, 36, 0.52)');
+        shadowGrad.addColorStop(1, 'rgba(15, 5, 36, 0)');
+        ctx.fillStyle = shadowGrad;
+        ctx.beginPath();
+        ctx.ellipse(targetW / 2, podiumY - 2, podRx * 0.68, Math.round(podRy * 0.55), 0, 0, Math.PI * 2);
+        ctx.fill();
+
+        const padX = Math.round(targetW * 0.14);
+        const availW = targetW - padX * 2;
+        const availH = Math.round(targetH * 0.54);
         const containScale = Math.min(availW / Math.max(1, srcW), availH / Math.max(1, srcH));
         const dw = srcW * containScale;
         const dh = srcH * containScale;
+        const prodY = Math.round(podiumY - dh * 0.92);
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(drawSrc, (targetW - dw) / 2, (targetH - dh) / 2, dw, dh);
+        ctx.save();
+        ctx.shadowColor = 'rgba(233, 213, 255, 0.65)';
+        ctx.shadowBlur = 24;
+        ctx.drawImage(drawSrc, (targetW - dw) / 2, prodY, dw, dh);
+        ctx.restore();
       } else {
         const widthCapScale = targetW > maxWidth ? maxWidth / targetW : 1;
         const dimCapScale = Math.min(1, maxDim / Math.max(targetW, targetH));
@@ -713,25 +763,26 @@ function renderDBuyBrandedOutroCard(
   ctx.save();
   ctx.globalAlpha = clamp(alpha, 0, 1);
 
+  const pal = DBUY_SHORTS_ENGINE_CONFIG.purpleStudioPalette;
   const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
-  bgGrad.addColorStop(0, '#101827');
-  bgGrad.addColorStop(0.55, '#0B1120');
-  bgGrad.addColorStop(1, '#060911');
+  bgGrad.addColorStop(0, pal.bgTop);
+  bgGrad.addColorStop(0.55, pal.bgMid);
+  bgGrad.addColorStop(1, pal.bgFloor);
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  const auraRadius = Math.max(width, height) * 0.54;
+  const auraRadius = Math.max(width, height) * 0.56;
   const auraGrad = ctx.createRadialGradient(
     width / 2,
-    height * 0.36,
+    height * 0.34,
     24,
     width / 2,
-    height * 0.36,
+    height * 0.34,
     auraRadius
   );
-  auraGrad.addColorStop(0, 'rgba(148, 163, 184, 0.13)');
-  auraGrad.addColorStop(0.5, 'rgba(30, 41, 59, 0.06)');
-  auraGrad.addColorStop(1, 'rgba(6, 9, 17, 0)');
+  auraGrad.addColorStop(0, 'rgba(167, 139, 250, 0.28)');
+  auraGrad.addColorStop(0.5, 'rgba(109, 40, 217, 0.14)');
+  auraGrad.addColorStop(1, 'rgba(15, 5, 36, 0)');
   ctx.fillStyle = auraGrad;
   ctx.fillRect(0, 0, width, height);
 
@@ -854,7 +905,7 @@ function renderDBuyBrandedOutroCard(
 
   const fadeOut = clamp((outroDurationSec - outroTimeSec) / 0.22, 0, 1);
   if (fadeOut < 1) {
-    ctx.fillStyle = `rgba(6, 9, 17, ${(1 - fadeOut) * 0.45})`;
+    ctx.fillStyle = `rgba(15, 5, 36, ${(1 - fadeOut) * 0.45})`;
     ctx.fillRect(0, 0, width, height);
   }
 
@@ -982,10 +1033,10 @@ function renderVeoFrameOverlays(
       const maxSafeBottomY = isLandscape ? height - 88 : height * 0.70;
       const boxY = maxSafeBottomY - boxH + slideY;
 
-      ctx.fillStyle = 'rgba(5, 11, 24, 0.82)';
+      ctx.fillStyle = 'rgba(22, 10, 48, 0.84)';
       drawRoundedRect(ctx, boxX, boxY, boxW, boxH, 16);
       ctx.fill();
-      ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+      ctx.strokeStyle = 'rgba(216, 180, 254, 0.45)';
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
@@ -1007,20 +1058,20 @@ function renderVeoFrameOverlays(
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = `700 ${isLandscape ? 14 : 15}px Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif`;
-    ctx.fillStyle = 'rgba(226, 232, 240, 0.9)';
+    ctx.fillStyle = 'rgba(243, 232, 255, 0.94)';
     const urlY = isLandscape ? height - 36 : height * 0.722;
     ctx.fillText('www.dbuystore.com', safeCenterX, urlY);
     ctx.restore();
   }
 
-  // Thin playback progress bar
+  // Thin purple-gold playback progress bar
   const barY = isLandscape ? height - 14 : height * 0.738;
   const barW = safeMaxW;
   ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
   drawRoundedRect(ctx, padX, barY, barW, 4, 2);
   ctx.fill();
   const fillW = Math.max(4, barW * clamp(t / Math.max(0.1, mainDurationSec), 0, 1));
-  ctx.fillStyle = '#0D92FF';
+  ctx.fillStyle = '#A78BFA';
   drawRoundedRect(ctx, padX, barY, fillW, 4, 2);
   ctx.fill();
 }
@@ -1382,7 +1433,8 @@ export async function composeVeoCommercialVideo(
 
   try {
     const introDurationSec = aspectRatio === '9:16' ? DBUY_INTRO_DURATION_SEC : 0;
-    const voiceStartOffsetSec = aspectRatio === '9:16' ? 1.35 : 0.4;
+    const voiceStartOffsetSec = DBUY_SHORTS_ENGINE_CONFIG.brand.voiceStartOffsetSec;
+    const maxTotalSec = DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.maxTotalVideoDurationSec;
 
     const initialAudio = await renderCommercialAudioMix({
       musicMood: params.musicMood,
@@ -1392,14 +1444,18 @@ export async function composeVeoCommercialVideo(
       voiceStartOffsetSec,
     });
 
+    // Guarantee narration finishes cleanly BEFORE the final 3.0s DBUY STORE outro starts
     const totalDurationSec = initialAudio.hasVoiceover
       ? Math.max(
           introDurationSec + veoRawDurationSec + DBUY_OUTRO_DURATION_SEC,
-          Math.min(18.5, Math.ceil((voiceStartOffsetSec + initialAudio.voiceDurationSec + 0.4) * 10) / 10)
+          Math.min(
+            maxTotalSec,
+            Math.ceil((voiceStartOffsetSec + initialAudio.voiceDurationSec + 0.35 + DBUY_OUTRO_DURATION_SEC) * 10) / 10
+          )
         )
       : Math.max(
-          introDurationSec + 6.5 + DBUY_OUTRO_DURATION_SEC,
-          Math.min(16.0, introDurationSec + veoRawDurationSec + DBUY_OUTRO_DURATION_SEC)
+          introDurationSec + 7.5 + DBUY_OUTRO_DURATION_SEC,
+          Math.min(18.0, introDurationSec + veoRawDurationSec + DBUY_OUTRO_DURATION_SEC)
         );
 
     const targetMainDurationSec = Math.max(
@@ -1452,7 +1508,7 @@ export async function composeVeoCommercialVideo(
 
     const outroCrossfadeSec = 0.42;
     const drawFrameAt = async (t: number) => {
-      ctx.fillStyle = '#050B18';
+      ctx.fillStyle = '#0F0524';
       ctx.fillRect(0, 0, width, height);
 
       if (introDurationSec > 0 && t < introDurationSec) {
@@ -1467,15 +1523,19 @@ export async function composeVeoCommercialVideo(
         let zoom = 1;
         let panX = 0;
 
+        // Smooth ping-pong palindrome playback when voiceover duration exceeds raw Veo clip length
         if (bodyElapsed > maxSeek) {
           const extraSec = bodyElapsed - maxSeek;
-          const cutStart = Math.min(maxSeek * 0.35, 0.8);
-          const loopSpan = Math.max(1.0, maxSeek - cutStart);
-          sourceTime = cutStart + (extraSec % loopSpan);
+          const loopSpan = Math.max(1.2, maxSeek * 0.72);
+          const cycle = extraSec / loopSpan;
+          const segIdx = Math.floor(cycle);
+          const frac = cycle - segIdx;
+          const pingPong = segIdx % 2 === 0 ? 1 - frac : frac;
+          sourceTime = (maxSeek - loopSpan) + pingPong * loopSpan;
           const bodyDur = Math.max(1, targetMainDurationSec - introDurationSec);
           const cutProgress = clamp(extraSec / Math.max(0.5, bodyDur - maxSeek), 0, 1);
-          zoom = 1.12 + cutProgress * 0.06;
-          panX = Math.sin(cutProgress * Math.PI) * (width * 0.018);
+          zoom = 1.06 + Math.sin(cutProgress * Math.PI) * 0.07;
+          panX = Math.sin(cutProgress * Math.PI) * (width * 0.014);
         }
 
         await seekVideoToTime(video, sourceTime);
@@ -1538,7 +1598,7 @@ export async function composeVeoCommercialVideo(
     onProgress?.({
       stage: 'rendering',
       progressPct: 73,
-      message: `Compositing ${aspectRatio} Google Veo Video + 2s Intro & Social Outro...`,
+      message: `Compositing ${aspectRatio} Google Veo Video + ${DBUY_OUTRO_DURATION_SEC.toFixed(1)}s Purple Brand Outro...`,
       detail: `Encoding ${totalDurationSec.toFixed(1)}s MP4 (${width}×${height} @ ${FPS}fps)`,
     });
 
@@ -1647,7 +1707,7 @@ export async function wrapVideoClipWithDbuyIntroAndOutro(
   const width = aspectRatio === '16:9' ? 1280 : 1080;
   const height = aspectRatio === '16:9' ? 720 : 1920;
 
-  onProgress?.(10, 'Downloading AI video clip for 3D intro/outro branding...');
+  onProgress?.(10, 'Downloading AI video clip for 3.0s DBUY STORE branding...');
   let clipBlob: Blob;
   if (params.clipUrlOrBlob instanceof Blob) {
     clipBlob = params.clipUrlOrBlob;
@@ -1667,13 +1727,13 @@ export async function wrapVideoClipWithDbuyIntroAndOutro(
     const totalDurationSec = Math.round((introDurationSec + clipDur + DBUY_OUTRO_DURATION_SEC) * 10) / 10;
     const targetMainDurationSec = introDurationSec + clipDur;
 
-    onProgress?.(25, 'Synthesizing studio audio track + intro/outro sting...');
+    onProgress?.(25, 'Synthesizing studio audio track + 3.0s outro sting...');
     const { audioBuffer } = await renderCommercialAudioMix({
       musicMood: params.musicMood || 'luxury_ambient',
       requestedDurationSec: totalDurationSec,
       exactDurationSec: totalDurationSec,
       outroDurationSec: DBUY_OUTRO_DURATION_SEC,
-      voiceStartOffsetSec: aspectRatio === '9:16' ? 1.35 : 0.4,
+      voiceStartOffsetSec: DBUY_SHORTS_ENGINE_CONFIG.brand.voiceStartOffsetSec,
     });
 
     const formattedDefaultPrice =
@@ -1694,7 +1754,7 @@ export async function wrapVideoClipWithDbuyIntroAndOutro(
     if (!ctx) throw new Error('Failed to initialize 2D canvas for video wrapping.');
 
     const drawFrameAt = async (t: number) => {
-      ctx.fillStyle = '#050B18';
+      ctx.fillStyle = '#0F0524';
       ctx.fillRect(0, 0, width, height);
 
       if (introDurationSec > 0 && t < introDurationSec) {

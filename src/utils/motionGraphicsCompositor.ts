@@ -1,7 +1,9 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { Product } from '../types';
 import {
+  allocateSceneDurationsFromVoiceover,
   buildDirectorFallbackScenes,
+  calculateVoiceoverPacing,
   CommercialAspectRatio,
   CommercialImageAuditItem,
   CommercialMotionStyle,
@@ -9,6 +11,8 @@ import {
   CommercialResolutionPreset,
   CommercialScenePlan,
   CommercialVisualTheme,
+  DBUY_SHORTS_ENGINE_CONFIG,
+  getSpeakingRateForTone,
   normalizeMotionStyle,
   sanitizeCommercialCopy,
   sanitizeSpokenVoiceoverScript,
@@ -1339,20 +1343,21 @@ function renderDBuyBrandedOutroCard(
   ctx.save();
   ctx.globalAlpha = clamp(alpha, 0, 1);
 
-  // Sleek charcoal / midnight navy editorial studio backdrop
+  // Vibrant purple/violet studio spotlight outro backdrop
+  const pal = DBUY_SHORTS_ENGINE_CONFIG.purpleStudioPalette;
   const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
-  bgGrad.addColorStop(0, '#101827');
-  bgGrad.addColorStop(0.55, '#0B1120');
-  bgGrad.addColorStop(1, '#060911');
+  bgGrad.addColorStop(0, pal.bgTop);
+  bgGrad.addColorStop(0.5, pal.bgMid);
+  bgGrad.addColorStop(1, pal.bgFloor);
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Soft understated ambient studio radial glow
+  // Soft purple spotlight radial glow behind outro lockup
   const auraR = Math.max(width, height) * 0.56;
   const auraGrad = ctx.createRadialGradient(width / 2, height * 0.38, 24, width / 2, height * 0.38, auraR);
-  auraGrad.addColorStop(0, 'rgba(148, 163, 184, 0.13)');
-  auraGrad.addColorStop(0.5, 'rgba(30, 41, 59, 0.06)');
-  auraGrad.addColorStop(1, 'rgba(6, 9, 17, 0)');
+  auraGrad.addColorStop(0, 'rgba(196, 181, 253, 0.30)');
+  auraGrad.addColorStop(0.5, 'rgba(109, 40, 217, 0.14)');
+  auraGrad.addColorStop(1, 'rgba(15, 5, 36, 0)');
   ctx.fillStyle = auraGrad;
   ctx.fillRect(0, 0, width, height);
 
@@ -2084,15 +2089,13 @@ async function encodeAudioSynced60fpsWithMediaRecorder(
       utterance.lang = voiceAccent === 'uk' ? 'en-GB' : 'en-US';
       const v = pickBestEnglishVoice(voiceAccent);
       if (v) utterance.voice = v;
+      utterance.rate = getSpeakingRateForTone(voiceTone);
       if (voiceTone === 'energetic') {
-        utterance.rate = 1.07;
-        utterance.pitch = 1.04;
+        utterance.pitch = 1.03;
       } else if (voiceTone === 'calm_luxury') {
-        utterance.rate = 0.93;
         utterance.pitch = 0.96;
       } else {
-        utterance.rate = 1.0;
-        utterance.pitch = 1.01;
+        utterance.pitch = 1.0;
       }
 
       // 1. Single Master Clock: Anchored strictly to the exact moment voiceover starts speaking
@@ -2111,24 +2114,24 @@ async function encodeAudioSynced60fpsWithMediaRecorder(
         }
       };
 
-      // 2b. Dynamic Scene Duration: Scene-by-Scene Audio Lock (utterance.onend + 250ms visual pause)
+      // 2b. Dynamic Scene Duration: Scene-by-Scene Audio Lock (utterance.onend + 280ms visual pause)
       utterance.onend = () => {
         const now = performance.now();
         isSceneSpeaking = false;
         isSceneSpeechEnded = true;
-        sceneVisualBufferUntilMs = now + 250; // Exact 250ms pause lock
+        sceneVisualBufferUntilMs = now + 280;
       };
 
       utterance.onerror = () => {
         const now = performance.now();
         isSceneSpeaking = false;
         isSceneSpeechEnded = true;
-        sceneVisualBufferUntilMs = now + 250;
+        sceneVisualBufferUntilMs = now + 280;
       };
 
       window.speechSynthesis.speak(utterance);
     } else {
-      const estimatedDurMs = Math.max(2200, countWords(text || sc.scene.headline) * 380);
+      const estimatedDurMs = Math.max(2400, countWords(text || sc.scene.headline) * 485);
       const now = performance.now();
       sceneSpeechStartMs = now;
       startMusicIfAnchored(now);
@@ -2338,20 +2341,26 @@ export async function renderProMotionCommercialVideo(
     ]);
   }
 
-  const activeScenes =
+  const rawScenes =
     params.scenes && params.scenes.length > 0
       ? params.scenes
-      : buildDirectorFallbackScenes(params.product, params.visualTheme);
+      : buildDirectorFallbackScenes(params.product, params.visualTheme, params.voiceTone);
 
-  const rawSceneDuration = activeScenes.reduce((sum, s) => sum + Math.max(1.8, Number(s.durationSec) || 2.4), 0);
+  const activeScenes = allocateSceneDurationsFromVoiceover(
+    rawScenes,
+    params.voiceoverScript,
+    { voiceTone: params.voiceTone }
+  );
+
+  const rawSceneDuration = activeScenes.reduce((sum, s) => sum + Math.max(2.0, Number(s.durationSec) || 2.8), 0);
 
   onProgress?.({
     stage: 'audio',
     progressPct: 24,
     message: 'Mixing Voiceover & 17% Auto-Ducked Beat + Transition SFX...',
     detail: params.voiceoverAudioBase64
-      ? 'Layering English Studio Voiceover + Beat + Whoosh Cuts + 3s DBuy Outro Chime'
-      : 'Synthesizing Studio Beat + Whoosh Cuts + 3s DBuy Outro Chime',
+      ? `Layering Calm English Voiceover + Beat + Whoosh Cuts + ${DBUY_OUTRO_DURATION_SEC.toFixed(1)}s DBuy Outro`
+      : `Synthesizing Studio Beat + Whoosh Cuts + ${DBUY_OUTRO_DURATION_SEC.toFixed(1)}s DBuy Outro`,
   });
 
   // Decode voiceover WAV separately for exact AudioBuffer RMS speech-envelope word timing (0ms subtitle drift!)
@@ -2375,7 +2384,7 @@ export async function renderProMotionCommercialVideo(
   }
 
   const introDurationSec = aspectRatio === '9:16' ? DBUY_INTRO_DURATION_SEC : 0;
-  const voiceOffsetSec = aspectRatio === '9:16' ? 1.35 : 0.4;
+  const voiceOffsetSec = DBUY_SHORTS_ENGINE_CONFIG.brand.voiceStartOffsetSec;
 
   const initialAudio = await renderCommercialAudioMix({
     musicMood: params.musicMood,
@@ -2385,21 +2394,33 @@ export async function renderProMotionCommercialVideo(
     voiceStartOffsetSec: voiceOffsetSec,
   });
 
-  // Sync total video duration so the 2s brand intro opens cleanly and voiceover CTA finishes before/during the outro
+  const maxTotalSec = DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.maxTotalVideoDurationSec;
+  const pacingCheck = calculateVoiceoverPacing({
+    script: params.voiceoverScript,
+    scenes: activeScenes,
+    voiceTone: params.voiceTone,
+    actualVoiceDurationSec: initialAudio.hasVoiceover ? initialAudio.voiceDurationSec : undefined,
+    introDurationSec,
+    outroDurationSec: DBUY_OUTRO_DURATION_SEC,
+    voiceStartOffsetSec: voiceOffsetSec,
+  });
+
+  // Ensure spoken narration finishes cleanly before the dedicated 3.0s DBUY STORE outro starts
   const totalDurationSec = initialAudio.hasVoiceover
     ? Math.max(
-        aspectRatio === '9:16' ? 9.8 : 9.0,
-        Math.min(18.5, Math.ceil((voiceOffsetSec + initialAudio.voiceDurationSec + 0.4) * 10) / 10)
+        aspectRatio === '9:16' ? 10.5 : 9.5,
+        Math.min(
+          maxTotalSec,
+          Math.ceil((voiceOffsetSec + initialAudio.voiceDurationSec + 0.35 + DBUY_OUTRO_DURATION_SEC) * 10) / 10
+        )
       )
-    : Math.round(
-        (introDurationSec + Math.max(7.2, Math.min(10.5, rawSceneDuration)) + DBUY_OUTRO_DURATION_SEC) * 10
-      ) / 10;
+    : Math.min(maxTotalSec, pacingCheck.totalDurationSec);
 
   const targetMainDurationSec = Math.max(
     introDurationSec + 4.5,
     Math.round((totalDurationSec - DBUY_OUTRO_DURATION_SEC) * 10) / 10
   );
-  const showcaseSpanSec = Math.max(4.0, targetMainDurationSec - introDurationSec);
+  const showcaseSpanSec = Math.max(4.5, targetMainDurationSec - introDurationSec);
 
   const finalAudio =
     Math.abs(initialAudio.finalDurationSec - totalDurationSec) > 0.15
@@ -2627,11 +2648,13 @@ export async function renderProMotionCommercialVideo(
           ? mixRgb(prev.photo.secondaryRgb, current.photo.secondaryRgb, easeWhipOut(transProgress))
           : current.photo.secondaryRgb;
 
-      // 9:16 Vertical: 2s Brand Intro -> Clean 3-Layer 1080x1920 Stage Showcase -> 2.8s Social CTA Outro
+      // 9:16 Vertical: Immediate Opening Hook -> Purple 3D Spotlight Podium -> 3.0s Brand Outro
       if (aspectRatio === '9:16') {
-        const activePhoto = current.photo.img;
+        const activePhoto = current.photo.cutoutCanvas || current.photo.img;
         const prevPhoto =
-          inTransition && prev && prev.photo.url !== current.photo.url ? prev.photo.img : null;
+          inTransition && prev && prev.photo.url !== current.photo.url
+            ? (prev.photo.cutoutCanvas || prev.photo.img)
+            : null;
         render1080x19203dStageScene(
           ctx,
           w,
@@ -2643,8 +2666,11 @@ export async function renderProMotionCommercialVideo(
             globalTimeSec: masterElapsedSec,
             totalDurationSec,
             isStaticCover: false,
+            customHeadline: current.scene.headline,
+            customSubheadline: current.scene.subheadline,
             customBadge: params.discountTag,
             tagline: params.tagline,
+            subtitleText: current.scene.specDetail || current.scene.calloutBadge,
             calloutBadge: current.scene.calloutBadge || current.scene.headline,
             nextCutout: prevPhoto ? activePhoto : null,
             cutoutTransition: prevPhoto ? easeWhipOut(transProgress) : 0,

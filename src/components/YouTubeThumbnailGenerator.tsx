@@ -5,9 +5,11 @@ import { Sparkles, Download, RefreshCw, Check, Image as ImageIcon } from 'lucide
 import { CachedImage } from './CachedImage';
 import {
   buildTwoLineHookHeadline,
+  extractProductCutout,
   isPlaceholderOrInvalidImageUrl,
   render1080x19203dStageScene,
 } from '../utils/product3dStageRenderer';
+import { DBUY_SHORTS_ENGINE_CONFIG } from '../utils/videoPromptOptimizer';
 
 
 export interface GeneratedCoverResult {
@@ -229,6 +231,10 @@ export async function renderHighCtrProductCover(params: {
     throw new Error('Could not load the original product image. No placeholder image was inserted.');
   }
 
+  const cleanCutout = await extractProductCutout(productImg, {
+    stripBackgroundAndText: DBUY_SHORTS_ENGINE_CONFIG.visualRules.stripSourceTextAndWatermarks,
+  });
+
   if (!isLandscape) {
     const resolvedInputHeadline =
       params.customHeadline || (!params.skipAiPlan && geminiHeadline !== 'GAME CHANGER!' ? geminiHeadline : undefined);
@@ -244,12 +250,15 @@ export async function renderHighCtrProductCover(params: {
       width,
       height,
       product,
-      productImg,
+      cleanCutout || productImg,
       {
         progress: 0.5,
         isStaticCover: true,
         customHeadline: resolvedInputHeadline,
+        customSubheadline: !params.skipAiPlan ? geminiSub : undefined,
         customBadge: params.customBadge,
+        subtitleText: product.features?.[0] || '',
+        rawProductImage: productImg,
       },
       true
     );
@@ -259,165 +268,121 @@ export async function renderHighCtrProductCover(params: {
       headline: resolvedHeadline,
       subheadline: geminiSub,
       badge: resolvedBadge,
-      modelUsed: 'DBuy 1080×1920 Studio Engine',
+      modelUsed: 'DBuy Purple 3D Studio Engine',
       aspectRatio,
     };
   }
 
-  // 1. Deep dark luxury studio gradient (for 16:9 landscape)
-  const bgGrad = ctx.createRadialGradient(
-
-    width * 0.5,
-    height * 0.44,
-    80,
-    width * 0.5,
-    height * 0.5,
-    Math.max(width, height) * 0.9
-  );
-  bgGrad.addColorStop(0, '#0F172A');
-  bgGrad.addColorStop(0.55, '#070B14');
-  bgGrad.addColorStop(1, '#02040A');
+  // 1. Cohesive Vibrant Purple & Violet Studio Cyclorama (for 16:9 landscape)
+  const pal = DBUY_SHORTS_ENGINE_CONFIG.purpleStudioPalette;
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
+  bgGrad.addColorStop(0, pal.bgTop);
+  bgGrad.addColorStop(0.56, pal.bgMid);
+  bgGrad.addColorStop(1, pal.bgFloor);
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  // Subtle volumetric light rays radiating from behind center hero
-  const heroCenterX = isLandscape ? width * 0.72 : width * 0.44;
-  const heroCenterY = isLandscape ? height * 0.5 : height * 0.43;
+  const heroCenterX = width * 0.72;
+  const heroCenterY = height * 0.45;
+  const podiumY = height * 0.76;
 
+  // Volumetric overhead purple spotlight beam behind hero product
   ctx.save();
-  ctx.translate(heroCenterX, heroCenterY);
-  for (let i = 0; i < 12; i++) {
-    ctx.rotate((Math.PI * 2) / 12);
-    const rayGrad = ctx.createLinearGradient(0, 0, width * 0.65, 0);
-    rayGrad.addColorStop(0, i % 2 === 0 ? 'rgba(56, 189, 248, 0.12)' : 'rgba(249, 115, 22, 0.08)');
-    rayGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    ctx.fillStyle = rayGrad;
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(width * 0.65, -width * 0.07);
-    ctx.lineTo(width * 0.65, width * 0.07);
-    ctx.closePath();
-    ctx.fill();
-  }
-  ctx.restore();
-
-  // Subtle architectural grid texture
-  ctx.save();
-  ctx.strokeStyle = 'rgba(56, 189, 248, 0.05)';
-  ctx.lineWidth = 1.5;
-  const step = isLandscape ? 80 : 110;
-  for (let i = 0; i < width; i += step) {
-    ctx.beginPath();
-    ctx.moveTo(i, 0);
-    ctx.lineTo(i, height);
-    ctx.stroke();
-  }
-  for (let j = 0; j < height; j += step) {
-    ctx.beginPath();
-    ctx.moveTo(0, j);
-    ctx.lineTo(width, j);
-    ctx.stroke();
-  }
-  ctx.restore();
-
-  // Cyan & Warm Orange Rim Lighting Halo behind Product Hero
-  const glowGrad = ctx.createRadialGradient(
-    heroCenterX,
-    heroCenterY,
-    isLandscape ? 30 : 40,
-    heroCenterX,
-    heroCenterY,
-    isLandscape ? width * 0.34 : width * 0.48
-  );
-  glowGrad.addColorStop(0, 'rgba(56, 189, 248, 0.48)');
-  glowGrad.addColorStop(0.45, 'rgba(249, 115, 22, 0.18)');
-  glowGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = glowGrad;
-  ctx.fillRect(0, 0, width, height);
-
-
-  // 3. Draw Pulled-Back, Sharp Center Hero Product (~40% width, aspect-preserving contain)
-  let productBox = { x: heroCenterX - 180, y: heroCenterY - 180, w: 360, h: 360 };
-  if (productImg) {
-    const natW = 'naturalWidth' in productImg ? productImg.naturalWidth : productImg.width;
-    const natH = 'naturalHeight' in productImg ? productImg.naturalHeight : productImg.height;
-    const targetBoxW = isLandscape ? width * 0.38 : width * 0.41; // ~40% width pulled-back hero
-    const targetBoxH = isLandscape ? height * 0.66 : height * 0.28;
-    const scale = Math.min(targetBoxW / Math.max(1, natW), targetBoxH / Math.max(1, natH));
-    const drawW = natW * scale;
-    const drawH = natH * scale;
-    const drawX = heroCenterX - drawW / 2;
-    const drawY = heroCenterY - drawH / 2;
-    productBox = { x: drawX, y: drawY, w: drawW, h: drawH };
-
-    // Sleek studio backing card & cyan/orange rim glow around product
-    ctx.save();
-    ctx.shadowColor = 'rgba(56, 189, 248, 0.72)';
-    ctx.shadowBlur = isLandscape ? 42 : 56;
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
-    ctx.beginPath();
-    ctx.roundRect(drawX - 10, drawY - 10, drawW + 20, drawH + 20, 28);
-    ctx.fill();
-    ctx.restore();
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.roundRect(drawX, drawY, drawW, drawH, 24);
-    ctx.closePath();
-    ctx.clip();
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(productImg, drawX, drawY, drawW, drawH);
-    ctx.restore();
-
-    // Rim border highlight
-    ctx.save();
-    const rimGrad = ctx.createLinearGradient(drawX, drawY, drawX + drawW, drawY + drawH);
-    rimGrad.addColorStop(0, 'rgba(56, 189, 248, 0.78)');
-    rimGrad.addColorStop(1, 'rgba(249, 115, 22, 0.65)');
-    ctx.strokeStyle = rimGrad;
-    ctx.lineWidth = isLandscape ? 3 : 4;
-    ctx.beginPath();
-    ctx.roundRect(drawX, drawY, drawW, drawH, 24);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Dynamic Red Curved Arrow pointing straight toward the Hero Product
-  ctx.save();
-  ctx.strokeStyle = '#EF4444';
-  ctx.lineWidth = isLandscape ? 9 : 13;
-  ctx.lineCap = 'round';
-  ctx.shadowColor = 'rgba(239, 68, 68, 0.9)';
-  ctx.shadowBlur = 20;
-
-  const arrowStartX = isLandscape ? width * 0.44 : width * 0.16;
-  const arrowStartY = isLandscape ? height * 0.48 : height * 0.295;
-  const arrowControlX = isLandscape ? width * 0.49 : width * 0.19;
-  const arrowControlY = isLandscape ? height * 0.36 : height * 0.39;
-  const arrowEndX = isLandscape ? productBox.x - 18 : productBox.x - 16;
-  const arrowEndY = isLandscape ? productBox.y + productBox.h * 0.38 : productBox.y + productBox.h * 0.34;
-
+  const beamGrad = ctx.createLinearGradient(heroCenterX, 0, heroCenterX, height * 0.85);
+  beamGrad.addColorStop(0, 'rgba(233, 213, 255, 0.30)');
+  beamGrad.addColorStop(0.65, 'rgba(167, 139, 250, 0.14)');
+  beamGrad.addColorStop(1, 'rgba(15, 5, 36, 0)');
+  ctx.fillStyle = beamGrad;
   ctx.beginPath();
-  ctx.moveTo(arrowStartX, arrowStartY);
-  ctx.quadraticCurveTo(arrowControlX, arrowControlY, arrowEndX, arrowEndY);
-  ctx.stroke();
-
-  const angle = Math.atan2(arrowEndY - arrowControlY, arrowEndX - arrowControlX);
-  const headLen = isLandscape ? 24 : 30;
-  ctx.fillStyle = '#EF4444';
-  ctx.beginPath();
-  ctx.moveTo(arrowEndX, arrowEndY);
-  ctx.lineTo(
-    arrowEndX - headLen * Math.cos(angle - Math.PI / 6),
-    arrowEndY - headLen * Math.sin(angle - Math.PI / 6)
-  );
-  ctx.lineTo(
-    arrowEndX - headLen * Math.cos(angle + Math.PI / 6),
-    arrowEndY - headLen * Math.sin(angle + Math.PI / 6)
-  );
+  ctx.moveTo(heroCenterX - 110, 0);
+  ctx.lineTo(heroCenterX + 110, 0);
+  ctx.lineTo(heroCenterX + 340, height * 0.85);
+  ctx.lineTo(heroCenterX - 340, height * 0.85);
   ctx.closePath();
   ctx.fill();
+  ctx.restore();
+
+  // Soft studio bokeh particles
+  ctx.save();
+  for (let i = 0; i < 24; i++) {
+    const px = ((i * 197 + 41) % (width - 80)) + 40;
+    const py = ((i * 131 + 29) % (height - 80)) + 40;
+    const pr = 2 + (i % 4) * 1.4;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(243, 232, 255, 0.25)' : 'rgba(250, 204, 21, 0.18)';
+    ctx.beginPath();
+    ctx.arc(px, py, pr, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Concentric neon-violet floor rings + glowing silver-and-white circular 3D pedestal
+  ctx.save();
+  [275, 225].forEach((ringR, idx) => {
+    ctx.strokeStyle = idx === 0 ? 'rgba(167, 139, 250, 0.35)' : 'rgba(216, 180, 254, 0.68)';
+    ctx.lineWidth = idx === 0 ? 2 : 3;
+    ctx.beginPath();
+    ctx.ellipse(heroCenterX, podiumY + 26, ringR, ringR * 0.22, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+
+  const pedRX = 205;
+  const pedRY = 42;
+  const pedH = 38;
+  const sideGrad = ctx.createLinearGradient(heroCenterX - pedRX, podiumY, heroCenterX + pedRX, podiumY);
+  sideGrad.addColorStop(0, '#4C1D95');
+  sideGrad.addColorStop(0.3, '#E2E8F0');
+  sideGrad.addColorStop(0.55, '#FFFFFF');
+  sideGrad.addColorStop(0.85, '#94A3B8');
+  sideGrad.addColorStop(1, '#3B0764');
+  ctx.fillStyle = sideGrad;
+  ctx.beginPath();
+  ctx.ellipse(heroCenterX, podiumY + pedH, pedRX, pedRY, 0, 0, Math.PI);
+  ctx.lineTo(heroCenterX - pedRX, podiumY);
+  ctx.ellipse(heroCenterX, podiumY, pedRX, pedRY, 0, Math.PI, 0, true);
+  ctx.closePath();
+  ctx.fill();
+
+  const topGrad = ctx.createRadialGradient(heroCenterX, podiumY - 4, 12, heroCenterX, podiumY, pedRX);
+  topGrad.addColorStop(0, '#FFFFFF');
+  topGrad.addColorStop(0.65, '#F5F3FF');
+  topGrad.addColorStop(1, '#C4B5FD');
+  ctx.fillStyle = topGrad;
+  ctx.beginPath();
+  ctx.ellipse(heroCenterX, podiumY, pedRX, pedRY, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+
+  // 3. Draw Cleanly Extracted Floating 3D Product over Glowing Circular Podium
+  const renderSource = cleanCutout || productImg;
+  const natW = 'naturalWidth' in renderSource ? renderSource.naturalWidth : renderSource.width;
+  const natH = 'naturalHeight' in renderSource ? renderSource.naturalHeight : renderSource.height;
+  const targetBoxW = width * 0.36;
+  const targetBoxH = height * 0.56;
+  const scale = Math.min(targetBoxW / Math.max(1, natW), targetBoxH / Math.max(1, natH));
+  const drawW = natW * scale;
+  const drawH = natH * scale;
+  const drawX = heroCenterX - drawW / 2;
+  const drawY = podiumY - 22 - drawH;
+
+  // Grounding contact shadow on pedestal top
+  ctx.save();
+  const shadowGrad = ctx.createRadialGradient(heroCenterX, podiumY - 6, 8, heroCenterX, podiumY - 6, drawW * 0.42);
+  shadowGrad.addColorStop(0, 'rgba(15, 5, 36, 0.55)');
+  shadowGrad.addColorStop(1, 'rgba(15, 5, 36, 0)');
+  ctx.fillStyle = shadowGrad;
+  ctx.beginPath();
+  ctx.ellipse(heroCenterX, podiumY - 6, drawW * 0.42, 18, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(167, 139, 250, 0.58)';
+  ctx.shadowBlur = 34;
+  ctx.shadowOffsetY = 12;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(renderSource, drawX, drawY, drawW, drawH);
   ctx.restore();
 
   // 4. Top Center Sleek DBuy Badge (Strictly outside right 18% overlay)
@@ -710,7 +675,7 @@ export const YouTubeThumbnailGenerator: React.FC<YouTubeThumbnailGeneratorProps>
                 </span>
               </h2>
               <p className="text-[11px] text-slate-400 mt-0.5">
-                1080×1920 Clean Studio Stage Cover or 16:9 YouTube (1280×720).
+                1080×1920 Purple 3D Spotlight Studio Cover or 16:9 YouTube (1280×720).
               </p>
             </div>
           </div>

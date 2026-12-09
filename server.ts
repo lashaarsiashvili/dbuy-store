@@ -16,6 +16,7 @@ import { INITIAL_HOMEPAGE_DATABASE_TABLES } from './src/data/initialHomepageConf
 import { buildCustomerOrderEmail, buildAdminOrderAlertEmail, buildOrderFulfillmentEmail } from './src/utils/orderEmailTemplates';
 import { generateSmartOfflineAdCopy } from './src/utils/adCopyGenerator';
 import {
+  allocateSceneDurationsFromVoiceover,
   buildCombinedActionVideoPrompt,
   buildEnglishTtsPrompt,
   CommercialAspectRatio,
@@ -28,6 +29,7 @@ import {
   CommercialVoiceAccent,
   CommercialVoiceTone,
   countWords,
+  DBUY_SHORTS_ENGINE_CONFIG,
   ENFORCED_NEGATIVE_PROMPT,
   enforceShortVoiceoverScript,
   ensureWavBase64,
@@ -8723,10 +8725,10 @@ app.delete('/api/reviews', (req, res) => {
 // POST /api/video-ad/voiceover -> Gemini Studio TTS  (v1beta gemini-3.8-flash-lite-tts / gemini-2.5-flash-preview-tts)
 // ==========================================
 const VIDEO_AD_ROLE_LABELS: Record<CommercialSceneRole, string> = {
-  hook: 'Hook & Reveal',
-  showcase: 'Key Benefit',
-  benefit: 'Feature Proof',
-  cta: 'Urgency CTA',
+  hook: 'Opening Hook · 3D Podium',
+  showcase: 'Angles & Core Features',
+  benefit: 'Real-World Value',
+  cta: 'Offer & 3s Outro Handoff',
 };
 
 async function generateVideoAdPlanWithRetry(
@@ -8860,57 +8862,59 @@ app.post('/api/video-ad/plan', async (req, res) => {
     const rawDescriptionInput = `${description || title}.${featuresText}${priceText}`.trim();
 
     const prompt = `# ROLE & OBJECTIVE
-You are a high-converting TikTok, Instagram Reels & YouTube Shorts AI Commercial Director creating a punchy 12-second product ad for DBuy Store.
+You are a high-converting YouTube Shorts, Instagram Reels & TikTok AI Commercial Director creating a vibrant Purple Studio 3D Product Ad for ${DBUY_SHORTS_ENGINE_CONFIG.brand.brandName} (${DBUY_SHORTS_ENGINE_CONFIG.brand.websiteUrl}).
 ${
   inlineImages.length > 0
-    ? `You are viewing ${inlineImages.length} real product photo(s) attached to this request. Study the exact product design, colors, finishes, standout features, and everyday use case.`
+    ? `You are viewing ${inlineImages.length} real product photo(s) attached to this request. Study ONLY the isolated product silhouette, colors, finishes, charging/power features, and real-world value — ignoring any source text overlays, stickers, watermarks, or cluttered flat templates.`
     : ''
 }
 
-# PART 1: PUNCHY 12-SECOND COMMERCIAL SCRIPT ("fullVoiceoverScript")
-- Structure strictly as: Hook -> Key Benefit -> Proof/Demo -> Subscribe & Shop CTA.
-- Target 26 to 42 words total (3 to 4 crisp, energetic sentences) tailored to a "${voiceTone}" voice delivery.
-- Sound like a viral high-converting social brand ad — natural, vivid, scroll-stopping, and benefit-led.
-- MUST end with this exact closing sentence synced to the final 3-second outro: "Subscribe to our channel for more amazing deals and shop now at www.dbuystore.com!"
-- Distribute the spoken lines cleanly across the 4 scenes' "voiceoverLine" fields so word-by-word subtitles stay perfectly synced (Scene 4 MUST deliver the subscribe call-to-action).
+# PART 1: CALM, NATURAL COMMERCIAL VOICEOVER ("fullVoiceoverScript")
+- Structure strictly across 3 story beats:
+  1) Opening Hook (immediate 3D podium showcase)
+  2) Middle Product Value (angles, standout features, real-world convenience)
+  3) Closing Bridge + Outro CTA
+- Target 26 to 40 words total (4 clean, well-punctuated sentences) spoken at a calm, unhurried commercial pace (~${DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.targetRate.toFixed(2)}x) with natural breathing pauses between sentences so narration NEVER rushes or clips.
+- MUST end with this exact closing sentence synced just ahead of the final 3.0-second www.dbuystore.com + Subscribe outro: "${SUBSCRIBE_CTA_VOICEOVER}"
+- Distribute the spoken lines cleanly across the 4 scenes' "voiceoverLine" fields so word-by-word subtitles stay synced (Scene 4 MUST deliver the subscribe & shop CTA).
 
-# PART 2: SCENE-BY-SCENE KINETIC TYPOGRAPHY & MOTION CHOREOGRAPHY ("scenes")
-- Output exactly 4 scenes with roles: "hook", "showcase", "benefit", "cta" totaling ~9.6 seconds (followed by a 2s 3D Brand Intro & ~3s DBuy Social Outro).
-- Scene cadence guidance for 9:16 3D studio rendering:
-  * Scene 1 (hook): 360-degree 3D studio orbital reveal of the isolated product alone.
-  * Scene 2 (showcase): Smooth macro zoom highlighting surface/material texture (e.g. vegan leather grain, weave, brushed finish).
-  * Scene 3 (benefit): Smooth 3D close-up showcasing hardware, metallic clasp/zipper, and interior capacity or craftsmanship.
-  * Scene 4 (cta): Clean closing 360-degree hero orbit synced with subscribe CTA.
+# PART 2: SCENE-BY-SCENE STORYBOARD & 3D PURPLE PODIUM CHOREOGRAPHY ("scenes")
+- Output exactly 4 scenes with roles: "hook", "showcase", "benefit", "cta". Note: there is NO dark 2s opening intro—Scene 1 opens IMMEDIATELY on the vibrant purple 3D spotlight podium, and after Scene 4 the renderer appends the dedicated 3.0s DBUY STORE Subscribe + www.dbuystore.com outro.
+- Scene cadence guidance for 9:16 Purple Spotlight 3D Podium rendering:
+  * Scene 1 (hook): Immediate floating 3D product hero reveal on a glowing silver-and-white circular podium under volumetric purple overhead spotlights (#2E1065 to #6D28D9).
+  * Scene 2 (showcase): Smooth 3D perspective angle shift highlighting core features, power/charging capability, and surface craftsmanship.
+  * Scene 3 (benefit): Dynamic macro close-up proving fast real-world performance and build reliability.
+  * Scene 4 (cta): Final spotlight hero orbit with crisp offer framing leading cleanly into the 3.0s www.dbuystore.com Subscribe outro.
 - For EACH scene, craft:
-  * "calloutBadge": A punchy 2-4 word feature pill badge tailored strictly to this exact product (e.g. "Vegan Leather Finish", "Gold Hardware Clasp", "Spacious Interior", "360° Crafted Form").
-  * "headline": Ultra-crisp kinetic display title (2-4 words, punchy).
-  * "subheadline": Short supporting benefit (3-6 words).
-  * "highlightWord": Single bold power word from that scene to pop in accent color.
+  * "calloutBadge": A crisp 2-4 word feature pill badge tailored strictly to this exact product (e.g. "USB Fast Charging", "Fast Ice Removal", "Cordless Portable Power", "Limited Deal").
+  * "headline": Bold 2-4 word uppercase product hook headline.
+  * "subheadline": Concise benefit highlight (3-6 words, e.g. "FAST ICE REMOVAL // USB CHARGING").
+  * "highlightWord": Single bold power word from that scene to pop in gold accent.
   * "motionStyle": Choose the best dynamic 60fps camera/motion transition from ONLY these 4 values (vary across scenes):
+    - "tilt_3d" (3D Perspective Orbital Tilt on circular podium)
+    - "light_sweep" (Overhead Purple Spotlight Volumetric Sweep)
     - "zoom_punch" (Fast Zoom-Punch with spring snap & impact ring)
     - "whip_pan" (Whip-Pan Snap directional slide)
-    - "tilt_3d" (3D Perspective Orbital Tilt showcase)
-    - "light_sweep" (Studio Light Sweep volumetric sheen across texture)
-  * "voiceoverLine": The exact synced spoken phrase for this beat.
-  * "visualPrompt": Pure 3D visual direction focusing 100% on the isolated product alone rotating/floating in a clean 3D studio environment (ZERO people, ZERO human models/hands, ZERO 2D flat picture frames, ZERO infographic text).
+  * "voiceoverLine": The exact natural spoken narration sentence for this scene.
+  * "visualPrompt": Vibrant purple & violet studio 3D direction focusing 100% on the cleanly extracted product hovering over a glowing circular pedestal with volumetric spotlights (ZERO people, ZERO human models/hands, ZERO 2D flat picture frames, ZERO source text overlays or watermarks).
 
 # PART 3: CINEMATIC IMAGE-TO-VIDEO PROMPT ("veoPrompt"), IMAGE AUDIT ("imageAudit") & MUSIC MOOD ("recommendedMusicMood")
-- "veoPrompt": Write a vivid, cinematic Image-to-Video prompt for Google Veo (${aspectRatio} vertical commercial) animating ONLY the isolated hero product floating and rotating 360 degrees in a sleek modern 3D studio environment, with smooth macro zooms into surface texture, metal hardware, zippers, and interior craft — strictly ZERO people, ZERO models/hands, ZERO 2D picture frames or collage cards, ZERO infographic text overlays, and ZERO watermarks.
+- "veoPrompt": Write a vivid, cinematic Image-to-Video prompt for Google Veo (${aspectRatio} vertical commercial) animating ONLY the cleanly extracted 3D product floating and rotating smoothly above a glowing silver-and-white circular podium inside a vibrant deep-purple and royal-violet studio backdrop (#2E1065 to #6D28D9) with overhead volumetric spotlight beams and soft bokeh particles — strictly ZERO people, ZERO models/hands, ZERO 2D picture frames or collage cards, ZERO source photo text overlays, and ZERO watermarks.
 - "imageAudit": Audit EVERY attached product image index (0..N-1) so clean product-only shots are prioritized and cluttered/person photos are cropped or excluded:
   * "index": zero-based image index
   * "hasPersonOrModel": true if any person, model, face, or human hand appears anywhere in the image
-  * "hasInfographicTextOrCollage": true if the image contains supplier infographic text overlays, arrows, collage grids, or decorative banners
+  * "hasInfographicTextOrCollage": true if the image contains supplier infographic text overlays, arrows, collage grids, stickers, or decorative banners
   * "cleanScore": 0-100 quality score (90+ for clean isolated product alone on plain backdrop; <40 if person/model or heavy text clutter)
   * "subjectBox": [ymin, xmin, ymax, xmax] normalized 0-1000 tight bounding box enclosing ONLY the standalone product silhouette (excluding models, text labels, or collage frames)
   * "focusPart": one of ["hero_360", "texture", "hardware_zipper", "interior_capacity", "clutter"]
 - "recommendedMusicMood": Choose the single best matching background music mood from ONLY ["upbeat_tech", "modern_corporate", "chill_lofi", "luxury_ambient"].
 
 # PART 4: ACCENT COLOR ("accentColorHex")
-- Pick one clean vibrant hex color (e.g., "#0D92FF", "#38BDF8", "#F97316", "#10B981", "#A855F7") that harmonizes with the product photos for ambient glow and kinetic badges.
+- Pick one clean vibrant hex color (preferring luminous violet/gold/cyan accents like "#A78BFA", "#FACC15", "#7C3AED", "#38BDF8") that harmonizes with the vibrant purple studio palette and product finish.
 
 # STRICT NEGATIVE CONSTRAINTS
 - NEVER include meta-instructions, prompt labels, voice/accent names, SKUs, dimensions, or shipping boilerplate inside "fullVoiceoverScript", "calloutBadge", or scene descriptions.
-- NEVER include people, models, hands, 2D picture frames, white cards, collage layouts, or embedded infographic text/logos in "veoPrompt" or scene visual prompts.
+- NEVER include people, models, hands, gloomy black backgrounds, 2D picture frames, white cards, collage layouts, or embedded infographic text/logos in "veoPrompt" or scene visual prompts.
 - NEVER output words like "voiceover", "American English", "British English", "commercial", or "studio lighting" inside spoken copy.
 
 # PRODUCT INPUT DATA
@@ -9020,7 +9024,6 @@ Product Details: ${rawDescriptionInput}`;
     const parsed = JSON.parse(rawText);
     const rawScenes = Array.isArray(parsed?.scenes) ? parsed.scenes : [];
     const expectedRoles: CommercialSceneRole[] = ['hook', 'showcase', 'benefit', 'cta'];
-    const defaultDurations = [2.3, 2.5, 2.5, 2.3];
 
     const fullVoiceoverScript = enforceShortVoiceoverScript(
       String(parsed?.fullVoiceoverScript || ''),
@@ -9032,9 +9035,8 @@ Product Details: ${rawDescriptionInput}`;
       .map((s) => s.trim())
       .filter(Boolean);
 
-    const normalizedScenes: CommercialScenePlan[] = expectedRoles.map((expectedRole, idx) => {
+    const initialScenes: CommercialScenePlan[] = expectedRoles.map((expectedRole, idx) => {
       const src = rawScenes[idx] || {};
-      const durationSec = defaultDurations[idx] || 2.4;
       const motionStyle: CommercialMotionStyle = normalizeMotionStyle(
         String(src.motionStyle || src.cameraMotion || ''),
         idx
@@ -9062,7 +9064,7 @@ Product Details: ${rawDescriptionInput}`;
         sceneNumber: idx + 1,
         role: expectedRole,
         roleLabel: VIDEO_AD_ROLE_LABELS[expectedRole],
-        durationSec,
+        durationSec: Math.max(2.4, Math.min(8.0, Number(src.durationSec) || 3.2)),
         calloutBadge,
         headline,
         subheadline: sanitizeCommercialCopy(String(src.subheadline || '')).slice(0, 72),
@@ -9079,10 +9081,16 @@ Product Details: ${rawDescriptionInput}`;
       };
     });
 
+    const normalizedScenes = allocateSceneDurationsFromVoiceover(
+      initialScenes,
+      fullVoiceoverScript,
+      { voiceTone }
+    );
+
     const estimatedDurationSec =
       Math.round(normalizedScenes.reduce((sum, s) => sum + s.durationSec, 0) * 10) / 10;
     const rawHex = String(parsed?.accentColorHex || '').trim();
-    const accentColorHex = /^#[0-9a-fA-F]{6}$/.test(rawHex) ? rawHex : '#0D92FF';
+    const accentColorHex = /^#[0-9a-fA-F]{6}$/.test(rawHex) ? rawHex : '#A78BFA';
 
     const rawMood = String(parsed?.recommendedMusicMood || '').trim();
     const recommendedMusicMood: CommercialMusicMood =
@@ -9182,7 +9190,7 @@ app.post('/api/video-ad/voiceover', async (req, res) => {
         : 'friendly';
 
     const accent: CommercialVoiceAccent = body.accent === 'uk' ? 'uk' : 'us';
-    const { voiceName, styleInstruction, promptText } = buildEnglishTtsPrompt(
+    const { voiceName, styleInstruction, promptText, targetRate } = buildEnglishTtsPrompt(
       cleanedScript,
       voiceTone,
       accent
@@ -9275,6 +9283,7 @@ app.post('/api/video-ad/voiceover', async (req, res) => {
         voiceName,
         voiceTone,
         accent,
+        targetRate,
         wordCount: countWords(cleanedScript),
       },
     });
@@ -9799,74 +9808,95 @@ function buildServerFallbackYouTubePlan(
     '#tech #gadgets #dbuystore #shorts #shopping',
   ].join('\n');
 
-  const scenes = [
+  const rawFallbackScenes: CommercialScenePlan[] = [
     {
       sceneNumber: 1,
       role: 'hook',
-      roleLabel: 'The Hook',
-      durationSec: 4.2,
-      headline: 'MEET THE FUTURE',
-      subheadline: title.slice(0, 40),
-      calloutBadge: 'FLAGSHIP DESIGN',
-      specDetail: 'Ultra-refined studio build',
-      voiceover: `Upgrade your daily setup with ${title.slice(0, 35)}.`,
+      roleLabel: 'Opening Hook · 3D Podium',
+      durationSec: 3.4,
+      headline: title.slice(0, 32).toUpperCase(),
+      subheadline: f1.slice(0, 44).toUpperCase(),
+      calloutBadge: 'NEW ARRIVAL',
+      specDetail: f1.slice(0, 40),
+      voiceover: `Upgrade your routine with ${title.slice(0, 35)}.`,
+      voiceoverLine: `Upgrade your routine with ${title.slice(0, 35)}.`,
+      visualPrompt: 'Purple studio 3D podium showcase',
+      negativePrompt: '',
+      cameraMotion: 'tilt_3d',
       cameraChoreography: 'tilt_3d',
     },
     {
       sceneNumber: 2,
       role: 'showcase',
-      roleLabel: 'Feature & Craft',
-      durationSec: 4.5,
-      headline: 'PRECISION CRAFT',
-      subheadline: f1.slice(0, 50),
-      calloutBadge: (features[0] || 'TITANIUM ALLOY').slice(0, 24).toUpperCase(),
+      roleLabel: 'Angles & Core Features',
+      durationSec: 3.8,
+      headline: f1.slice(0, 32).toUpperCase(),
+      subheadline: f2.slice(0, 44).toUpperCase(),
+      calloutBadge: (features[0] || 'PRO BUILD').slice(0, 24).toUpperCase(),
       specDetail: f1.slice(0, 40),
-      voiceover: `Engineered with ${f1.slice(0, 45)} for total reliability.`,
+      voiceover: `Built with ${f1.slice(0, 42)} for effortless daily results.`,
+      voiceoverLine: `Built with ${f1.slice(0, 42)} for effortless daily results.`,
+      visualPrompt: 'Purple studio 3D podium angles',
+      negativePrompt: '',
+      cameraMotion: 'light_sweep',
       cameraChoreography: 'light_sweep',
     },
     {
       sceneNumber: 3,
       role: 'benefit',
-      roleLabel: 'Everyday Benefit',
-      durationSec: 4.5,
-      headline: 'SEAMLESS POWER',
-      subheadline: f2.slice(0, 50),
+      roleLabel: 'Real-World Value',
+      durationSec: 3.6,
+      headline: f2.slice(0, 32).toUpperCase(),
+      subheadline: f3.slice(0, 44).toUpperCase(),
       calloutBadge: '5-STAR RATED',
       specDetail: '4.9 ★ Verified Customer Rating',
-      voiceover: `Experience ${f2.slice(0, 45)} every single day.`,
+      voiceover: `Featuring ${f2.slice(0, 42)} whenever you need it.`,
+      voiceoverLine: `Featuring ${f2.slice(0, 42)} whenever you need it.`,
+      visualPrompt: 'Purple studio macro craft view',
+      negativePrompt: '',
+      cameraMotion: 'parallax_float',
       cameraChoreography: 'parallax_float',
     },
     {
       sceneNumber: 4,
       role: 'cta',
-      roleLabel: 'Special Offer',
-      durationSec: 4.5,
+      roleLabel: 'Offer & 3s Outro Handoff',
+      durationSec: 4.0,
       headline: 'ORDER YOURS TODAY',
-      subheadline: `Now available for ${priceDisplay} at DBUY Store`,
+      subheadline: `Now ${priceDisplay} at DBUY STORE`,
       calloutBadge: discountTag,
-      specDetail: 'Free Worldwide Shipping Available',
+      specDetail: 'www.dbuystore.com',
       voiceover: SUBSCRIBE_CTA_VOICEOVER,
+      voiceoverLine: SUBSCRIBE_CTA_VOICEOVER,
+      visualPrompt: 'Purple studio closing hero orbit',
+      negativePrompt: '',
+      cameraMotion: 'zoom_punch',
       cameraChoreography: 'zoom_punch',
     },
   ];
+  const fullScript = `Upgrade your routine with ${title.slice(0, 35)}. Built with ${f1.slice(0, 40)} for effortless daily results. ${SUBSCRIBE_CTA_VOICEOVER}`;
+  const scenes = allocateSceneDurationsFromVoiceover(rawFallbackScenes, fullScript, {
+    voiceTone: 'friendly',
+  });
+  const estimatedDurationSec = Math.round(scenes.reduce((sum, s) => sum + s.durationSec, 0) * 10) / 10;
 
   return {
     dominantColors: {
-      primaryAccent: '#0D92FF',
-      secondaryGlow: '#38BDF8',
-      pedestalColor: '#1E293B',
+      primaryAccent: '#A78BFA',
+      secondaryGlow: '#C4B5FD',
+      pedestalColor: '#2E1065',
     },
-    visualHook: 'ENGINEERED FOR PEAK PERFORMANCE',
+    visualHook: 'PURPLE SPOTLIGHT 3D SHOWCASE',
     discountTag,
     ratingScore: 4.9,
     ratingReviewCount: 1280,
     youtubeTitle: `${title.slice(0, 45)} — Official Showcase ⚡ #Shorts #DBUY`,
     youtubeDescription,
     youtubeTags: ['dbuy', 'dbuystore', 'tech', 'gadgets', 'shorts', 'review', 'shopping'],
-    ctaText: 'Shop Now at DBUYStore.com',
-    fullVoiceoverScript: `Upgrade your daily setup with ${title.slice(0, 35)}. Engineered with ${f1.slice(0, 40)} for peak performance. ${SUBSCRIBE_CTA_VOICEOVER}`,
+    ctaText: 'Shop Now at www.dbuystore.com',
+    fullVoiceoverScript: fullScript,
     scenes,
-    estimatedDurationSec: 17.7,
+    estimatedDurationSec,
     modelUsed: 'deterministic-fallback',
   };
 }
@@ -9950,9 +9980,9 @@ app.post('/api/youtube-video/plan', async (req, res) => {
       },
     });
 
-    const promptText = `You are an elite 3D motion-graphics commercial director creating a viral, studio-grade 15–18 second promotional ad for YouTube (${aspectRatio === '9:16' ? 'YouTube Shorts (9:16 vertical)' : 'Standard YouTube (16:9 widescreen)'}).
+    const promptText = `You are an elite 3D motion-graphics commercial director creating a vibrant Purple Studio promotional ad for YouTube (${aspectRatio === '9:16' ? 'YouTube Shorts (9:16 vertical)' : 'Standard YouTube (16:9 widescreen)'}).
 
-Visually examine ONLY the isolated product's design, materials, hardware, texture, zippers, compartments, and silhouette from the provided image(s), strictly ignoring any people, models, hands, 2D picture frames, collages, or infographic text overlays:
+Visually examine ONLY the isolated product's design, materials, hardware, and silhouette from the provided image(s), strictly ignoring and stripping any source text overlays, watermarks, people, models, hands, or flat template cards:
 - Title: ${title}
 - Price: $${price}${origPrice ? ` (Original: $${origPrice})` : ''}
 - Key Specs & Features: ${features.join('; ') || 'Premium craftsmanship, refined materials, everyday durability'}
@@ -9960,39 +9990,39 @@ Visually examine ONLY the isolated product's design, materials, hardware, textur
 
 Analyze the product and return a structured JSON commercial plan:
 1. dominantColors:
-   - primaryAccent: Hex code for the primary vibrant accent color seen in the product (e.g. #0D92FF, #EF4444, #10B981, #F59E0B, #8B5CF6).
-   - secondaryGlow: Complementary neon glow hex code.
-   - pedestalColor: Sleek ground pedestal highlight hex code (e.g. #1E293B, #0F172A).
-2. visualHook: 2 to 4 punchy words tailored specifically to this product category (no tech clichés unless it is electronics).
+   - primaryAccent: Luminous studio highlight hex code pairing with the vibrant purple stage (e.g. #A78BFA, #FACC15, #7C3AED, #38BDF8).
+   - secondaryGlow: Complementary neon violet glow hex code (#C4B5FD).
+   - pedestalColor: Deep purple/silver pedestal shadow accent (#2E1065).
+2. visualHook: 2 to 4 punchy words tailored specifically to this product category.
 3. discountTag: Formatted discount tag like "-28% OFF" or "SPECIAL LAUNCH PRICE".
 4. ratingScore: Realistic rating score like 4.9.
 5. ratingReviewCount: Realistic review count like 1420.
-6. scenes: Exactly 4 choreographed 3D showcase scenes (excluding the 2s 3D intro and 3s social CTA outro):
-   - Scene 1 (Hook / 360° 3D Reveal): Smooth 360-degree studio orbital reveal of the isolated product alone.
-   - Scene 2 (Texture & Material Showcase): Smooth macro zoom highlighting leather/surface grain, weave, and finish.
-   - Scene 3 (Hardware, Zipper & Capacity): Multi-angle 3D highlight focusing on metallic hardware, zippers, and spacious interior design.
-   - Scene 4 (Closing Call-to-Action): Final 3D orbit, price tag reveal, and store CTA.
+6. scenes: Exactly 4 choreographed 3D showcase scenes opening immediately on the purple spotlight circular podium (zero pre-roll intro) and synced cleanly ahead of the final 3.0-second www.dbuystore.com Subscribe outro:
+   - Scene 1 (Opening Hook / 3D Podium): Immediate floating 3D product reveal on a glowing silver circular pedestal under volumetric purple spotlights.
+   - Scene 2 (Angles & Core Features): Smooth 3D angle reveal highlighting standout specs, charging/power, and surface craft.
+   - Scene 3 (Real-World Value): Macro 3D close-up demonstrating fast performance and practical everyday benefit.
+   - Scene 4 (Offer & 3s Outro Handoff): Closing hero orbit, deal price reveal, and smooth handoff to the 3.0s DBUY STORE Subscribe outro.
    For each scene:
    - sceneNumber: 1, 2, 3, or 4
    - role: "hook", "showcase", "benefit", or "cta"
-   - roleLabel: Short label (e.g., "The Hook", "Precision Craft", "Hardware & Space", "Special Offer")
-   - durationSec: number between 3.6 and 4.6
+   - roleLabel: Short label
+   - durationSec: calm pacing duration between 2.8 and 5.2 seconds matching its sentence word count
    - headline: 2 to 4 punchy uppercase words
-   - subheadline: 4 to 8 words describing the benefit
-   - calloutBadge: Concise spec/craft badge tailored to this exact product
-   - specDetail: Concise product craft detail
-   - voiceover: 1 natural spoken English sentence (for Scene 4 CTA, MUST be exactly "${SUBSCRIBE_CTA_VOICEOVER}" synced to the final outro)
+   - subheadline: 3 to 7 words describing the key benefit
+   - calloutBadge: Concise spec badge tailored strictly to this product
+   - specDetail: Concise product craft/power detail
+   - voiceover: 1 calm, natural spoken English sentence designed for ~0.90x pacing (Scene 4 MUST be "${SUBSCRIBE_CTA_VOICEOVER}")
    - cameraChoreography: one of ["tilt_3d", "parallax_float", "light_sweep", "dof_blur_whip", "zoom_punch"]
-7. fullVoiceoverScript: A seamless 30–48 word English commercial script combining the spoken sentences and closing with "${SUBSCRIBE_CTA_VOICEOVER}".
+7. fullVoiceoverScript: A calm, unhurried 28–40 word English commercial script combining the 4 sentences and closing with "${SUBSCRIBE_CTA_VOICEOVER}".
 8. youtubeTitle: Catchy YouTube title (under 70 chars) with hashtags.
-9. youtubeDescription: Strictly 5 clean lines for YouTube's clickable hyperlink parser (no walls of text):
+9. youtubeDescription: Strictly 5 clean lines for YouTube's clickable hyperlink parser:
    Line 1: Attention-grabbing 1-sentence YouTuber hook + emoji.
    Line 2: "👉 Get yours here:"
    Line 3: "${directProductUrl}" (isolated on its own empty line with NO trailing punctuation)
    Line 4: "⚡ Only $${price} (${computeDiscountTag(price, origPrice)}) • ${features[0] ? features[0].slice(0, 30) : 'Premium Craft'}"
    Line 5: 3-5 relevant hashtags including #dbuystore #shorts
 10. youtubeTags: Array of 6-8 relevant tags.
-11. ctaText: Call-to-action button label ("Shop Now at www.dbuystore.com").`;
+11. ctaText: Call-to-action button label ("Subscribe & Shop at www.dbuystore.com").`;
 
     const responseSchema = {
       type: Type.OBJECT,
@@ -10131,49 +10161,63 @@ Analyze the product and return a structured JSON commercial plan:
 
     const validCameras = ['tilt_3d', 'parallax_float', 'light_sweep', 'dof_blur_whip', 'zoom_punch'];
 
-    let timeAccum = 0;
-    const scenes = [0, 1, 2, 3].map((idx) => {
-      const src = rawScenes[idx] || {};
-      const def = roleMap[idx];
-      const durationSec = Math.max(3.5, Math.min(5.0, Number(src.durationSec) || 4.2));
-      const validCam = validCameras.includes(src.cameraChoreography || src.cameraMotion)
-        ? (src.cameraChoreography || src.cameraMotion)
-        : def.camera;
-
-      const sceneStart = Math.round(timeAccum * 10) / 10;
-      timeAccum += durationSec;
-      const sceneEnd = Math.round(timeAccum * 10) / 10;
-
-      return {
-        sceneNumber: idx + 1,
-        role: def.role,
-        roleLabel: String(src.roleLabel || def.roleLabel).slice(0, 30),
-        durationSec,
-        timestampStart: sceneStart,
-        timestampEnd: sceneEnd,
-        headline: String(src.headline || def.roleLabel).toUpperCase().slice(0, 48),
-        subheadline: String(src.subheadline || title).slice(0, 80),
-        calloutBadge: String(src.calloutBadge || def.badge).toUpperCase().slice(0, 28),
-        specDetail: String(src.specDetail || features[idx] || '').slice(0, 60),
-        voiceover: idx === 3 ? SUBSCRIBE_CTA_VOICEOVER : String(src.voiceover || '').slice(0, 200),
-        voiceoverLine: idx === 3 ? SUBSCRIBE_CTA_VOICEOVER : String(src.voiceover || '').slice(0, 200),
-        cameraChoreography: validCam,
-        cameraMotion: validCam,
-      };
-    });
-
-    const totalDurationSec = Math.round(timeAccum * 10) / 10;
     const discountTag = String(parsed.discountTag || computeDiscountTag(price, origPrice)).slice(0, 24);
     const fullVoiceoverScript = enforceShortVoiceoverScript(
       String(parsed.fullVoiceoverScript || ''),
       { title, features }
     );
 
+    const rawSceneList: CommercialScenePlan[] = [0, 1, 2, 3].map((idx) => {
+      const src = rawScenes[idx] || {};
+      const def = roleMap[idx];
+      const validCam = validCameras.includes(src.cameraChoreography || src.cameraMotion)
+        ? (src.cameraChoreography || src.cameraMotion)
+        : def.camera;
+      const voLine = idx === 3 ? SUBSCRIBE_CTA_VOICEOVER : String(src.voiceover || '').slice(0, 200);
+
+      return {
+        sceneNumber: idx + 1,
+        role: def.role as CommercialScenePlan['role'],
+        roleLabel: String(src.roleLabel || def.roleLabel).slice(0, 30),
+        durationSec: Math.max(2.6, Math.min(6.5, Number(src.durationSec) || 3.4)),
+        headline: String(src.headline || def.roleLabel).toUpperCase().slice(0, 48),
+        subheadline: String(src.subheadline || title).slice(0, 80),
+        calloutBadge: String(src.calloutBadge || def.badge).toUpperCase().slice(0, 28),
+        specDetail: String(src.specDetail || features[idx] || '').slice(0, 60),
+        voiceover: voLine,
+        voiceoverLine: voLine,
+        visualPrompt: '',
+        negativePrompt: '',
+        cameraChoreography: validCam,
+        cameraMotion: validCam as CommercialScenePlan['cameraMotion'],
+      };
+    });
+
+    const allocatedScenes = allocateSceneDurationsFromVoiceover(
+      rawSceneList,
+      fullVoiceoverScript,
+      { voiceTone: 'friendly' }
+    );
+
+    let timeAccum = 0;
+    const scenes = allocatedScenes.map((s) => {
+      const sceneStart = Math.round(timeAccum * 10) / 10;
+      timeAccum += s.durationSec;
+      const sceneEnd = Math.round(timeAccum * 10) / 10;
+      return {
+        ...s,
+        timestampStart: sceneStart,
+        timestampEnd: sceneEnd,
+      };
+    });
+
+    const totalDurationSec = Math.round(timeAccum * 10) / 10;
+
     const plan = {
       dominantColors: {
-        primaryAccent: String(parsed.dominantColors?.primaryAccent || '#0D92FF'),
-        secondaryGlow: String(parsed.dominantColors?.secondaryGlow || '#38BDF8'),
-        pedestalColor: String(parsed.dominantColors?.pedestalColor || '#1E293B'),
+        primaryAccent: String(parsed.dominantColors?.primaryAccent || '#A78BFA'),
+        secondaryGlow: String(parsed.dominantColors?.secondaryGlow || '#C4B5FD'),
+        pedestalColor: String(parsed.dominantColors?.pedestalColor || '#2E1065'),
       },
       visualHook: String(parsed.visualHook || 'PRECISION CRAFT & PERFORMANCE').slice(0, 50),
       discountTag,

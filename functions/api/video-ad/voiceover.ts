@@ -57,7 +57,7 @@ export async function onRequestPost(context: any) {
         : 'friendly';
 
     const accent: CommercialVoiceAccent = body?.accent === 'uk' ? 'uk' : 'us';
-    const { voiceName, styleInstruction, promptText } = buildEnglishTtsPrompt(
+    const { voiceName, styleInstruction, promptText, targetRate } = buildEnglishTtsPrompt(
       cleanedScript,
       voiceTone,
       accent
@@ -153,6 +153,7 @@ export async function onRequestPost(context: any) {
           voiceName,
           voiceTone,
           accent,
+          targetRate,
           wordCount: countWords(cleanedScript),
         },
       }),

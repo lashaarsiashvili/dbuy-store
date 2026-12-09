@@ -13,8 +13,10 @@ import {
   type ShowcaseFocusMode,
 } from './product3dWebglStudio';
 import {
+  allocateSceneDurationsFromVoiceover,
   buildCombinedActionVideoPrompt,
   buildProductBoundInitialScript,
+  calculateVoiceoverPacing,
   COMMERCIAL_ASPECT_RATIO_OPTIONS,
   COMMERCIAL_MOTION_STYLE_OPTIONS,
   COMMERCIAL_MUSIC_MOOD_OPTIONS,
@@ -32,7 +34,9 @@ import {
   CommercialVoiceAccent,
   CommercialVoiceoverResult,
   CommercialVoiceTone,
+  DBUY_SHORTS_ENGINE_CONFIG,
   ENFORCED_NEGATIVE_PROMPT,
+  getSpeakingRateForTone,
   MANDATORY_STYLE_MODIFIERS,
   normalizeMotionStyle,
   optimizeCommercialVisualPrompt,
@@ -317,15 +321,13 @@ export function speakWithBrowserSpeechSynthesis(params: {
       utterance.voice = selectedVoice;
     }
 
+    utterance.rate = getSpeakingRateForTone(params.voiceTone);
     if (params.voiceTone === 'energetic') {
-      utterance.rate = 1.07;
-      utterance.pitch = 1.04;
+      utterance.pitch = 1.03;
     } else if (params.voiceTone === 'calm_luxury') {
-      utterance.rate = 0.93;
       utterance.pitch = 0.96;
     } else {
-      utterance.rate = 1.0;
-      utterance.pitch = 1.01;
+      utterance.pitch = 1.0;
     }
 
     utterance.onstart = () => {
@@ -423,15 +425,13 @@ export function speakCommercialScenesWithBoundarySync(options: SpeakScenesSyncOp
     const selectedVoice = pickBestEnglishVoice(options.accent);
     if (selectedVoice) utterance.voice = selectedVoice;
 
+    utterance.rate = getSpeakingRateForTone(options.voiceTone);
     if (options.voiceTone === 'energetic') {
-      utterance.rate = 1.07;
-      utterance.pitch = 1.04;
+      utterance.pitch = 1.03;
     } else if (options.voiceTone === 'calm_luxury') {
-      utterance.rate = 0.93;
       utterance.pitch = 0.96;
     } else {
-      utterance.rate = 1.0;
-      utterance.pitch = 1.01;
+      utterance.pitch = 1.0;
     }
 
     // Single Master Clock anchor on first spoken word
@@ -1153,18 +1153,28 @@ export async function renderCommercialAudioMix(params: {
   const voiceStartOffsetSec =
     typeof params.voiceStartOffsetSec === 'number' && params.voiceStartOffsetSec >= 0
       ? params.voiceStartOffsetSec
-      : 0.4;
+      : DBUY_SHORTS_ENGINE_CONFIG.brand.voiceStartOffsetSec;
+  const outroPadSec =
+    typeof params.outroDurationSec === 'number' && params.outroDurationSec >= 0
+      ? params.outroDurationSec
+      : DBUY_OUTRO_DURATION_SEC;
   const voiceDurationSec = decodedVoice ? decodedVoice.duration : 0;
+  const maxAllowedDurationSec = DBUY_SHORTS_ENGINE_CONFIG.voiceoverPacing.maxTotalVideoDurationSec;
+
+  // Ensure spoken narration ALWAYS finishes cleanly before the dedicated 3.0s outro starts
   const computedDurationSec = decodedVoice
     ? Math.max(
         params.requestedDurationSec || 10.5,
-        Math.min(18, Math.ceil((voiceStartOffsetSec + decodedVoice.duration + 0.45) * 10) / 10)
+        Math.min(
+          maxAllowedDurationSec,
+          Math.ceil((voiceStartOffsetSec + decodedVoice.duration + 0.35 + outroPadSec) * 10) / 10
+        )
       )
-    : Math.max(9.5, Math.min(16, params.requestedDurationSec || 10.5));
+    : Math.max(9.5, Math.min(maxAllowedDurationSec, params.requestedDurationSec || 10.5));
 
   const finalDurationSec =
     typeof params.exactDurationSec === 'number' && params.exactDurationSec > 2
-      ? params.exactDurationSec
+      ? Math.min(maxAllowedDurationSec, params.exactDurationSec)
       : computedDurationSec;
 
   const totalFrames = Math.ceil(SAMPLE_RATE * finalDurationSec);
@@ -1639,8 +1649,8 @@ function renderMotionCommercialFrame(
     const prevSlice =
       activeSliceIdx > 0 && localTime < CROSSFADE_SEC ? timeline[activeSliceIdx - 1] : null;
     const mix = prevSlice ? easeInOutCubic(localTime / CROSSFADE_SEC) : 0;
-    const activePhoto = activeSlice.frame.img;
-    const prevPhoto = prevSlice ? prevSlice.frame.img : null;
+    const activePhoto = activeSlice.frame.cutoutCanvas || activeSlice.frame.img;
+    const prevPhoto = prevSlice ? (prevSlice.frame.cutoutCanvas || prevSlice.frame.img) : null;
 
     render1080x19203dStageScene(
       ctx,
@@ -1653,6 +1663,9 @@ function renderMotionCommercialFrame(
         globalTimeSec: t,
         totalDurationSec: totalDuration,
         isStaticCover: false,
+        customHeadline: activeSlice.scene.headline,
+        customSubheadline: activeSlice.scene.subheadline,
+        subtitleText: activeSlice.scene.specDetail || activeSlice.scene.calloutBadge,
         calloutBadge: activeSlice.scene.calloutBadge || activeSlice.scene.headline,
         nextCutout: prevPhoto ? activePhoto : null,
         cutoutTransition: prevPhoto ? mix : 0,
@@ -2220,21 +2233,29 @@ export async function generateTikTokPromoVideo(
 
   const introDuration = aspectRatio === '9:16' ? DBUY_INTRO_DURATION_SEC : 0;
   const outroDuration = aspectRatio === '9:16' ? DBUY_OUTRO_DURATION_SEC : 0;
-  const voiceStartOffsetSec = aspectRatio === '9:16' ? 1.35 : 0.4;
+  const voiceStartOffsetSec = DBUY_SHORTS_ENGINE_CONFIG.brand.voiceStartOffsetSec;
 
-  const plannedBodyDuration =
-    options.durationSec ||
-    scenes.reduce((sum, s) => sum + Math.max(2.0, Number(s.durationSec) || 3.2), 0);
+  const pacedScenes = allocateSceneDurationsFromVoiceover(scenes, options.voiceoverScript);
+  const pacingPlan = calculateVoiceoverPacing({
+    script: options.voiceoverScript,
+    scenes: pacedScenes,
+    introDurationSec: introDuration,
+    outroDurationSec: outroDuration,
+    voiceStartOffsetSec,
+  });
+
+  const plannedBodyDuration = options.durationSec || pacingPlan.bodyDurationSec;
 
   const { audioBuffer, finalDurationSec, hasVoiceover, autoDucked } = await renderCommercialAudioMix({
     musicMood,
     requestedDurationSec: plannedBodyDuration + introDuration + outroDuration,
     voiceoverAudioBase64: options.voiceoverAudioBase64,
+    outroDurationSec: outroDuration,
     voiceStartOffsetSec,
   });
 
-  const bodyDurationSec = Math.max(3.5, finalDurationSec - introDuration - outroDuration);
-  const timeline = buildSceneTimeline(scenes, analyzedFrames, bodyDurationSec, introDuration);
+  const bodyDurationSec = Math.max(4.5, finalDurationSec - introDuration - outroDuration);
+  const timeline = buildSceneTimeline(pacedScenes, analyzedFrames, bodyDurationSec, introDuration);
 
   const formattedDefaultPrice =
     Number(options.product.price) > 0
@@ -2248,8 +2269,8 @@ export async function generateTikTokPromoVideo(
   onProgress?.({
     stage: 'rendering',
     progressPct: 32,
-    message: `Rendering ${aspectRatio} 3D Studio Showcase (30fps)...`,
-    detail: '2s 3D Brand Intro, 360° Isolated Product Studio & 2.8s Social CTA Outro',
+    message: `Rendering ${aspectRatio} Purple 3D Studio Showcase (30fps)...`,
+    detail: `Opening Spotlight 3D Podium · ${outroDuration.toFixed(1)}s www.dbuystore.com Outro`,
   });
 
   const canvas = document.createElement('canvas');
