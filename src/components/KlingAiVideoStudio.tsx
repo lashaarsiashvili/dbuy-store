@@ -24,6 +24,7 @@ import {
 import {
   KlingTaskResult,
   KlingGenerateParams,
+  KLING_MODEL_OPTIONS,
   KLING_NEGATIVE_PROMPT,
   KLING_PROMPT_PRESETS,
   generateDefaultKlingPrompt,
@@ -31,12 +32,22 @@ import {
   pollKlingTaskUntilComplete,
   saveKlingVideoToR2,
   downloadKlingVideo,
+  shouldFallbackToLocalCanvas,
 } from '../utils/klingVideoApi';
 import {
   DBUY_OUTRO_DURATION_SEC,
   isPlaceholderOrInvalidImageUrl,
 } from '../utils/product3dStageRenderer';
 import { wrapVideoClipWithDbuyIntroAndOutro } from '../utils/veoCommercialCompositor';
+import {
+  generateCommercialVoiceover,
+  generateTikTokPromoVideo,
+} from '../utils/tiktokVideoGenerator';
+import {
+  buildDirectorFallbackScenes,
+  buildProductBoundInitialScript,
+  getSpeakingRateForTone,
+} from '../utils/videoPromptOptimizer';
 
 interface KlingAiVideoStudioProps {
   initialProduct?: Product | null;
@@ -85,9 +96,20 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
   const [taskStatus, setTaskStatus] = useState<string>('');
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [statusMessage, setStatusMessage] = useState('');
+  const [fallbackProgressPct, setFallbackProgressPct] = useState<number>(0);
+  const [renderSource, setRenderSource] = useState<'kling' | 'canvas-fallback'>('kling');
+  const [fallbackNotice, setFallbackNotice] = useState<{
+    klingError: string;
+    statusCode?: number;
+    requestUrl?: string;
+    responseText?: string;
+  } | null>(null);
   const [errorMessage, setErrorMessage] = useState<{
     text: string;
-    type?: 'auth' | 'credit' | 'safety' | 'validation' | 'general';
+    type?: 'auth' | 'credit' | 'safety' | 'validation' | 'not_found' | 'network' | 'general';
+    statusCode?: number;
+    requestUrl?: string;
+    responseText?: string;
   } | null>(null);
 
   // Completed Video State
@@ -161,6 +183,7 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
       setMotionPrompt(defaultP);
       setActivePresetId('studio_360');
       setErrorMessage(null);
+      setFallbackNotice(null);
     }
   }, [selectedProduct?.id]);
 
@@ -173,6 +196,111 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
     if (preset && selectedProduct) {
       const promptText = preset.promptBuilder(selectedProduct.title, selectedProduct.category);
       setMotionPrompt(promptText);
+    }
+  };
+
+  // Local 9:16 HTML5 Canvas Purple Podium 3D Product Card Fallback
+  const runLocalPurplePodiumFallback = async (reasonInfo: {
+    klingError: string;
+    statusCode?: number;
+    requestUrl?: string;
+    responseText?: string;
+  }) => {
+    if (!selectedProduct || !activeImageUrl) return;
+
+    setFallbackNotice(reasonInfo);
+    setErrorMessage(null);
+    setRenderSource('canvas-fallback');
+    setTaskStatus('fallback');
+    setFallbackProgressPct(8);
+
+    const calmRate = getSpeakingRateForTone('calm_luxury');
+    setStatusMessage(
+      isKa
+        ? 'Kling AI მიუწვდომელია — ავტომატურად ირთვება 9:16 იასამნისფერი 3D პოდიუმის სტუდია...'
+        : `Kling AI unavailable — smoothly switching to local 9:16 Purple Podium 3D Studio (${calmRate.toFixed(2)}x calm voiceover + ${DBUY_OUTRO_DURATION_SEC.toFixed(1)}s www.dbuystore.com outro)...`
+    );
+
+    addToast(
+      isKa
+        ? 'Kling AI-ის ნაცვლად ჩაირთო ლოკალური 9:16 Purple Podium 3D რენდერი.'
+        : 'Kling AI unavailable — automatically rendering with local 9:16 Purple Podium 3D Studio.',
+      'warning'
+    );
+
+    const orderedImages = Array.from(
+      new Set([activeImageUrl, ...availableImages].filter((u) => !isPlaceholderOrInvalidImageUrl(u)))
+    );
+
+    const calmScript = buildProductBoundInitialScript(selectedProduct);
+    const calmScenes = buildDirectorFallbackScenes(selectedProduct, 'minimalist_studio', 'calm_luxury');
+
+    let voiceoverAudioBase64: string | undefined;
+    try {
+      setFallbackProgressPct(12);
+      setStatusMessage(
+        isKa
+          ? `მშვიდი ხმის (${calmRate.toFixed(2)}x) სინთეზი...`
+          : `Synthesizing calm English voiceover (${calmRate.toFixed(2)}x pacing)...`
+      );
+      const ttsResult = await generateCommercialVoiceover({
+        script: calmScript,
+        voiceTone: 'calm_luxury',
+        accent: 'us',
+      });
+      voiceoverAudioBase64 = ttsResult.audioBase64;
+    } catch {
+      // Gracefully continue with calm storyboard pacing + luxury_ambient studio music
+      voiceoverAudioBase64 = undefined;
+    }
+
+    const fallbackResult = await generateTikTokPromoVideo(
+      {
+        product: selectedProduct,
+        selectedImages: orderedImages,
+        visualTheme: 'minimalist_studio',
+        aspectRatio: '9:16',
+        musicMood: 'luxury_ambient',
+        includeWebLinkOverlay: true,
+        scenes: calmScenes,
+        voiceoverScript: calmScript,
+        voiceoverAudioBase64,
+        voiceTone: 'calm_luxury',
+        isKa,
+      },
+      (prog) => {
+        setFallbackProgressPct(prog.progressPct);
+        setStatusMessage(prog.detail ? `${prog.message} — ${prog.detail}` : prog.message);
+      }
+    );
+
+    const localBlobUrl = URL.createObjectURL(fallbackResult.file);
+    setIsGenerating(false);
+    setGeneratedVideoFile(fallbackResult.file);
+    setGeneratedVideoUrl(localBlobUrl);
+    setVideoDurationSec(fallbackResult.durationSec);
+    setFallbackProgressPct(100);
+    setStatusMessage(
+      isKa
+        ? `✨ 9:16 Purple Podium 3D ვიდეო (${DBUY_OUTRO_DURATION_SEC.toFixed(1)}წმ www.dbuystore.com აუტრო) მზადაა!`
+        : `✨ 9:16 Purple Podium 3D Video (${fallbackResult.durationSec.toFixed(1)}s · ${DBUY_OUTRO_DURATION_SEC.toFixed(1)}s www.dbuystore.com Subscribe Outro) is ready!`
+    );
+
+    addToast(
+      isKa
+        ? '✨ 9:16 Purple Podium 3D ვიდეო წარმატებით შეიქმნა!'
+        : `✨ 9:16 Purple Podium 3D Promo Video (${fallbackResult.durationSec.toFixed(1)}s) is ready!`,
+      'success'
+    );
+
+    if (onVideoGenerated) {
+      onVideoGenerated({
+        videoUrl: localBlobUrl,
+        videoFile: fallbackResult.file,
+        duration: fallbackResult.durationSec,
+        prompt: motionPrompt,
+        title: selectedProduct.title,
+      });
     }
   };
 
@@ -208,6 +336,9 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
 
     setIsGenerating(true);
     setErrorMessage(null);
+    setFallbackNotice(null);
+    setFallbackProgressPct(0);
+    setRenderSource('kling');
     setGeneratedVideoUrl('');
     setGeneratedVideoFile(null);
     setSavedR2Url('');
@@ -230,12 +361,30 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
       const initResult = await initiateKlingVideo(params);
 
       if (!initResult.success || !initResult.taskId) {
+        const initErrText = initResult.error || 'Failed to initialize Kling AI video generation task.';
+        if (shouldFallbackToLocalCanvas({
+          errorType: initResult.errorType,
+          statusCode: initResult.statusCode,
+          error: initErrText,
+        })) {
+          await runLocalPurplePodiumFallback({
+            klingError: initErrText,
+            statusCode: initResult.statusCode,
+            requestUrl: initResult.requestUrl,
+            responseText: initResult.responseText,
+          });
+          return;
+        }
+
         setIsGenerating(false);
         setErrorMessage({
-          text: initResult.error || 'Failed to initialize video generation task.',
+          text: initErrText,
           type: (initResult.errorType as any) || 'general',
+          statusCode: initResult.statusCode,
+          requestUrl: initResult.requestUrl,
+          responseText: initResult.responseText,
         });
-        addToast(initResult.error || 'Kling AI generation request failed', 'error');
+        addToast(initErrText, 'error');
         return;
       }
 
@@ -267,12 +416,30 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
       );
 
       if (!pollResult.success || pollResult.status !== 'succeed' || !pollResult.videoUrl) {
+        const pollErrText = pollResult.error || 'Video rendering failed on Kling AI servers.';
+        if (shouldFallbackToLocalCanvas({
+          errorType: pollResult.errorType,
+          statusCode: pollResult.statusCode,
+          error: pollErrText,
+        })) {
+          await runLocalPurplePodiumFallback({
+            klingError: pollErrText,
+            statusCode: pollResult.statusCode,
+            requestUrl: pollResult.requestUrl,
+            responseText: pollResult.responseText,
+          });
+          return;
+        }
+
         setIsGenerating(false);
         setErrorMessage({
-          text: pollResult.error || 'Video rendering failed on Kling AI servers.',
-          type: pollResult.errorType || 'general',
+          text: pollErrText,
+          type: (pollResult.errorType as any) || 'general',
+          statusCode: pollResult.statusCode,
+          requestUrl: pollResult.requestUrl,
+          responseText: pollResult.responseText,
         });
-        addToast(pollResult.error || 'Video generation failed', 'error');
+        addToast(pollErrText, 'error');
         return;
       }
 
@@ -283,21 +450,31 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
           : `Adding ${DBUY_OUTRO_DURATION_SEC.toFixed(1)}s www.dbuystore.com Brand & Subscribe Outro...`
       );
 
-      const wrapped = await wrapVideoClipWithDbuyIntroAndOutro(
-        {
-          clipUrlOrBlob: pollResult.videoUrl,
-          product: selectedProduct,
-          aspectRatio: '9:16',
-          musicMood: 'luxury_ambient',
-          includeWebLinkOverlay: true,
-        },
-        (_pct, msg) => {
-          setStatusMessage(msg);
-        }
-      );
+      let wrapped;
+      try {
+        wrapped = await wrapVideoClipWithDbuyIntroAndOutro(
+          {
+            clipUrlOrBlob: pollResult.videoUrl,
+            product: selectedProduct,
+            aspectRatio: '9:16',
+            musicMood: 'luxury_ambient',
+            includeWebLinkOverlay: true,
+          },
+          (_pct, msg) => {
+            setStatusMessage(msg);
+          }
+        );
+      } catch (wrapErr: any) {
+        await runLocalPurplePodiumFallback({
+          klingError: wrapErr?.message || 'Failed to download or composite Kling AI clip.',
+          requestUrl: pollResult.videoUrl,
+        });
+        return;
+      }
 
       const wrappedBlobUrl = URL.createObjectURL(wrapped.file);
       setIsGenerating(false);
+      setRenderSource('kling');
       setGeneratedVideoFile(wrapped.file);
       setGeneratedVideoUrl(wrappedBlobUrl);
       setVideoDurationSec(wrapped.durationSec);
@@ -319,8 +496,20 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
         });
       }
     } catch (err: any) {
-      setIsGenerating(false);
       const errText = err?.message || 'Unexpected error during video generation process.';
+      if (shouldFallbackToLocalCanvas({ errorType: 'network', error: errText })) {
+        try {
+          await runLocalPurplePodiumFallback({ klingError: errText });
+          return;
+        } catch (fallbackErr: any) {
+          const fbMsg = fallbackErr?.message || errText;
+          setIsGenerating(false);
+          setErrorMessage({ text: fbMsg, type: 'general' });
+          addToast(fbMsg, 'error');
+          return;
+        }
+      }
+      setIsGenerating(false);
       setErrorMessage({
         text: errText,
         type: 'general',
@@ -637,42 +826,21 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
                   {isKa ? 'Kling API მოდელი & ვერსია:' : 'Kling AI Model & Engine Version:'}
                 </label>
                 <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
-                  <button
-                    type="button"
-                    onClick={() => setModelName('kling-4.0-flash')}
-                    className={`py-1.5 text-[11px] font-bold rounded-lg transition-colors ${
-                      modelName === 'kling-4.0-flash'
-                        ? 'bg-purple-600 text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                    title="Kling 4.0 Flash (Fast / Cost-Effective)"
-                  >
-                    4.0 Flash
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setModelName('kling-4.0')}
-                    className={`py-1.5 text-[11px] font-bold rounded-lg transition-colors ${
-                      modelName === 'kling-4.0'
-                        ? 'bg-purple-600 text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                    title="Kling 4.0 Pro (Ultra Quality)"
-                  >
-                    4.0 Pro
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setModelName('kling-v3')}
-                    className={`py-1.5 text-[11px] font-bold rounded-lg transition-colors ${
-                      modelName === 'kling-v3'
-                        ? 'bg-purple-600 text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                    title="Kling v3 Engine"
-                  >
-                    Kling v3
-                  </button>
+                  {KLING_MODEL_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setModelName(opt.id)}
+                      className={`py-1.5 text-[11px] font-bold rounded-lg transition-colors ${
+                        modelName === opt.id
+                          ? 'bg-purple-600 text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                      title={`${opt.title} · ${opt.endpointHint}`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -740,6 +908,34 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
               </div>
             </div></div>
 
+            {/* Local Canvas Fallback Notice (with Kling Diagnostic Details) */}
+            {fallbackNotice && (
+              <div className="p-3.5 rounded-xl text-xs flex items-start gap-2.5 bg-purple-50 dark:bg-purple-950/40 text-purple-950 dark:text-purple-100 border border-purple-200 dark:border-purple-800">
+                <Sparkles className="w-4 h-4 shrink-0 mt-0.5 text-purple-600 dark:text-purple-300" />
+                <div className="flex-1 space-y-1 min-w-0">
+                  <p className="font-semibold">
+                    {isKa
+                      ? 'ავტომატური გადართვა: ლოკალური 9:16 Purple Podium 3D სტუდია'
+                      : 'Auto-Fallback Active: Local 9:16 Purple Podium 3D Studio'}
+                  </p>
+                  <p className="text-[11px] opacity-90 leading-relaxed">
+                    {isKa
+                      ? `Kling AI-მ დააბრუნა შეცდომა, ამიტომ ვიდეო შეიქმნა 3D პროდუქტის ბარათებით, მშვიდი ხმით (${getSpeakingRateForTone('calm_luxury').toFixed(2)}x) და ${DBUY_OUTRO_DURATION_SEC.toFixed(1)}წმ www.dbuystore.com აუტროთი.`
+                      : `Kling AI could not complete remotely, so your 9:16 video rendered locally with 3D product cards on the Purple Spotlight podium, calm ${getSpeakingRateForTone('calm_luxury').toFixed(2)}x voiceover pacing, and the ${DBUY_OUTRO_DURATION_SEC.toFixed(1)}s www.dbuystore.com Subscribe outro.`}
+                  </p>
+                  <div className="mt-1.5 p-2 rounded-lg bg-black/5 dark:bg-black/30 font-mono text-[10px] break-all space-y-0.5">
+                    <div>{fallbackNotice.klingError}</div>
+                    {typeof fallbackNotice.statusCode === 'number' && (
+                      <div>Status: {fallbackNotice.statusCode}{fallbackNotice.requestUrl ? ` · URL: ${fallbackNotice.requestUrl}` : ''}</div>
+                    )}
+                    {fallbackNotice.responseText && (
+                      <div className="opacity-80 line-clamp-2">Response: {fallbackNotice.responseText}</div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Error Message Alert */}
             {errorMessage && (
               <div
@@ -752,7 +948,7 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
                 }`}
               >
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <div className="flex-1">
+                <div className="flex-1 min-w-0">
                   <p className="font-semibold">
                     {errorMessage.type === 'auth'
                       ? 'Kling AI Authentication Notice'
@@ -760,7 +956,18 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
                         ? 'Kling AI Credit Balance Notice'
                         : 'Video Generation Error'}
                   </p>
-                  <p className="mt-0.5 leading-relaxed">{errorMessage.text}</p>
+                  <p className="mt-0.5 leading-relaxed break-words">{errorMessage.text}</p>
+                  {errorMessage.requestUrl && (
+                    <p className="mt-1 font-mono text-[10px] opacity-85 break-all">
+                      Endpoint: {errorMessage.requestUrl}
+                      {typeof errorMessage.statusCode === 'number' ? ` (HTTP ${errorMessage.statusCode})` : ''}
+                    </p>
+                  )}
+                  {errorMessage.responseText && (
+                    <p className="mt-0.5 font-mono text-[10px] opacity-80 break-all">
+                      Response: {errorMessage.responseText}
+                    </p>
+                  )}
                   {errorMessage.type === 'auth' && (
                     <p className="mt-1.5 text-[11px] opacity-85">
                       Configure your <code className="px-1 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono">KLING_API_KEY</code> variable in Cloudflare Pages dashboard under Settings &gt; Environment variables.
@@ -830,7 +1037,7 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
                   />
                   {/* Subtle watermarking indicator */}
                   <div className="absolute top-3 left-3 px-2 py-0.5 rounded-md bg-black/60 backdrop-blur-xs text-[10px] font-mono text-white/90">
-                    Kling AI · 9:16
+                    {renderSource === 'canvas-fallback' ? 'Purple Podium 3D · 9:16' : 'Kling AI · 9:16'}
                   </div>
                 </>
               ) : isGenerating ? (
@@ -841,13 +1048,21 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
                   </div>
                   <div className="space-y-1">
                     <p className="text-sm font-bold">
-                      {isKa ? 'Kling AI რენდერი' : 'Kling AI Rendering'}
+                      {renderSource === 'canvas-fallback'
+                        ? isKa
+                          ? '9:16 Purple Podium 3D რენდერი'
+                          : 'Purple Podium 3D Rendering'
+                        : isKa
+                          ? 'Kling AI რენდერი'
+                          : 'Kling AI Rendering'}
                     </p>
                     <p className="text-xs text-slate-400 font-mono tabular-nums">
-                      {elapsedSeconds}s elapsed · ~45-90s
+                      {renderSource === 'canvas-fallback'
+                        ? `${fallbackProgressPct}% · 1080×1920 30fps`
+                        : `${elapsedSeconds}s elapsed · ~45-90s`}
                     </p>
                   </div>
-                  <div className="text-[11px] text-purple-300/90 max-w-[220px] leading-relaxed">
+                  <div className="text-[11px] text-purple-300/90 max-w-[240px] leading-relaxed">
                     {statusMessage}
                   </div>
                 </div>
@@ -891,7 +1106,7 @@ export const KlingAiVideoStudio: React.FC<KlingAiVideoStudioProps> = ({
                   onClick={() =>
                     downloadKlingVideo(
                       generatedVideoUrl,
-                      `dbuy-kling-${selectedProduct?.id || 'promo'}-9x16.mp4`
+                      `${renderSource === 'canvas-fallback' ? 'dbuy-purple-podium' : 'dbuy-kling'}-${selectedProduct?.id || 'promo'}-9x16.mp4`
                     )
                   }
                   className="w-full py-2.5 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-750 text-slate-800 dark:text-slate-100 font-semibold text-xs flex items-center justify-center gap-1.5 transition-colors cursor-pointer shadow-xs"

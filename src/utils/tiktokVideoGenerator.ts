@@ -107,6 +107,7 @@ export interface PromoVideoGeneratorOptions {
   voiceoverAudioBase64?: string;
   voiceoverMimeType?: string;
   voiceoverScript?: string;
+  voiceTone?: CommercialVoiceTone;
   generatedVideoBlob?: Blob;
   generatedVideoBase64?: string;
   generatedVideoMimeType?: string;
@@ -2239,10 +2240,14 @@ export async function generateTikTokPromoVideo(
   const outroDuration = aspectRatio === '9:16' ? DBUY_OUTRO_DURATION_SEC : 0;
   const voiceStartOffsetSec = DBUY_SHORTS_ENGINE_CONFIG.brand.voiceStartOffsetSec;
 
-  const pacedScenes = allocateSceneDurationsFromVoiceover(scenes, options.voiceoverScript);
+  const voiceTone: CommercialVoiceTone = options.voiceTone || 'friendly';
+  const pacedScenes = allocateSceneDurationsFromVoiceover(scenes, options.voiceoverScript, {
+    voiceTone,
+  });
   const pacingPlan = calculateVoiceoverPacing({
     script: options.voiceoverScript,
     scenes: pacedScenes,
+    voiceTone,
     introDurationSec: introDuration,
     outroDurationSec: outroDuration,
     voiceStartOffsetSec,

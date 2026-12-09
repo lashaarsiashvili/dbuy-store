@@ -13,6 +13,57 @@ import { Product } from '../types';
 
 export type KlingTaskStatus = 'submitted' | 'processing' | 'succeed' | 'failed';
 
+export type KlingErrorType =
+  | 'auth'
+  | 'credit'
+  | 'safety'
+  | 'validation'
+  | 'not_found'
+  | 'network'
+  | 'server'
+  | 'general';
+
+export const KLING_MODEL_OPTIONS: Array<{
+  id: 'kling-4.0-flash' | 'kling-4.0' | 'kling-v3';
+  label: string;
+  endpointHint: string;
+  title: string;
+}> = [
+  {
+    id: 'kling-4.0-flash',
+    label: '4.0 Flash',
+    endpointHint: '/image-to-video/kling-4.0-flash',
+    title: 'Kling 4.0 Flash (Fast / Cost-Effective)',
+  },
+  {
+    id: 'kling-4.0',
+    label: '4.0 Pro',
+    endpointHint: '/image-to-video/kling-4.0',
+    title: 'Kling 4.0 Pro (Ultra Quality)',
+  },
+  {
+    id: 'kling-v3',
+    label: 'Kling v3',
+    endpointHint: '/v1/videos/image2video (model_name=kling-v3)',
+    title: 'Kling v3 Engine',
+  },
+];
+
+export function resolveKlingClientModelName(modelName?: string): 'kling-4.0-flash' | 'kling-4.0' | 'kling-v3' | string {
+  const raw = String(modelName || 'kling-4.0-flash').trim();
+  const norm = raw.toLowerCase().replace(/\s+/g, ' ');
+  if (norm === '4.0 flash' || norm === 'kling 4.0 flash' || norm === 'kling-4.0-flash' || norm === 'kling-4-0-flash') {
+    return 'kling-4.0-flash';
+  }
+  if (norm === '4.0 pro' || norm === 'kling 4.0 pro' || norm === 'kling-4.0' || norm === 'kling-4.0-pro' || norm === 'kling-4-0') {
+    return 'kling-4.0';
+  }
+  if (norm === 'kling v3' || norm === 'v3' || norm === 'kling-v3' || norm === 'kling-3.0') {
+    return 'kling-v3';
+  }
+  return raw;
+}
+
 export interface KlingGenerateParams {
   imageUrl: string;
   prompt: string;
@@ -35,7 +86,10 @@ export interface KlingTaskResult {
   createdAt?: number;
   updatedAt?: number;
   error?: string;
-  errorType?: 'auth' | 'credit' | 'safety' | 'validation' | 'general' | 'server';
+  errorType?: KlingErrorType;
+  statusCode?: number;
+  requestUrl?: string;
+  responseText?: string;
 }
 
 export interface KlingSaveR2Result {
@@ -119,29 +173,139 @@ function getAdminHeaders(): Record<string, string> {
   return headers;
 }
 
+function buildClientErrorDiagnostic(params: {
+  status: number;
+  statusText?: string;
+  fallbackUrl: string;
+  rawText: string;
+  data: any;
+  contextLabel: string;
+}): {
+  error: string;
+  errorType: KlingErrorType;
+  statusCode: number;
+  requestUrl: string;
+  responseText: string;
+} {
+  const statusCode = Number(params.data?.statusCode ?? params.status ?? 0);
+  const requestUrl = String(params.data?.requestUrl || params.fallbackUrl);
+  const responseText = String(params.data?.responseText || params.rawText || '').trim();
+  const rawServerMsg = String(params.data?.error || params.data?.message || '').trim();
+  const isNoMessage =
+    !rawServerMsg || rawServerMsg.toLowerCase().includes('no message available');
+
+  let errorType: KlingErrorType = params.data?.errorType || 'general';
+  if (statusCode === 404) errorType = 'not_found';
+  else if (statusCode === 401 || statusCode === 403) errorType = 'auth';
+  else if (statusCode === 402 || statusCode === 429) errorType = 'credit';
+  else if (statusCode >= 500) errorType = 'server';
+
+  let error = rawServerMsg;
+  if (isNoMessage) {
+    const cleanSnippet = responseText.replace(/\s+/g, ' ').slice(0, 320);
+    error = `${params.contextLabel} (HTTP ${statusCode}${
+      params.statusText ? ` ${params.statusText}` : ''
+    }) at ${requestUrl}${cleanSnippet ? `: ${cleanSnippet}` : ': Empty response body'}`;
+  } else if (!rawServerMsg.includes(requestUrl) && requestUrl) {
+    error = `${rawServerMsg} (URL: ${requestUrl})`;
+  }
+
+  return {
+    error,
+    errorType,
+    statusCode,
+    requestUrl,
+    responseText: responseText.slice(0, 600),
+  };
+}
+
+export function shouldFallbackToLocalCanvas(info: {
+  errorType?: string;
+  statusCode?: number;
+  error?: string;
+}): boolean {
+  const t = String(info.errorType || '').toLowerCase();
+  const code = Number(info.statusCode || 0);
+  const msg = String(info.error || '').toLowerCase();
+
+  if (t === 'validation') return false;
+  if (
+    t === 'not_found' ||
+    t === 'auth' ||
+    t === 'credit' ||
+    t === 'network' ||
+    t === 'server'
+  ) {
+    return true;
+  }
+  if (code === 404 || code === 401 || code === 402 || code === 403 || code === 429 || code >= 500) {
+    return true;
+  }
+  if (
+    /404|not found|unauthorized|api key|credentials|credit|balance|quota|insufficient|network|failed to fetch|timeout|timed out/i.test(
+      msg
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Initiates an Image-to-Video generation task on Kling AI via the server proxy.
  */
 export async function initiateKlingVideo(
   params: KlingGenerateParams
-): Promise<{ success: boolean; taskId?: string; status?: KlingTaskStatus; error?: string; errorType?: string }> {
+): Promise<{
+  success: boolean;
+  taskId?: string;
+  status?: KlingTaskStatus;
+  modelUsed?: string;
+  endpointUsed?: string;
+  error?: string;
+  errorType?: KlingErrorType;
+  statusCode?: number;
+  requestUrl?: string;
+  responseText?: string;
+}> {
+  const proxyUrl = '/api/admin/kling-generate';
+  const normalizedParams: KlingGenerateParams = {
+    ...params,
+    modelName: resolveKlingClientModelName(params.modelName),
+  };
+
   try {
-    const res = await fetch('/api/admin/kling-generate', {
+    const res = await fetch(proxyUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...getAdminHeaders(),
       },
-      body: JSON.stringify(params),
+      body: JSON.stringify(normalizedParams),
     });
 
-    const data = (await res.json().catch(() => ({}))) as any;
+    const rawText = await res.text().catch(() => '');
+    let data: any = {};
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = {};
+      }
+    }
 
     if (!res.ok || !data.success) {
+      const diag = buildClientErrorDiagnostic({
+        status: res.status,
+        statusText: res.statusText,
+        fallbackUrl: res.url || proxyUrl,
+        rawText,
+        data,
+        contextLabel: 'Kling AI Generation Failed',
+      });
       return {
         success: false,
-        error: data.error || `Kling AI request failed with HTTP ${res.status}`,
-        errorType: data.errorType || (res.status === 401 ? 'auth' : 'general'),
+        ...diag,
       };
     }
 
@@ -149,12 +313,18 @@ export async function initiateKlingVideo(
       success: true,
       taskId: data.taskId,
       status: data.status || 'submitted',
+      modelUsed: data.modelUsed || normalizedParams.modelName,
+      endpointUsed: data.endpointUsed,
     };
   } catch (err: any) {
+    const errMsg = err?.message || 'Network error connecting to Kling AI proxy.';
     return {
       success: false,
-      error: err?.message || 'Network error connecting to Kling AI proxy.',
-      errorType: 'server',
+      error: `Kling AI Network Error at ${proxyUrl}: ${errMsg}`,
+      errorType: 'network',
+      statusCode: 0,
+      requestUrl: proxyUrl,
+      responseText: errMsg,
     };
   }
 }
@@ -163,11 +333,13 @@ export async function initiateKlingVideo(
  * Checks the status of an ongoing Kling AI video generation task.
  */
 export async function checkKlingTaskStatus(taskId: string, modelName?: string): Promise<KlingTaskResult> {
+  const resolvedModel = resolveKlingClientModelName(modelName);
+  let url = `/api/admin/kling-status?taskId=${encodeURIComponent(taskId)}`;
+  if (resolvedModel) {
+    url += `&modelName=${encodeURIComponent(resolvedModel)}`;
+  }
+
   try {
-    let url = `/api/admin/kling-status?taskId=${encodeURIComponent(taskId)}`;
-    if (modelName) {
-      url += `&modelName=${encodeURIComponent(modelName)}`;
-    }
     const res = await fetch(url, {
       method: 'GET',
       headers: {
@@ -176,15 +348,30 @@ export async function checkKlingTaskStatus(taskId: string, modelName?: string): 
       },
     });
 
-    const data = (await res.json().catch(() => ({}))) as any;
+    const rawText = await res.text().catch(() => '');
+    let data: any = {};
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        data = {};
+      }
+    }
 
     if (!res.ok || !data.success) {
+      const diag = buildClientErrorDiagnostic({
+        status: res.status,
+        statusText: res.statusText,
+        fallbackUrl: res.url || url,
+        rawText,
+        data,
+        contextLabel: 'Kling AI Status Error',
+      });
       return {
         success: false,
         taskId,
         status: 'failed',
-        error: data.error || `Kling status check failed with HTTP ${res.status}`,
-        errorType: data.errorType || 'general',
+        ...diag,
       };
     }
 
@@ -200,12 +387,16 @@ export async function checkKlingTaskStatus(taskId: string, modelName?: string): 
       updatedAt: data.updatedAt,
     };
   } catch (err: any) {
+    const errMsg = err?.message || 'Failed to poll Kling AI task status.';
     return {
       success: false,
       taskId,
       status: 'failed',
-      error: err?.message || 'Failed to poll Kling AI task status.',
-      errorType: 'server',
+      error: `Kling AI Network Error at ${url}: ${errMsg}`,
+      errorType: 'network',
+      statusCode: 0,
+      requestUrl: url,
+      responseText: errMsg,
     };
   }
 }

@@ -8136,7 +8136,87 @@ app.post('/api/contact/messages/mark-read', (req, res) => {
 // ==========================================
 // Kling AI Video Generation Proxy Endpoints
 // ==========================================
-const KLING_API_BASE = 'https://api-singapore.klingai.com/v1';
+const KLING_API_ORIGIN = 'https://api-singapore.klingai.com';
+const KLING_API_BASE = `${KLING_API_ORIGIN}/v1`;
+
+interface KlingResolvedModelNode {
+  canonicalModel: string;
+  displayName: string;
+  isKling4: boolean;
+  primaryEndpoint: string;
+  fallbackEndpoint?: string;
+}
+
+function resolveKlingModelMappingNode(rawModelName?: string): KlingResolvedModelNode {
+  const raw = String(rawModelName || 'kling-4.0-flash').trim();
+  const norm = raw.toLowerCase().replace(/\s+/g, ' ');
+
+  if (
+    norm === '4.0 flash' ||
+    norm === 'kling 4.0 flash' ||
+    norm === 'kling-4.0-flash' ||
+    norm === 'kling-4-0-flash' ||
+    norm === 'kling-4.0-flash-i2v'
+  ) {
+    return {
+      canonicalModel: 'kling-4.0-flash',
+      displayName: '4.0 Flash',
+      isKling4: true,
+      primaryEndpoint: `${KLING_API_ORIGIN}/image-to-video/kling-4.0-flash`,
+      fallbackEndpoint: `${KLING_API_BASE}/videos/image2video`,
+    };
+  }
+
+  if (
+    norm === '4.0 pro' ||
+    norm === 'kling 4.0 pro' ||
+    norm === 'kling-4.0' ||
+    norm === 'kling-4.0-pro' ||
+    norm === 'kling-4-0' ||
+    norm === 'kling-4-0-pro'
+  ) {
+    return {
+      canonicalModel: 'kling-4.0',
+      displayName: '4.0 Pro',
+      isKling4: true,
+      primaryEndpoint: `${KLING_API_ORIGIN}/image-to-video/kling-4.0`,
+      fallbackEndpoint: `${KLING_API_BASE}/videos/image2video`,
+    };
+  }
+
+  if (
+    norm === 'kling v3' ||
+    norm === 'v3' ||
+    norm === 'kling-v3' ||
+    norm === 'kling-3.0' ||
+    norm === 'kling-v3-0'
+  ) {
+    return {
+      canonicalModel: 'kling-v3',
+      displayName: 'Kling v3',
+      isKling4: false,
+      primaryEndpoint: `${KLING_API_BASE}/videos/image2video`,
+    };
+  }
+
+  if (norm.startsWith('kling-4.0') || norm.startsWith('kling-4-0')) {
+    const slug = norm.replace('kling-4-0', 'kling-4.0');
+    return {
+      canonicalModel: slug,
+      displayName: raw,
+      isKling4: true,
+      primaryEndpoint: `${KLING_API_ORIGIN}/image-to-video/${slug}`,
+      fallbackEndpoint: `${KLING_API_BASE}/videos/image2video`,
+    };
+  }
+
+  return {
+    canonicalModel: raw || 'kling-v3',
+    displayName: raw || 'Kling v3',
+    isKling4: false,
+    primaryEndpoint: `${KLING_API_BASE}/videos/image2video`,
+  };
+}
 
 async function signKlingJwtNode(accessKey: string, secretKey: string): Promise<string> {
   const header = { alg: 'HS256', typ: 'JWT' };
@@ -8163,10 +8243,14 @@ async function signKlingJwtNode(accessKey: string, secretKey: string): Promise<s
   return `${signingInput}.${signature}`;
 }
 
-async function getKlingAuthHeaderNode(): Promise<string> {
+async function getKlingAuthHeaderNode(preferDirectKey = false): Promise<string> {
   const directKey = (process.env.KLING_API_KEY || '').trim();
   const accessKey = (process.env.KLING_ACCESS_KEY || '').trim();
   const secretKey = (process.env.KLING_SECRET_KEY || '').trim();
+
+  if (preferDirectKey && directKey && !directKey.includes(':')) {
+    return `Bearer ${directKey}`;
+  }
 
   if (accessKey && secretKey) {
     const token = await signKlingJwtNode(accessKey, secretKey);
@@ -8188,51 +8272,197 @@ async function getKlingAuthHeaderNode(): Promise<string> {
   throw new Error('KLING_API_KEY (or KLING_ACCESS_KEY + KLING_SECRET_KEY) is not configured.');
 }
 
-function formatKlingErrorNode(statusCode: number, rawData: any): { message: string; errorType: string } {
-  const code = rawData?.code;
-  const msg = rawData?.message || rawData?.msg || 'Kling AI request failed';
-  const lowerMsg = String(msg).toLowerCase();
+async function parseKlingHttpResponseNode(resp: globalThis.Response): Promise<{
+  rawText: string;
+  parsedJson: any;
+}> {
+  const rawText = await resp.text().catch(() => '');
+  let parsedJson: any = {};
+  if (rawText) {
+    try {
+      parsedJson = JSON.parse(rawText);
+    } catch {
+      parsedJson = {};
+    }
+  }
+  return { rawText, parsedJson };
+}
 
-  if (statusCode === 401 || statusCode === 403 || lowerMsg.includes('unauthorized') || lowerMsg.includes('token') || lowerMsg.includes('auth')) {
+function formatKlingDetailedErrorNode(params: {
+  statusCode: number;
+  statusText?: string;
+  requestUrl: string;
+  responseText?: string;
+  parsedJson?: any;
+  modelUsed?: string;
+  contextLabel?: string;
+}): {
+  message: string;
+  errorType: 'not_found' | 'auth' | 'credit' | 'safety' | 'network' | 'server' | 'general';
+  detailText: string;
+} {
+  const {
+    statusCode,
+    statusText = '',
+    requestUrl,
+    responseText = '',
+    parsedJson = {},
+    modelUsed = '',
+    contextLabel = 'Kling AI Generation Failed',
+  } = params;
+
+  const code = parsedJson?.code;
+  const rawJsonMsg = String(
+    parsedJson?.message || parsedJson?.msg || parsedJson?.error_description || ''
+  ).trim();
+  const isGenericNoMsg =
+    !rawJsonMsg || rawJsonMsg.toLowerCase() === 'no message available';
+
+  const snippet = responseText.replace(/\s+/g, ' ').trim().slice(0, 400);
+  const httpDesc = statusText ? `${statusCode} ${statusText}` : String(statusCode);
+
+  let detailText = '';
+  if (!isGenericNoMsg) {
+    detailText = rawJsonMsg;
+    if (parsedJson?.error && String(parsedJson.error).toLowerCase() !== rawJsonMsg.toLowerCase()) {
+      detailText = `${parsedJson.error} — ${rawJsonMsg}`;
+    }
+  } else if (parsedJson?.error) {
+    detailText = `${parsedJson.error}${parsedJson?.path ? ` (path: ${parsedJson.path})` : ''}`;
+  } else if (snippet) {
+    detailText = snippet;
+  } else {
+    detailText = `HTTP ${httpDesc} with empty response body`;
+  }
+
+  const lowerAll = `${rawJsonMsg} ${detailText} ${snippet}`.toLowerCase();
+
+  if (
+    statusCode === 401 ||
+    statusCode === 403 ||
+    lowerAll.includes('unauthorized') ||
+    lowerAll.includes('invalid token') ||
+    lowerAll.includes('invalid api key') ||
+    lowerAll.includes('signature')
+  ) {
     return {
-      message: 'Kling AI Authentication Error: Invalid or expired API credentials. Please set KLING_API_KEY in your environment.',
+      message: `Kling AI Authentication Error (${statusCode}) at ${requestUrl}: ${detailText}`,
       errorType: 'auth',
+      detailText,
     };
   }
 
-  if (statusCode === 402 || lowerMsg.includes('balance') || lowerMsg.includes('credit') || lowerMsg.includes('insufficient') || code === 1001) {
+  if (
+    statusCode === 402 ||
+    statusCode === 429 ||
+    lowerAll.includes('balance') ||
+    lowerAll.includes('credit') ||
+    lowerAll.includes('insufficient') ||
+    lowerAll.includes('quota') ||
+    code === 1001
+  ) {
     return {
-      message: 'Kling AI Balance Alert: Insufficient credits or quota in your Kling account to generate video. Please top up your Kling AI credits.',
+      message: `Kling AI Quota/Balance Error (${statusCode}) at ${requestUrl}: ${detailText}`,
       errorType: 'credit',
+      detailText,
     };
   }
 
-  if (lowerMsg.includes('risk') || lowerMsg.includes('safety') || lowerMsg.includes('nsfw') || lowerMsg.includes('violation')) {
+  if (
+    lowerAll.includes('risk') ||
+    lowerAll.includes('safety') ||
+    lowerAll.includes('nsfw') ||
+    lowerAll.includes('violation')
+  ) {
     return {
-      message: `Kling AI Content Safety: ${msg}. Please adjust the prompt or product image.`,
+      message: `Kling AI Content Safety (${statusCode}) at ${requestUrl}: ${detailText}`,
       errorType: 'safety',
+      detailText,
+    };
+  }
+
+  if (statusCode === 404) {
+    const modelNote = modelUsed ? ` [model=${modelUsed}]` : '';
+    return {
+      message: `${contextLabel} (404)${modelNote} at ${requestUrl}: ${detailText}`,
+      errorType: 'not_found',
+      detailText,
+    };
+  }
+
+  if (statusCode >= 500 || statusCode === 0) {
+    return {
+      message: `${contextLabel} (${statusCode || 'network'}) at ${requestUrl}: ${detailText}`,
+      errorType: statusCode === 0 ? 'network' : 'server',
+      detailText,
     };
   }
 
   return {
-    message: `Kling AI Generation Failed (${statusCode}): ${msg}`,
+    message: `${contextLabel} (${statusCode}) at ${requestUrl}: ${detailText}`,
     errorType: 'general',
+    detailText,
   };
+}
+
+function buildKling4PayloadNode(params: {
+  resolvedImage: string;
+  prompt: string;
+  negativePrompt: string;
+  duration: string;
+  aspectRatio: string;
+  qualityMode: 'std' | 'pro';
+}) {
+  const fullPrompt = params.negativePrompt
+    ? `${params.prompt}\n\nAvoid: ${params.negativePrompt}`
+    : params.prompt;
+
+  return {
+    contents: [
+      { type: 'prompt', text: fullPrompt },
+      { type: 'image', url: params.resolvedImage, role: 'first_frame' },
+    ],
+    settings: {
+      mode: params.qualityMode,
+      duration: Number(params.duration) === 10 ? 10 : 5,
+      aspect_ratio: params.aspectRatio || '9:16',
+      resolution: params.qualityMode === 'pro' ? '1080p' : '720p',
+    },
+  };
+}
+
+function buildKlingV1PayloadNode(params: {
+  canonicalModel: string;
+  resolvedImage: string;
+  prompt: string;
+  negativePrompt: string;
+  duration: string;
+  aspectRatio: string;
+  qualityMode: 'std' | 'pro';
+}) {
+  const payload: Record<string, any> = {
+    model_name: params.canonicalModel,
+    image: params.resolvedImage,
+    prompt: params.prompt,
+    duration: params.duration,
+    mode: params.qualityMode,
+  };
+  if (params.negativePrompt) payload.negative_prompt = params.negativePrompt;
+  if (params.aspectRatio) payload.aspect_ratio = params.aspectRatio;
+  return payload;
+}
+
+function extractKlingTaskRecordNode(parsedJson: any): any {
+  const d = parsedJson?.data;
+  if (Array.isArray(d)) return d[0] || {};
+  if (Array.isArray(d?.tasks)) return d.tasks[0] || {};
+  if (Array.isArray(d?.items)) return d.items[0] || {};
+  if (Array.isArray(parsedJson?.tasks)) return parsedJson.tasks[0] || {};
+  return d || {};
 }
 
 app.post('/api/admin/kling-generate', async (req, res) => {
   try {
-    let authHeader: string;
-    try {
-      authHeader = await getKlingAuthHeaderNode();
-    } catch (authErr: any) {
-      return res.status(401).json({
-        success: false,
-        error: authErr?.message || 'Kling AI API key is missing.',
-        errorType: 'auth',
-      });
-    }
-
     const {
       imageUrl,
       image,
@@ -8256,8 +8486,21 @@ app.post('/api/admin/kling-generate', async (req, res) => {
     ).trim();
     const videoDuration = String(duration === 10 || duration === '10' ? '10' : '5');
     const ratio = String(aspectRatio || aspect_ratio || '9:16');
-    const qualityMode = String(mode || 'std').toLowerCase() === 'pro' ? 'pro' : 'std';
-    const selectedModelName = String(modelName || model_name || 'kling-4.0-flash').trim();
+    const qualityMode: 'std' | 'pro' = String(mode || 'std').toLowerCase() === 'pro' ? 'pro' : 'std';
+    const rawModelName = String(modelName || model_name || 'kling-4.0-flash').trim();
+    const modelMapping = resolveKlingModelMappingNode(rawModelName);
+
+    let authHeader: string;
+    try {
+      authHeader = await getKlingAuthHeaderNode(modelMapping.isKling4);
+    } catch (authErr: any) {
+      return res.status(401).json({
+        success: false,
+        error: authErr?.message || 'Kling AI API key is missing.',
+        errorType: 'auth',
+        statusCode: 401,
+      });
+    }
 
     if (
       !rawImage ||
@@ -8268,6 +8511,7 @@ app.post('/api/admin/kling-generate', async (req, res) => {
         success: false,
         error: 'Real product image is required. Never use placeholder or SVG fallback images.',
         errorType: 'validation',
+        statusCode: 400,
       });
     }
 
@@ -8276,6 +8520,7 @@ app.post('/api/admin/kling-generate', async (req, res) => {
         success: false,
         error: 'Motion prompt is required for video generation.',
         errorType: 'validation',
+        statusCode: 400,
       });
     }
 
@@ -8284,155 +8529,299 @@ app.post('/api/admin/kling-generate', async (req, res) => {
       resolvedImage = `https://www.dbuystore.com${resolvedImage}`;
     }
 
-    let endpoint = `${KLING_API_BASE}/videos/image2video`;
-    const payload: Record<string, any> = {
-      image: resolvedImage,
-      prompt: motionPrompt,
-      duration: videoDuration,
-      mode: qualityMode,
-    };
-
-    if (selectedModelName.startsWith('kling-4.0')) {
-      endpoint = `${KLING_API_BASE}/image-to-video/${selectedModelName}`;
+    const attempts: Array<{ endpoint: string; payload: Record<string, any> }> = [];
+    if (modelMapping.isKling4) {
+      attempts.push({
+        endpoint: modelMapping.primaryEndpoint,
+        payload: buildKling4PayloadNode({
+          resolvedImage,
+          prompt: motionPrompt,
+          negativePrompt: negPrompt,
+          duration: videoDuration,
+          aspectRatio: ratio,
+          qualityMode,
+        }),
+      });
+      if (modelMapping.fallbackEndpoint) {
+        attempts.push({
+          endpoint: modelMapping.fallbackEndpoint,
+          payload: buildKlingV1PayloadNode({
+            canonicalModel: modelMapping.canonicalModel,
+            resolvedImage,
+            prompt: motionPrompt,
+            negativePrompt: negPrompt,
+            duration: videoDuration,
+            aspectRatio: ratio,
+            qualityMode,
+          }),
+        });
+      }
     } else {
-      payload.model_name = selectedModelName;
-    }
-
-    if (negPrompt) payload.negative_prompt = negPrompt;
-    if (ratio) payload.aspect_ratio = ratio;
-
-    const klingRes = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: authHeader,
-      },
-      body: JSON.stringify(payload),
-    });
-
-    const resJson = (await klingRes.json().catch(() => ({}))) as any;
-
-    if (!klingRes.ok || resJson?.code !== 0) {
-      const errInfo = formatKlingErrorNode(klingRes.status, resJson);
-      return res.status(klingRes.status >= 400 ? klingRes.status : 500).json({
-        success: false,
-        error: errInfo.message,
-        errorType: errInfo.errorType,
-        rawResponse: resJson,
+      attempts.push({
+        endpoint: modelMapping.primaryEndpoint,
+        payload: buildKlingV1PayloadNode({
+          canonicalModel: modelMapping.canonicalModel,
+          resolvedImage,
+          prompt: motionPrompt,
+          negativePrompt: negPrompt,
+          duration: videoDuration,
+          aspectRatio: ratio,
+          qualityMode,
+        }),
       });
     }
 
-    const taskData = resJson.data || {};
-    return res.json({
-      success: true,
-      taskId: taskData.task_id,
-      status: taskData.task_status || 'submitted',
-      createdAt: taskData.created_at,
-      data: taskData,
+    let lastFailure: {
+      statusCode: number;
+      statusText: string;
+      requestUrl: string;
+      responseText: string;
+      parsedJson: any;
+    } | null = null;
+
+    for (let i = 0; i < attempts.length; i++) {
+      const attempt = attempts[i];
+      let klingRes: globalThis.Response;
+      try {
+        klingRes = await fetch(attempt.endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: authHeader,
+          },
+          body: JSON.stringify(attempt.payload),
+        });
+      } catch (netErr: any) {
+        lastFailure = {
+          statusCode: 0,
+          statusText: 'Network Error',
+          requestUrl: attempt.endpoint,
+          responseText: netErr?.message || 'Failed to connect to Kling AI API.',
+          parsedJson: {},
+        };
+        break;
+      }
+
+      const { rawText, parsedJson } = await parseKlingHttpResponseNode(klingRes);
+      const taskData = parsedJson?.data || {};
+      const extractedTaskId =
+        taskData?.task_id || taskData?.id || parsedJson?.task_id || parsedJson?.id || '';
+      const isOkCode =
+        parsedJson?.code === 0 || (klingRes.ok && Boolean(extractedTaskId) && parsedJson?.code === undefined);
+
+      if (klingRes.ok && isOkCode && extractedTaskId) {
+        return res.json({
+          success: true,
+          taskId: extractedTaskId,
+          status: taskData.task_status || taskData.status || 'submitted',
+          createdAt: taskData.created_at,
+          modelUsed: modelMapping.canonicalModel,
+          endpointUsed: attempt.endpoint,
+          data: taskData,
+        });
+      }
+
+      lastFailure = {
+        statusCode: klingRes.status,
+        statusText: klingRes.statusText,
+        requestUrl: attempt.endpoint,
+        responseText: rawText,
+        parsedJson,
+      };
+
+      if (klingRes.status !== 404) {
+        break;
+      }
+    }
+
+    const errInfo = formatKlingDetailedErrorNode({
+      statusCode: lastFailure?.statusCode ?? 500,
+      statusText: lastFailure?.statusText ?? '',
+      requestUrl: lastFailure?.requestUrl || modelMapping.primaryEndpoint,
+      responseText: lastFailure?.responseText ?? '',
+      parsedJson: lastFailure?.parsedJson ?? {},
+      modelUsed: modelMapping.canonicalModel,
+      contextLabel: 'Kling AI Generation Failed',
+    });
+
+    const httpStatus =
+      lastFailure && lastFailure.statusCode >= 400
+        ? lastFailure.statusCode
+        : lastFailure?.statusCode === 0
+          ? 502
+          : 500;
+
+    return res.status(httpStatus).json({
+      success: false,
+      error: errInfo.message,
+      errorType: errInfo.errorType,
+      statusCode: lastFailure?.statusCode ?? httpStatus,
+      requestUrl: lastFailure?.requestUrl || modelMapping.primaryEndpoint,
+      responseText: (lastFailure?.responseText || '').slice(0, 800),
+      modelUsed: modelMapping.canonicalModel,
+      rawResponse: lastFailure?.parsedJson || {},
     });
   } catch (err: any) {
     return res.status(500).json({
       success: false,
       error: err?.message || 'Server error initiating Kling AI video task.',
       errorType: 'server',
+      statusCode: 500,
     });
   }
 });
 
 const handleKlingStatus = async (req: any, res: any) => {
   try {
+    const taskId = String(req.query?.taskId || req.query?.task_id || req.body?.taskId || req.body?.task_id || '').trim();
+    const rawModelName = String(req.query?.modelName || req.query?.model_name || req.body?.modelName || req.body?.model_name || '').trim();
+
+    if (!taskId) {
+      return res.status(400).json({ success: false, error: 'Task ID (taskId) is required to check status.', statusCode: 400 });
+    }
+
+    const mapping = resolveKlingModelMappingNode(rawModelName || 'kling-4.0-flash');
+
     let authHeader: string;
     try {
-      authHeader = await getKlingAuthHeaderNode();
+      authHeader = await getKlingAuthHeaderNode(mapping.isKling4);
     } catch (authErr: any) {
       return res.status(401).json({
         success: false,
         error: authErr?.message || 'Kling AI credentials missing.',
         errorType: 'auth',
+        statusCode: 401,
       });
     }
+    const encodedId = encodeURIComponent(taskId);
 
-    const taskId = String(req.query?.taskId || req.query?.task_id || req.body?.taskId || req.body?.task_id || '').trim();
-    const modelName = String(req.query?.modelName || req.query?.model_name || req.body?.modelName || req.body?.model_name || '').trim();
+    const endpointsToTry = Array.from(
+      new Set(
+        mapping.isKling4
+          ? [
+              `${KLING_API_ORIGIN}/tasks?task_ids=${encodedId}`,
+              `${KLING_API_ORIGIN}/image-to-video/${mapping.canonicalModel}/${encodedId}`,
+              `${KLING_API_ORIGIN}/image-to-video/kling-4.0-flash/${encodedId}`,
+              `${KLING_API_ORIGIN}/image-to-video/kling-4.0/${encodedId}`,
+              `${KLING_API_BASE}/videos/image2video/${encodedId}`,
+            ]
+          : [
+              `${KLING_API_BASE}/videos/image2video/${encodedId}`,
+              `${KLING_API_ORIGIN}/tasks?task_ids=${encodedId}`,
+            ]
+      )
+    );
 
-    if (!taskId) {
-      return res.status(400).json({ success: false, error: 'Task ID (taskId) is required to check status.' });
-    }
-
-    const endpointsToTry = [
-      modelName ? `${KLING_API_BASE}/image-to-video/${modelName}/${encodeURIComponent(taskId)}` : null,
-      `${KLING_API_BASE}/image-to-video/kling-4.0-flash/${encodeURIComponent(taskId)}`,
-      `${KLING_API_BASE}/image-to-video/kling-4.0/${encodeURIComponent(taskId)}`,
-      `${KLING_API_BASE}/videos/image2video/${encodeURIComponent(taskId)}`,
-    ].filter(Boolean) as string[];
-
-    let klingRes: any = null;
-    let resJson: any = null;
+    let lastResp: globalThis.Response | null = null;
+    let lastUrl = endpointsToTry[0];
+    let lastText = '';
+    let lastJson: any = {};
 
     for (const ep of endpointsToTry) {
-      const resp = await fetch(ep, {
-        method: 'GET',
-        headers: { Authorization: authHeader },
-      });
-      const data = (await resp.json().catch(() => ({}))) as any;
-      if (resp.ok && data?.code === 0) {
-        klingRes = resp;
-        resJson = data;
+      let resp: globalThis.Response;
+      try {
+        resp = await fetch(ep, {
+          method: 'GET',
+          headers: { Authorization: authHeader },
+        });
+      } catch (netErr: any) {
+        lastResp = null;
+        lastUrl = ep;
+        lastText = netErr?.message || 'Network error querying Kling AI status.';
+        lastJson = {};
         break;
       }
-      if (resp.status === 401 || resp.status === 403 || resp.status === 402) {
-        klingRes = resp;
-        resJson = data;
+
+      const { rawText, parsedJson } = await parseKlingHttpResponseNode(resp);
+      const record = extractKlingTaskRecordNode(parsedJson);
+      const hasTaskPayload = Boolean(record?.task_id || record?.id || record?.task_status || record?.status);
+      const isSuccess =
+        resp.ok && (parsedJson?.code === 0 || (parsedJson?.code === undefined && hasTaskPayload));
+
+      if (isSuccess) {
+        lastResp = resp;
+        lastUrl = ep;
+        lastText = rawText;
+        lastJson = parsedJson;
         break;
       }
-      if (!klingRes) {
-        klingRes = resp;
-        resJson = data;
+
+      lastResp = resp;
+      lastUrl = ep;
+      lastText = rawText;
+      lastJson = parsedJson;
+
+      if (resp.status === 401 || resp.status === 403 || resp.status === 402 || resp.status === 429) {
+        break;
       }
     }
 
-    if (!klingRes || !klingRes.ok || resJson?.code !== 0) {
-      const msg = resJson?.message || resJson?.msg || 'Failed to query task status from Kling AI.';
-      return res.status(klingRes && klingRes.status >= 400 ? klingRes.status : 500).json({
+    const record = extractKlingTaskRecordNode(lastJson);
+    const hasTaskPayload = Boolean(record?.task_id || record?.id || record?.task_status || record?.status);
+    const isOverallSuccess =
+      Boolean(lastResp?.ok) &&
+      (lastJson?.code === 0 || (lastJson?.code === undefined && hasTaskPayload));
+
+    if (!lastResp || !isOverallSuccess) {
+      const errInfo = formatKlingDetailedErrorNode({
+        statusCode: lastResp?.status ?? 0,
+        statusText: lastResp?.statusText ?? 'Network Error',
+        requestUrl: lastUrl,
+        responseText: lastText,
+        parsedJson: lastJson,
+        modelUsed: mapping.canonicalModel,
+        contextLabel: 'Kling AI Status Error',
+      });
+
+      const httpStatus = lastResp && lastResp.status >= 400 ? lastResp.status : lastResp ? 500 : 502;
+      return res.status(httpStatus).json({
         success: false,
-        error: `Kling AI Status Error (${klingRes?.status || 500}): ${msg}`,
-        rawResponse: resJson,
+        error: errInfo.message,
+        errorType: errInfo.errorType,
+        statusCode: lastResp?.status ?? 0,
+        requestUrl: lastUrl,
+        responseText: lastText.slice(0, 800),
+        rawResponse: lastJson,
       });
     }
 
-    const data = resJson.data || {};
-    const taskStatus = String(data.task_status || 'submitted').toLowerCase();
-    const taskStatusMsg = data.task_status_msg || '';
+    const rawTaskStatus = String(record.task_status || record.status || 'submitted').toLowerCase();
+    const taskStatus = rawTaskStatus === 'succeeded' ? 'succeed' : rawTaskStatus;
+    const taskStatusMsg = record.task_status_msg || record.status_msg || record.fail_reason || '';
 
     let videoUrl = '';
     let videoDuration = '';
     let videoId = '';
 
     if (taskStatus === 'succeed') {
-      const videos = data.task_result?.videos;
+      const videos = record.task_result?.videos || record.result?.videos || record.outputs;
       if (Array.isArray(videos) && videos.length > 0) {
-        videoUrl = videos[0]?.url || '';
-        videoDuration = videos[0]?.duration || '';
-        videoId = videos[0]?.id || '';
+        videoUrl = videos[0]?.url || videos[0]?.video_url || '';
+        videoDuration = String(videos[0]?.duration || '');
+        videoId = String(videos[0]?.id || '');
+      } else if (record.video_url || record.result?.video_url) {
+        videoUrl = record.video_url || record.result?.video_url || '';
       }
     }
 
     return res.json({
       success: true,
-      taskId: data.task_id || taskId,
+      taskId: record.task_id || record.id || taskId,
       status: taskStatus,
       statusMsg: taskStatusMsg,
       videoUrl,
       videoDuration,
       videoId,
-      createdAt: data.created_at,
-      updatedAt: data.updated_at,
-      data,
+      createdAt: record.created_at,
+      updatedAt: record.updated_at,
+      data: record,
     });
   } catch (err: any) {
     return res.status(500).json({
       success: false,
       error: err?.message || 'Server error checking Kling AI task status.',
+      errorType: 'server',
+      statusCode: 500,
     });
   }
 };
