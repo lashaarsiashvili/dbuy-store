@@ -141,14 +141,6 @@ export const Footer: React.FC = () => {
                   {t('nav.myOrders')}
                 </button>
               </li>
-              <li>
-                <button
-                  onClick={() => setCurrentPage('promo-video')}
-                  className="hover:text-white transition-colors cursor-pointer text-left"
-                >
-                  9:16 Promo Video
-                </button>
-              </li>
             </ul>
           </div>
 
@@ -270,15 +262,6 @@ export const Footer: React.FC = () => {
                   {t('footer.privacy')}
                 </a>
               </li>
-              <li>
-                <button
-                  onClick={() => setCurrentPage('deliveries')}
-                  className="hover:text-white text-emerald-400 font-semibold transition-colors cursor-pointer text-left flex items-center space-x-1.5"
-                >
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
-                  <span>{t('footer.verifiedDeliveries')}</span>
-                </button>
-              </li>
             </ul>
           </div>
 
@@ -308,26 +291,6 @@ export const Footer: React.FC = () => {
                 </a>
               </li>
 
-              {/* YouTube */}
-              <li>
-                <a
-                  href="https://www.youtube.com/@DbuyStore"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="group flex items-center space-x-2.5 text-slate-300 hover:text-white transition-colors cursor-pointer"
-                  aria-label="Subscribe to DBUY on YouTube"
-                >
-                  <div className="w-[22px] h-[22px] rounded-[6px] bg-[#FF0000] flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-200">
-                    <svg className="w-3 h-3 fill-white" viewBox="0 0 24 24" aria-hidden="true">
-                      <path d="M23.498 6.186a3.016 3.016 0 0 0-2.122-2.136C19.505 3.545 12 3.545 12 3.545s-7.505 0-9.377.505A3.017 3.017 0 0 0 .502 6.186C0 8.07 0 12 0 12s0 3.93.502 5.814a3.016 3.016 0 0 0 2.122 2.136c1.871.505 9.376.505 9.376.505s7.505 0 9.377-.505a3.015 3.015 0 0 0 2.122-2.136C24 15.93 24 12 24 12s0-3.93-.502-5.814zM9.545 15.568V8.432L15.818 12l-6.273 3.568z" />
-                    </svg>
-                  </div>
-                  <span className="text-xs font-medium text-slate-300 group-hover:text-white transition-colors">
-                    YouTube
-                  </span>
-                </a>
-              </li>
-
               {/* Instagram */}
               <li>
                 <a
@@ -348,39 +311,6 @@ export const Footer: React.FC = () => {
                   </div>
                   <span className="text-xs font-medium text-slate-300 group-hover:text-white transition-colors">
                     Instagram
-                  </span>
-                </a>
-              </li>
-
-              {/* TikTok */}
-              <li>
-                <a
-                  href="https://www.tiktok.com/@dbuy.store"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="group flex items-center space-x-2.5 text-slate-300 hover:text-white transition-colors cursor-pointer"
-                  aria-label="Follow DBUY on TikTok"
-                >
-                  <div className="w-[22px] h-[22px] rounded-[6px] bg-[#020611] border border-white/20 flex items-center justify-center shrink-0 shadow-xs group-hover:scale-105 transition-transform duration-200 relative overflow-hidden">
-                    <svg className="w-3 h-3" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                      <path
-                        d="M15.8 3.2c.6 1.9 2 3.4 3.9 4v2.6c-1.5 0-2.9-.5-4.1-1.3v5.7a5.1 5.1 0 1 1-4.5-5.1v2.7a2.5 2.5 0 1 0 1.8 2.4V3.2h2.9Z"
-                        fill="#25F4EE"
-                        transform="translate(-0.6, -0.4)"
-                      />
-                      <path
-                        d="M15.8 3.2c.6 1.9 2 3.4 3.9 4v2.6c-1.5 0-2.9-.5-4.1-1.3v5.7a5.1 5.1 0 1 1-4.5-5.1v2.7a2.5 2.5 0 1 0 1.8 2.4V3.2h2.9Z"
-                        fill="#FE2C55"
-                        transform="translate(0.6, 0.4)"
-                      />
-                      <path
-                        d="M15.8 3.2c.6 1.9 2 3.4 3.9 4v2.6c-1.5 0-2.9-.5-4.1-1.3v5.7a5.1 5.1 0 1 1-4.5-5.1v2.7a2.5 2.5 0 1 0 1.8 2.4V3.2h2.9Z"
-                        fill="#FFFFFF"
-                      />
-                    </svg>
-                  </div>
-                  <span className="text-xs font-medium text-slate-300 group-hover:text-white transition-colors">
-                    TikTok
                   </span>
                 </a>
               </li>
