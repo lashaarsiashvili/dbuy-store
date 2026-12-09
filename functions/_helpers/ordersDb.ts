@@ -24,6 +24,52 @@ export function getOrderCorsHeaders(request: Request): Record<string, string> {
   };
 }
 
+export async function ensureUsersRegistrationColumns(db: any): Promise<void> {
+  if (!db || typeof db.prepare !== 'function') return;
+  try {
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        google_id TEXT,
+        email TEXT UNIQUE NOT NULL,
+        name TEXT,
+        picture TEXT,
+        role TEXT DEFAULT 'customer',
+        provider TEXT DEFAULT 'google',
+        session_token TEXT,
+        country TEXT DEFAULT 'Georgia',
+        city TEXT DEFAULT 'Tbilisi',
+        zip TEXT DEFAULT '',
+        address TEXT DEFAULT '',
+        phone TEXT DEFAULT '',
+        is_registered INTEGER DEFAULT 1,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        last_login_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
+    const info = await db.prepare('PRAGMA table_info(users)').all().catch(() => ({ results: [] }));
+    const cols = new Set<string>();
+    if (Array.isArray(info?.results)) {
+      for (const row of info.results) {
+        if (row && typeof row.name === 'string') {
+          cols.add(row.name.toLowerCase());
+        }
+      }
+    }
+    if (cols.size > 0) {
+      if (!cols.has('is_registered')) {
+        await db.exec('ALTER TABLE users ADD COLUMN is_registered INTEGER DEFAULT 1;').catch(() => {});
+      }
+      if (!cols.has('updated_at')) {
+        await db.exec('ALTER TABLE users ADD COLUMN updated_at DATETIME;').catch(() => {});
+      }
+    }
+  } catch (err) {
+    console.warn('[ensureUsersRegistrationColumns warning]:', err);
+  }
+}
+
 export async function verifyAdminRequest(request: Request, env: any): Promise<boolean> {
   const db = env?.DB;
   const clientSlug = (
@@ -84,6 +130,30 @@ export async function verifyAdminRequest(request: Request, env: any): Promise<bo
             String(directUser.email).toLowerCase() === 'lashaarsiashvili@gmail.com')
         ) {
           return true;
+        }
+
+        // Fallback: check store_kv registered_users for matching admin sessionToken
+        const kvUsersRow: any = await db
+          .prepare("SELECT value FROM store_kv WHERE key = 'registered_users'")
+          .first()
+          .catch(() => null);
+        if (kvUsersRow?.value) {
+          try {
+            const parsedUsers = JSON.parse(kvUsersRow.value);
+            if (parsedUsers && typeof parsedUsers === 'object') {
+              for (const u of Object.values(parsedUsers) as any[]) {
+                if (
+                  u &&
+                  u.sessionToken &&
+                  String(u.sessionToken) === bearerToken &&
+                  (String(u.role || '').toLowerCase() === 'admin' ||
+                    String(u.email || '').toLowerCase() === 'lashaarsiashvili@gmail.com')
+                ) {
+                  return true;
+                }
+              }
+            }
+          } catch {}
         }
       }
     } catch (err) {

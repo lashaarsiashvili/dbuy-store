@@ -2,6 +2,8 @@
 // Handles Google Sign-In with Database Verification, Automatic User Registration,
 // Personal Data Space Isolation (user_profiles), and Active Session Token Generation.
 
+import { ensureUsersRegistrationColumns } from '../../_helpers/ordersDb';
+
 interface D1Database {
   prepare(query: string): {
     bind(...values: any[]): {
@@ -32,6 +34,7 @@ function jsonResponse(data: any, status = 200) {
     status,
     headers: {
       'Content-Type': 'application/json',
+      'Cache-Control': 'no-store',
       ...CORS_HEADERS,
     },
   });
@@ -43,26 +46,8 @@ export const onRequestOptions = async () => {
 
 async function ensureAuthTables(db: D1Database): Promise<void> {
   try {
-    // 1. Main Users Table
-    await db.exec(`
-      CREATE TABLE IF NOT EXISTS users (
-        id TEXT PRIMARY KEY,
-        google_id TEXT,
-        email TEXT UNIQUE NOT NULL,
-        name TEXT,
-        picture TEXT,
-        role TEXT DEFAULT 'customer',
-        provider TEXT DEFAULT 'google',
-        session_token TEXT,
-        country TEXT DEFAULT 'Georgia',
-        city TEXT DEFAULT 'Tbilisi',
-        zip TEXT DEFAULT '',
-        address TEXT DEFAULT '',
-        phone TEXT DEFAULT '',
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-        last_login_at DATETIME DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
+    // 1. Main Users Table (plus safe additive migration for is_registered & updated_at)
+    await ensureUsersRegistrationColumns(db);
 
     // 2. Isolated Personal Profile & Data Space Table
     await db.exec(`
@@ -121,6 +106,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     let isNewUser = false;
     let resolvedUser: any = null;
     let profileData: any = { cart: [], wishlist: [], preferences: {}, shipping_address: {} };
+    const nowIso = new Date().toISOString();
 
     // Generate cryptographic-style session token
     const sessionToken = `sess_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 10)}${Math.random().toString(36).substring(2, 10)}`;
@@ -131,19 +117,19 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
       // Check if user exists by google_id or email
       let existingUser: any = null;
       if (cleanGoogleId) {
-        existingUser = await db.prepare('SELECT * FROM users WHERE google_id = ? OR email = ?')
+        existingUser = await db.prepare('SELECT * FROM users WHERE google_id = ? OR email = ? LIMIT 1')
           .bind(cleanGoogleId, cleanEmail)
           .first()
           .catch(() => null);
       } else {
-        existingUser = await db.prepare('SELECT * FROM users WHERE email = ?')
+        existingUser = await db.prepare('SELECT * FROM users WHERE email = ? LIMIT 1')
           .bind(cleanEmail)
           .first()
           .catch(() => null);
       }
 
       if (!existingUser) {
-        // --- NEW USER: Automatically insert into main admin database ---
+        // --- NEW USER: Automatically insert into main admin database as registered Google user ---
         isNewUser = true;
         const newUserId = `usr_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 8)}`;
         const role = cleanEmail === 'lashaarsiashvili@gmail.com' ? 'admin' : 'customer';
@@ -151,8 +137,8 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
         await db.prepare(`
           INSERT INTO users (
             id, google_id, email, name, picture, role, provider, session_token,
-            country, city, zip, address, phone, created_at, last_login_at
-          ) VALUES (?, ?, ?, ?, ?, ?, 'google', ?, 'Georgia', 'Tbilisi', '', '', '', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            country, city, zip, address, phone, is_registered, created_at, last_login_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'google', ?, 'Georgia', 'Tbilisi', '', '', '', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
         `).bind(
           newUserId,
           cleanGoogleId || null,
@@ -179,17 +165,20 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
           picture: cleanPicture,
           role,
           provider: 'google',
+          authProvider: 'google',
+          isRegistered: true,
           sessionToken,
           country: 'Georgia',
           city: 'Tbilisi',
           zip: '',
           address: '',
           phone: '',
-          createdAt: new Date().toISOString(),
-          lastLoginAt: new Date().toISOString(),
+          createdAt: nowIso,
+          lastLoginAt: nowIso,
+          updatedAt: nowIso,
         };
       } else {
-        // --- EXISTING USER: Update login time and authenticate with new session token ---
+        // --- EXISTING USER: Upsert Google details, mark registered, update login time & session token ---
         isNewUser = false;
         const userId = existingUser.id;
         const role = cleanEmail === 'lashaarsiashvili@gmail.com' || existingUser.role === 'admin' ? 'admin' : 'customer';
@@ -197,13 +186,18 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
         await db.prepare(`
           UPDATE users SET
             last_login_at = CURRENT_TIMESTAMP,
+            updated_at = CURRENT_TIMESTAMP,
             session_token = ?,
+            provider = 'google',
+            is_registered = 1,
+            role = ?,
             picture = COALESCE(?, picture),
             name = COALESCE(?, name),
             google_id = COALESCE(?, google_id)
           WHERE id = ?
         `).bind(
           sessionToken,
+          role,
           cleanPicture || null,
           cleanName || null,
           cleanGoogleId || null,
@@ -239,20 +233,23 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
           picture: cleanPicture || existingUser.picture,
           role,
           provider: 'google',
+          authProvider: 'google',
+          isRegistered: true,
           sessionToken,
           country: existingUser.country || 'Georgia',
           city: existingUser.city || 'Tbilisi',
           zip: existingUser.zip || '',
           address: existingUser.address || '',
           phone: existingUser.phone || '',
-          createdAt: existingUser.created_at || new Date().toISOString(),
-          lastLoginAt: new Date().toISOString(),
+          createdAt: existingUser.created_at || nowIso,
+          lastLoginAt: nowIso,
+          updatedAt: nowIso,
         };
       }
 
       // Record active session
       await db.prepare(`
-        INSERT INTO user_sessions (session_token, user_id, email, expires_at, created_at)
+        INSERT OR REPLACE INTO user_sessions (session_token, user_id, email, expires_at, created_at)
         VALUES (?, ?, ?, datetime('now', '+30 days'), CURRENT_TIMESTAMP)
       `).bind(sessionToken, resolvedUser.id, cleanEmail).run().catch(() => {});
 
@@ -261,6 +258,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
         const kvRes = await db.prepare("SELECT value FROM store_kv WHERE key = 'registered_users'").first();
         const registeredUsers = kvRes ? JSON.parse((kvRes as any).value || '{}') : {};
         registeredUsers[cleanEmail] = {
+          ...(registeredUsers[cleanEmail] || {}),
           id: resolvedUser.id,
           userId: resolvedUser.id,
           googleId: resolvedUser.googleId,
@@ -270,6 +268,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
           role: resolvedUser.role,
           provider: 'google',
           authProvider: 'google',
+          isRegistered: true,
           country: resolvedUser.country,
           city: resolvedUser.city,
           zip: resolvedUser.zip,
@@ -277,6 +276,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
           phone: resolvedUser.phone,
           createdAt: resolvedUser.createdAt,
           lastLoginAt: resolvedUser.lastLoginAt,
+          updatedAt: nowIso,
           sessionToken,
         };
         await db.prepare("INSERT OR REPLACE INTO store_kv (key, value) VALUES ('registered_users', ?)")
@@ -297,9 +297,12 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
         picture: cleanPicture,
         role: cleanEmail === 'lashaarsiashvili@gmail.com' ? 'admin' : 'customer',
         provider: 'google',
+        authProvider: 'google',
+        isRegistered: true,
         sessionToken,
-        createdAt: new Date().toISOString(),
-        lastLoginAt: new Date().toISOString(),
+        createdAt: nowIso,
+        lastLoginAt: nowIso,
+        updatedAt: nowIso,
       };
     }
 

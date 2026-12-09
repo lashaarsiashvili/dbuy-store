@@ -316,6 +316,8 @@ interface StoreDatabase {
   users?: Record<string, any>;
   userProfiles?: Record<string, any>;
   userSessions?: Record<string, any>;
+  supplierVault?: Record<string, any>;
+  supplierVaultSettings?: { globalTaxFeePercent: number; updatedAt?: string };
   lastUpdated: string;
 }
 
@@ -471,6 +473,8 @@ function initStoreDatabase(): StoreDatabase {
     users: loadedDb?.users || {},
     userProfiles: loadedDb?.userProfiles || {},
     userSessions: loadedDb?.userSessions || {},
+    supplierVault: loadedDb?.supplierVault || {},
+    supplierVaultSettings: loadedDb?.supplierVaultSettings || { globalTaxFeePercent: 10 },
     lastUpdated: loadedDb?.lastUpdated || new Date().toISOString(),
   };
   (initialDb as any).dbVersion = DB_VERSION;
@@ -522,13 +526,64 @@ if (rawRedisUrl && rawRedisToken && (rawRedisUrl.startsWith('https://') || rawRe
 
 let storeDb: StoreDatabase = initStoreDatabase();
 
+function verifyExpressAdmin(req: express.Request): boolean {
+  const clientAdminSlug =
+    ((req.headers['x-admin-slug'] as string | undefined) ||
+      (req.headers['x-admin-key'] as string | undefined) ||
+      (req.query.adminSlug as string | undefined) ||
+      '').trim();
+
+  const validSlugs = new Set(
+    [storeDb.adminSecretSlug, 'lasha-admin-x98', process.env.ADMIN_SECRET_SLUG].filter(Boolean)
+  );
+  if (clientAdminSlug && validSlugs.has(clientAdminSlug)) {
+    return true;
+  }
+
+  const authHeader = (req.headers.authorization as string | undefined) || '';
+  const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+  if (bearerToken) {
+    const sess = storeDb.userSessions?.[bearerToken];
+    if (sess && (!sess.expiresAt || new Date(sess.expiresAt).getTime() > Date.now())) {
+      const userById = storeDb.users?.[sess.userId];
+      const email = String(userById?.email || sess.email || '').toLowerCase();
+      const role = String(userById?.role || '').toLowerCase();
+      if (role === 'admin' || email === 'lashaarsiashvili@gmail.com') {
+        return true;
+      }
+    }
+
+    for (const u of Object.values(storeDb.users || {})) {
+      if (
+        u &&
+        u.sessionToken === bearerToken &&
+        (String(u.role || '').toLowerCase() === 'admin' ||
+          String(u.email || '').toLowerCase() === 'lashaarsiashvili@gmail.com')
+      ) {
+        return true;
+      }
+    }
+
+    for (const u of Object.values(storeDb.registeredUsers || {})) {
+      if (
+        u &&
+        u.sessionToken === bearerToken &&
+        (String(u.role || '').toLowerCase() === 'admin' ||
+          String(u.email || '').toLowerCase() === 'lashaarsiashvili@gmail.com')
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 // Security Middleware to block unauthorized access to administrative endpoints
 app.use((req, res, next) => {
   const reqPath = req.path.toLowerCase();
   if (reqPath.startsWith('/api/admin/') || reqPath.startsWith('/api/contact/messages')) {
-    const clientAdminSlug = (req.headers['x-admin-slug'] as string | undefined) || (req.query.adminSlug as string | undefined);
-    const validSlugs = new Set([storeDb.adminSecretSlug, 'lasha-admin-x98', process.env.ADMIN_SECRET_SLUG].filter(Boolean));
-    if (!clientAdminSlug || !validSlugs.has(clientAdminSlug)) {
+    if (!verifyExpressAdmin(req)) {
       console.warn(`[SECURITY-ALERT] Blocked unauthorized access attempt to: ${req.method} ${req.originalUrl}`);
       return res.status(403).json({ success: false, error: 'Access Denied: Administrative authority required' });
     }
@@ -5209,10 +5264,53 @@ function sanitizeUsersDict(usersDict: Record<string, any>): Record<string, any> 
   const clean: Record<string, any> = {};
   for (const [key, user] of Object.entries(usersDict)) {
     if (!user || typeof user !== 'object') continue;
-    const { password, passwordHash, passwordSalt, securityToken, ...cleanUser } = user as any;
+    const { password, passwordHash, passwordSalt, securityToken, sessionToken, ...cleanUser } = user as any;
     clean[key] = cleanUser;
   }
   return clean;
+}
+
+function buildMergedSanitizedUsersList(): any[] {
+  const merged = new Map<string, any>();
+
+  const ingest = (raw: any) => {
+    if (!raw || typeof raw !== 'object' || !raw.email) return;
+    const email = String(raw.email).trim().toLowerCase();
+    if (!email) return;
+    const provider = raw.provider || raw.authProvider || (raw.googleId ? 'google' : 'email');
+    const prev = merged.get(email) || {};
+    const { password, passwordHash, passwordSalt, securityToken, sessionToken, ...rest } = raw;
+    merged.set(email, {
+      ...prev,
+      ...rest,
+      id: rest.id || rest.userId || prev.id || `usr_${email.replace(/[^a-z0-9]/gi, '_')}`,
+      userId: rest.userId || rest.id || prev.userId || `usr_${email.replace(/[^a-z0-9]/gi, '_')}`,
+      googleId: rest.googleId || prev.googleId,
+      email,
+      name: rest.name || prev.name || 'Customer',
+      picture: rest.picture || prev.picture,
+      role: email === 'lashaarsiashvili@gmail.com' || rest.role === 'admin' || prev.role === 'admin' ? 'admin' : 'customer',
+      provider,
+      authProvider: provider,
+      isRegistered: rest.isRegistered !== false,
+      createdAt: rest.createdAt || prev.createdAt || new Date().toISOString(),
+      lastLoginAt: rest.lastLoginAt || prev.lastLoginAt || rest.createdAt || prev.createdAt,
+      updatedAt: rest.updatedAt || prev.updatedAt,
+    });
+  };
+
+  for (const u of Object.values(storeDb.registeredUsers || {})) {
+    ingest(u);
+  }
+  for (const u of Object.values(storeDb.users || {})) {
+    ingest(u);
+  }
+
+  return Array.from(merged.values()).sort((a, b) => {
+    const tA = new Date(a.lastLoginAt || a.createdAt || 0).getTime();
+    const tB = new Date(b.lastLoginAt || b.createdAt || 0).getTime();
+    return tB - tA;
+  });
 }
 
 app.get('/api/store/sync', (req, res) => {
@@ -5231,8 +5329,13 @@ app.get('/api/store/sync', (req, res) => {
       return;
     }
 
-    const clientAdminSlug = req.headers['x-admin-slug'] as string | undefined;
-    const isAuthorizedAdmin = clientAdminSlug && clientAdminSlug === storeDb.adminSecretSlug;
+    const isAuthorizedAdmin = verifyExpressAdmin(req);
+    const mergedUsersDict: Record<string, any> = {};
+    if (isAuthorizedAdmin) {
+      for (const u of buildMergedSanitizedUsersList()) {
+        mergedUsersDict[u.email] = u;
+      }
+    }
 
     res.json({
       success: true,
@@ -5242,7 +5345,7 @@ app.get('/api/store/sync', (req, res) => {
         billboards: storeDb.billboards,
         billboardIntervalSeconds: storeDb.billboardIntervalSeconds,
         lastUpdated: storeDb.lastUpdated,
-        registeredUsers: isAuthorizedAdmin ? sanitizeUsersDict(storeDb.registeredUsers) : [],
+        registeredUsers: isAuthorizedAdmin ? mergedUsersDict : [],
         orders: isAuthorizedAdmin ? storeDb.orders : [],
         adminSecretSlug: isAuthorizedAdmin ? storeDb.adminSecretSlug : '',
       },
@@ -6571,6 +6674,166 @@ app.post('/api/store/pull-remote', async (req, res) => {
   }
 });
 
+app.get('/api/admin/supplier-vault', (req, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!verifyExpressAdmin(req)) {
+      return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
+    }
+    res.json({
+      success: true,
+      vault: storeDb.supplierVault || {},
+      settings: storeDb.supplierVaultSettings || { globalTaxFeePercent: 10 },
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to load supplier vault' });
+  }
+});
+
+app.post('/api/admin/supplier-vault', (req, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!verifyExpressAdmin(req)) {
+      return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
+    }
+    const body = req.body || {};
+    const nowIso = new Date().toISOString();
+    const entries = Array.isArray(body.vaultEntries)
+      ? body.vaultEntries
+      : body.product_id
+      ? [body]
+      : body.vault && typeof body.vault === 'object'
+      ? Object.values(body.vault)
+      : [];
+
+    const hasSettings =
+      body.settings &&
+      typeof body.settings === 'object' &&
+      typeof body.settings.globalTaxFeePercent === 'number' &&
+      Number.isFinite(body.settings.globalTaxFeePercent);
+
+    if (entries.length === 0 && !hasSettings) {
+      return res.status(400).json({ success: false, error: 'No valid supplier vault entries provided' });
+    }
+
+    storeDb.supplierVault = storeDb.supplierVault || {};
+    let savedCount = 0;
+
+    for (const item of entries as any[]) {
+      if (!item || !item.product_id) continue;
+      const pid = String(item.product_id).trim();
+      if (!pid) continue;
+
+      const rawSupPrice = item.supplier_price;
+      const supPrice =
+        rawSupPrice !== null && rawSupPrice !== undefined && rawSupPrice !== '' && Number.isFinite(Number(rawSupPrice))
+          ? Math.max(0, Number(rawSupPrice))
+          : null;
+      const rawTaxOv = item.tax_fee_override_percent;
+      const taxOv =
+        rawTaxOv !== null && rawTaxOv !== undefined && rawTaxOv !== '' && Number.isFinite(Number(rawTaxOv))
+          ? Math.min(100, Math.max(0, Number(rawTaxOv)))
+          : null;
+      const rawExtraShip = item.extra_shipping_cost;
+      const extraShip =
+        rawExtraShip !== null && rawExtraShip !== undefined && rawExtraShip !== '' && Number.isFinite(Number(rawExtraShip))
+          ? Math.max(0, Number(rawExtraShip))
+          : null;
+
+      storeDb.supplierVault[pid] = {
+        product_id: pid,
+        source_url: typeof item.source_url === 'string' ? item.source_url.trim() : '',
+        supplier_price: supPrice,
+        tax_fee_override_percent: taxOv,
+        extra_shipping_cost: extraShip,
+        source_platform: typeof item.source_platform === 'string' ? item.source_platform.trim() : undefined,
+        updated_at: typeof item.updated_at === 'string' && item.updated_at ? item.updated_at : nowIso,
+      };
+      savedCount++;
+    }
+
+    if (hasSettings) {
+      const pct = Math.min(100, Math.max(0, Number(body.settings.globalTaxFeePercent)));
+      storeDb.supplierVaultSettings = { globalTaxFeePercent: pct, updatedAt: nowIso };
+    }
+
+    saveStoreDatabase();
+    res.json({ success: true, count: savedCount, updatedAt: nowIso });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to save supplier vault entries' });
+  }
+});
+
+app.get('/api/admin/users', (req, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!verifyExpressAdmin(req)) {
+      return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
+    }
+    res.json({ success: true, users: buildMergedSanitizedUsersList() });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to load users' });
+  }
+});
+
+app.get('/api/auth/session', (req, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    const authHeader = (req.headers.authorization as string | undefined) || '';
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    if (!token) {
+      return res.status(401).json({ success: false, authenticated: false });
+    }
+
+    let matchedUser: any = null;
+    const sess = storeDb.userSessions?.[token];
+    if (sess && (!sess.expiresAt || new Date(sess.expiresAt).getTime() > Date.now())) {
+      matchedUser = storeDb.users?.[sess.userId] || (sess.email ? storeDb.registeredUsers?.[String(sess.email).toLowerCase()] : null);
+    }
+
+    if (!matchedUser) {
+      matchedUser =
+        Object.values(storeDb.users || {}).find((u: any) => u?.sessionToken === token) ||
+        Object.values(storeDb.registeredUsers || {}).find((u: any) => u?.sessionToken === token) ||
+        null;
+    }
+
+    if (!matchedUser || !matchedUser.email) {
+      return res.status(401).json({ success: false, authenticated: false });
+    }
+
+    const email = String(matchedUser.email).trim().toLowerCase();
+    const provider = matchedUser.provider || matchedUser.authProvider || (matchedUser.googleId ? 'google' : 'email');
+
+    res.json({
+      success: true,
+      authenticated: true,
+      user: {
+        id: matchedUser.id || matchedUser.userId || `usr_${email.replace(/[^a-z0-9]/gi, '_')}`,
+        userId: matchedUser.userId || matchedUser.id || `usr_${email.replace(/[^a-z0-9]/gi, '_')}`,
+        googleId: matchedUser.googleId || undefined,
+        email,
+        name: matchedUser.name || 'Customer',
+        picture: matchedUser.picture || undefined,
+        role: email === 'lashaarsiashvili@gmail.com' || matchedUser.role === 'admin' ? 'admin' : 'customer',
+        provider,
+        authProvider: provider,
+        isRegistered: matchedUser.isRegistered !== false,
+        country: matchedUser.country || 'Georgia',
+        city: matchedUser.city || 'Tbilisi',
+        zip: matchedUser.zip || '',
+        address: matchedUser.address || '',
+        phone: matchedUser.phone || '',
+        createdAt: matchedUser.createdAt,
+        lastLoginAt: matchedUser.lastLoginAt,
+        updatedAt: matchedUser.updatedAt,
+      },
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Session check failed' });
+  }
+});
+
 app.post('/api/auth/google', (req, res) => {
   try {
     const { email, name, googleId, picture } = req.body || {};
@@ -6584,6 +6847,7 @@ app.post('/api/auth/google', (req, res) => {
     const cleanName = (name && typeof name === 'string' ? name.trim() : '') || 'Google User';
     const cleanGoogleId = (googleId && typeof googleId === 'string' ? googleId.trim() : '') || '';
     const cleanPicture = (picture && typeof picture === 'string' ? picture.trim() : '') || '';
+    const nowIso = new Date().toISOString();
 
     // Initialize stores if missing
     storeDb.users = storeDb.users || {};
@@ -6616,7 +6880,9 @@ app.post('/api/auth/google', (req, res) => {
         picture: reg.picture || cleanPicture,
         role: reg.role || (cleanEmail === 'lashaarsiashvili@gmail.com' ? 'admin' : 'customer'),
         provider: 'google',
-        createdAt: reg.createdAt || new Date().toISOString(),
+        authProvider: 'google',
+        isRegistered: true,
+        createdAt: reg.createdAt || nowIso,
       };
       storeDb.users[existingUserId] = existingUser;
     }
@@ -6640,14 +6906,17 @@ app.post('/api/auth/google', (req, res) => {
         picture: cleanPicture,
         role,
         provider: 'google',
+        authProvider: 'google',
+        isRegistered: true,
         sessionToken,
         country: 'Georgia',
         city: 'Tbilisi',
         zip: '',
         address: '',
         phone: '',
-        createdAt: new Date().toISOString(),
-        lastLoginAt: new Date().toISOString(),
+        createdAt: nowIso,
+        lastLoginAt: nowIso,
+        updatedAt: nowIso,
       };
 
       storeDb.users[newUserId] = resolvedUser;
@@ -6661,8 +6930,8 @@ app.post('/api/auth/google', (req, res) => {
         preferences: {},
         shippingAddress: {},
         ordersHistory: [],
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
       };
     } else {
       // --- EXISTING USER: Authenticate and generate active session token ---
@@ -6680,8 +6949,11 @@ app.post('/api/auth/google', (req, res) => {
         picture: cleanPicture || existingUser.picture,
         role,
         provider: 'google',
+        authProvider: 'google',
+        isRegistered: true,
         sessionToken,
-        lastLoginAt: new Date().toISOString(),
+        lastLoginAt: nowIso,
+        updatedAt: nowIso,
       };
 
       storeDb.users[userId] = resolvedUser;
@@ -6696,8 +6968,8 @@ app.post('/api/auth/google', (req, res) => {
           preferences: {},
           shippingAddress: {},
           ordersHistory: [],
-          createdAt: existingUser.createdAt || new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
+          createdAt: existingUser.createdAt || nowIso,
+          updatedAt: nowIso,
         };
       }
     }
@@ -6707,11 +6979,11 @@ app.post('/api/auth/google', (req, res) => {
       sessionToken,
       userId: resolvedUser.id,
       email: cleanEmail,
-      createdAt: new Date().toISOString(),
+      createdAt: nowIso,
       expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
     };
 
-    // Keep registeredUsers in sync for backward compatibility
+    // Keep registeredUsers in sync
     storeDb.registeredUsers[cleanEmail] = {
       ...storeDb.registeredUsers[cleanEmail],
       id: resolvedUser.id,
@@ -6722,10 +6994,12 @@ app.post('/api/auth/google', (req, res) => {
       role: resolvedUser.role,
       provider: 'google',
       authProvider: 'google',
+      isRegistered: true,
       picture: resolvedUser.picture,
       sessionToken,
       lastLoginAt: resolvedUser.lastLoginAt,
       createdAt: resolvedUser.createdAt,
+      updatedAt: nowIso,
     };
 
     saveStoreDatabase();
@@ -6745,7 +7019,24 @@ app.post('/api/auth/google', (req, res) => {
 
 app.post('/api/store/register-user', (req, res) => {
   try {
-    const { name, email, country, city, zip, address, phone, passwordHash, passwordSalt, provider, authProvider, picture } = req.body;
+    const {
+      id,
+      userId,
+      googleId,
+      name,
+      email,
+      country,
+      city,
+      zip,
+      address,
+      phone,
+      passwordHash,
+      passwordSalt,
+      provider,
+      authProvider,
+      picture,
+      sessionToken,
+    } = req.body || {};
 
     if (!email || typeof email !== 'string' || !email.includes('@')) {
       res.status(400).json({ success: false, error: 'Valid email is required' });
@@ -6753,34 +7044,93 @@ app.post('/api/store/register-user', (req, res) => {
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    const existing = storeDb.registeredUsers[cleanEmail] || {};
-    const finalProvider = authProvider || provider || existing.authProvider || existing.provider || 'email';
+    const nowIso = new Date().toISOString();
+
+    storeDb.users = storeDb.users || {};
+    storeDb.userSessions = storeDb.userSessions || {};
+    storeDb.registeredUsers = storeDb.registeredUsers || {};
+
+    const existingReg = storeDb.registeredUsers[cleanEmail] || {};
+    let existingUserKey: string | null = null;
+    let existingUsersRow: any = null;
+    for (const [uid, u] of Object.entries(storeDb.users)) {
+      if (u && u.email && String(u.email).toLowerCase() === cleanEmail) {
+        existingUserKey = uid;
+        existingUsersRow = u;
+        break;
+      }
+    }
+
+    const resolvedId =
+      existingUserKey ||
+      existingUsersRow?.id ||
+      existingReg.id ||
+      id ||
+      userId ||
+      `usr_${cleanEmail.replace(/[^a-z0-9]/gi, '_')}`;
+    const resolvedGoogleId = googleId || existingUsersRow?.googleId || existingReg.googleId || undefined;
+    const finalProvider =
+      authProvider ||
+      provider ||
+      existingUsersRow?.provider ||
+      existingReg.authProvider ||
+      existingReg.provider ||
+      (resolvedGoogleId ? 'google' : 'email');
+    const resolvedRole =
+      cleanEmail === 'lashaarsiashvili@gmail.com' ||
+      existingUsersRow?.role === 'admin' ||
+      existingReg.role === 'admin'
+        ? 'admin'
+        : 'customer';
+    const createdAt = existingUsersRow?.createdAt || existingReg.createdAt || nowIso;
 
     const updatedUser = {
-      ...existing,
-      name: name?.trim() || existing.name || 'Customer',
+      ...existingUsersRow,
+      ...existingReg,
+      id: resolvedId,
+      userId: resolvedId,
+      googleId: resolvedGoogleId,
+      name: name?.trim() || existingUsersRow?.name || existingReg.name || 'Customer',
       email: cleanEmail,
-      country: country?.trim() || existing.country || 'Georgia',
-      city: city?.trim() || existing.city || 'Tbilisi',
-      zip: zip?.trim() || existing.zip || '',
-      address: address?.trim() || existing.address || '',
-      phone: phone?.trim() || existing.phone || '',
+      country: country?.trim() || existingUsersRow?.country || existingReg.country || 'Georgia',
+      city: city?.trim() || existingUsersRow?.city || existingReg.city || 'Tbilisi',
+      zip: zip?.trim() || existingUsersRow?.zip || existingReg.zip || '',
+      address: address?.trim() || existingUsersRow?.address || existingReg.address || '',
+      phone: phone?.trim() || existingUsersRow?.phone || existingReg.phone || '',
       provider: finalProvider,
       authProvider: finalProvider,
-      picture: picture || existing.picture,
-      createdAt: existing.createdAt || new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      role: (cleanEmail === 'lashaarsiashvili@gmail.com' || existing.role === 'admin') ? 'admin' : 'customer',
-      passwordHash: passwordHash || existing.passwordHash || '',
-      passwordSalt: passwordSalt || existing.passwordSalt || '',
+      isRegistered: true,
+      picture: picture || existingUsersRow?.picture || existingReg.picture,
+      createdAt,
+      lastLoginAt: nowIso,
+      updatedAt: nowIso,
+      role: resolvedRole,
+      sessionToken: sessionToken || existingUsersRow?.sessionToken || existingReg.sessionToken || '',
+      passwordHash: passwordHash || existingReg.passwordHash || '',
+      passwordSalt: passwordSalt || existingReg.passwordSalt || '',
     };
 
     storeDb.registeredUsers[cleanEmail] = updatedUser;
+    storeDb.users[resolvedId] = updatedUser;
+
+    if (sessionToken) {
+      storeDb.userSessions[sessionToken] = {
+        sessionToken,
+        userId: resolvedId,
+        email: cleanEmail,
+        createdAt: nowIso,
+        expiresAt: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      };
+    }
+
     saveStoreDatabase();
 
     res.json({
       success: true,
       user: {
+        id: updatedUser.id,
+        userId: updatedUser.userId,
+        googleId: updatedUser.googleId,
         name: updatedUser.name,
         email: updatedUser.email,
         country: updatedUser.country,
@@ -6790,24 +7140,14 @@ app.post('/api/store/register-user', (req, res) => {
         phone: updatedUser.phone,
         provider: updatedUser.provider,
         authProvider: updatedUser.authProvider,
+        isRegistered: true,
         picture: updatedUser.picture,
         createdAt: updatedUser.createdAt,
+        lastLoginAt: updatedUser.lastLoginAt,
+        updatedAt: updatedUser.updatedAt,
         role: updatedUser.role,
       },
-      registeredUsers: Object.values(storeDb.registeredUsers).map((u: any) => ({
-        name: u.name,
-        email: u.email,
-        country: u.country,
-        city: u.city,
-        zip: u.zip,
-        address: u.address,
-        phone: u.phone,
-        provider: u.provider || u.authProvider || 'email',
-        authProvider: u.authProvider || u.provider || 'email',
-        picture: u.picture,
-        createdAt: u.createdAt,
-        role: u.role,
-      })),
+      registeredUsers: buildMergedSanitizedUsersList(),
     });
   } catch {
     res.status(500).json({ success: false, error: 'Failed to register user on server' });
@@ -6816,38 +7156,49 @@ app.post('/api/store/register-user', (req, res) => {
 
 app.post('/api/store/delete-user', (req, res) => {
   try {
-    const { email } = req.body;
+    if (!verifyExpressAdmin(req)) {
+      res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
+      return;
+    }
+
+    const { email } = req.body || {};
     if (!email) {
       res.status(400).json({ success: false, error: 'Email is required' });
       return;
     }
-    const cleanEmail = email.trim().toLowerCase();
+    const cleanEmail = String(email).trim().toLowerCase();
     if (cleanEmail === 'lashaarsiashvili@gmail.com') {
       res.status(403).json({ success: false, error: 'Cannot delete primary admin account' });
       return;
     }
 
-    if (storeDb.registeredUsers[cleanEmail]) {
+    let changed = false;
+    if (storeDb.registeredUsers?.[cleanEmail]) {
       delete storeDb.registeredUsers[cleanEmail];
+      changed = true;
+    }
+
+    for (const [uid, u] of Object.entries(storeDb.users || {})) {
+      if (u && u.email && String(u.email).toLowerCase() === cleanEmail) {
+        delete storeDb.users![uid];
+        changed = true;
+      }
+    }
+
+    for (const [tok, sess] of Object.entries(storeDb.userSessions || {})) {
+      if (sess && sess.email && String(sess.email).toLowerCase() === cleanEmail) {
+        delete storeDb.userSessions![tok];
+        changed = true;
+      }
+    }
+
+    if (changed) {
       saveStoreDatabase();
     }
 
     res.json({
       success: true,
-      registeredUsers: Object.values(storeDb.registeredUsers).map((u: any) => ({
-        name: u.name,
-        email: u.email,
-        country: u.country,
-        city: u.city,
-        zip: u.zip,
-        address: u.address,
-        phone: u.phone,
-        provider: u.provider || u.authProvider || 'email',
-        authProvider: u.authProvider || u.provider || 'email',
-        picture: u.picture,
-        createdAt: u.createdAt,
-        role: u.role,
-      })),
+      registeredUsers: buildMergedSanitizedUsersList(),
     });
   } catch {
     res.status(500).json({ success: false, error: 'Failed to delete user' });
