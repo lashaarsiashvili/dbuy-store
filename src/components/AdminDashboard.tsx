@@ -16,6 +16,8 @@ import { ThemeCustomizer } from './ThemeCustomizer';
 import { ProductUrlImporter } from './ProductUrlImporter';
 import { AdminHomepageManager } from './AdminHomepageManager';
 import { SupplierVaultTab } from './SupplierVaultTab';
+import { AdminPromotionsTab } from './AdminPromotionsTab';
+import { EDIT_PRODUCT_BADGE_OPTIONS, resolveEffectiveProductBadge } from '../utils/promotions';
 import {
   SupplierVaultEntry,
   loadSupplierVault,
@@ -113,7 +115,8 @@ import {
   Bot,
   ChevronLeft,
   ChevronRight,
-  Calculator
+  Calculator,
+  Tag
 } from 'lucide-react';
 import { SocialShareModal } from './SocialShareModal';
 import { YouTubeShortsModal } from './YouTubeShortsModal';
@@ -171,6 +174,8 @@ export const AdminDashboard: React.FC = () => {
     refreshServerStore,
     language,
     t,
+    promotionConfig,
+    setSingleProductBadge,
   } = useStore();
 
   const isKa = language === 'ka';
@@ -246,7 +251,7 @@ export const AdminDashboard: React.FC = () => {
   }, [inspectingUser?.email]);
 
   // Tabs
-  const [activeTab, setActiveTab] = useState<'homepage' | 'analytics' | 'products' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault'>('homepage');
+  const [activeTab, setActiveTab] = useState<'homepage' | 'analytics' | 'products' | 'promotions' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault'>('homepage');
 
   // Supplier Vault & Net Profit Calculator State (Frontend localStorage isolated from D1/R2)
   const [supplierVault, setSupplierVault] = useState<Record<string, SupplierVaultEntry>>(() => loadSupplierVault());
@@ -2357,7 +2362,7 @@ export const AdminDashboard: React.FC = () => {
       price: prod.price,
       origPrice: prod.origPrice || 0,
       stock: prod.stock,
-      badge: prod.badge || '',
+      badge: resolveEffectiveProductBadge(prod, promotionConfig),
       image: prodImages[0] || prod.image,
       images: prodImages,
       videos: parsedVideos,
@@ -2583,6 +2588,7 @@ export const AdminDashboard: React.FC = () => {
       }
       if (success) {
         const savedId = editingProduct ? editingProduct.id : generatedNewId;
+        setSingleProductBadge(savedId, prodForm.badge || '');
         if (prodForm.sourceUrl || typeof prodForm.supplierPrice === 'number') {
           setSupplierVault((prev) =>
             upsertSupplierVaultEntry(
@@ -3089,6 +3095,23 @@ export const AdminDashboard: React.FC = () => {
           </button>
 
           <button
+            onClick={() => setActiveTab('promotions')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
+              activeTab === 'promotions'
+                ? 'bg-white dark:bg-slate-800 text-rose-700 dark:text-rose-400 shadow-sm border border-rose-200/80 dark:border-rose-700'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:text-white dark:hover:text-slate-100 hover:bg-white/50 dark:hover:bg-slate-800/50'
+            }`}
+          >
+            <Tag className="w-4 h-4 text-rose-600 dark:text-rose-400" />
+            <span>{isKa ? 'აქციები / სეილები' : 'Sales / Promotions'}</span>
+            <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold tabular-nums ${
+              activeTab === 'promotions' ? 'bg-rose-100 dark:bg-rose-950 text-rose-800 dark:text-rose-300' : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
+            }`}>
+              {products.filter(p => Boolean(resolveEffectiveProductBadge(p, promotionConfig))).length}/{products.length}
+            </span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('theme')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
               activeTab === 'theme'
@@ -3206,6 +3229,7 @@ export const AdminDashboard: React.FC = () => {
 
         {/* TAB 0: TRAFFIC & COUNTRY ANALYTICS */}
         {activeTab === 'analytics' && <AdminAnalytics />}
+        {activeTab === 'promotions' && <AdminPromotionsTab isKa={isKa} />}
         {activeTab === 'theme' && <ThemeCustomizer />}
 
         {/* TAB 1: PRODUCTS CATALOG */}
@@ -3524,13 +3548,16 @@ export const AdminDashboard: React.FC = () => {
                             </div>
                           </td>
                           <td className="p-4">
-                            {prod.badge ? (
-                              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-gray-200 font-bold text-[10px] border border-slate-200 dark:border-slate-700">
-                                {prod.badge}
-                              </span>
-                            ) : (
-                              <span className="text-slate-300 dark:text-gray-500 text-[10px]">—</span>
-                            )}
+                            {(() => {
+                              const liveBadge = resolveEffectiveProductBadge(prod, promotionConfig);
+                              return liveBadge ? (
+                                <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-gray-200 font-bold text-[10px] border border-slate-200 dark:border-slate-700 whitespace-nowrap">
+                                  {liveBadge}
+                                </span>
+                              ) : (
+                                <span className="text-slate-300 dark:text-gray-500 text-[10px]">—</span>
+                              );
+                            })()}
                           </td>
                           <td className="p-4 font-bold text-slate-800 dark:text-gray-100">
                             <div className="flex items-center space-x-1">
@@ -6565,20 +6592,53 @@ export const AdminDashboard: React.FC = () => {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    {isKa ? 'ბეიჯის იარლიყი' : 'Badge Label'}
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                      {isKa ? 'ბეიჯის იარლიყი' : 'Badge Label'}
+                    </label>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={Boolean(prodForm.badge)}
+                      onClick={() =>
+                        setProdForm({
+                          ...prodForm,
+                          badge: prodForm.badge ? '' : (promotionConfig.activeCampaign || 'Black Friday'),
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 text-[11px] font-bold cursor-pointer"
+                      title={isKa ? 'ბეიჯის ჩვენება / დამალვა' : 'Show or hide badge label on storefront'}
+                    >
+                      <span className={prodForm.badge ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}>
+                        {prodForm.badge ? (isKa ? 'ჩართულია' : 'On') : (isKa ? 'გამორთულია' : 'Off')}
+                      </span>
+                      <span
+                        className={`relative inline-flex h-4 w-7 shrink-0 rounded-full transition-colors ${
+                          prodForm.badge ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-600'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3 w-3 mt-0.5 rounded-full bg-white shadow-xs transition-transform ${
+                            prodForm.badge ? 'translate-x-3.5' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  </div>
                   <select
                     value={prodForm.badge ?? ''}
                     onChange={e => setProdForm({ ...prodForm, badge: e.target.value })}
                     className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-hidden cursor-pointer"
                   >
-                    <option value="" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">{isKa ? 'არცერთი' : 'None'}</option>
-                    <option value="Best Seller" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">{isKa ? 'ბესტსელერი' : 'Best Seller'}</option>
-                    <option value="Trending" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">{isKa ? 'პოპულარული' : 'Trending'}</option>
-                    <option value="Hot Deal" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">{isKa ? 'ცხელი შეთავაზება' : 'Hot Deal'}</option>
-                    <option value="New" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">{isKa ? 'ახალი' : 'New'}</option>
-                    <option value="Sale" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">{isKa ? 'ფასდაკლება' : 'Sale'}</option>
+                    {EDIT_PRODUCT_BADGE_OPTIONS.map((opt) => (
+                      <option
+                        key={opt.value || 'none'}
+                        value={opt.value}
+                        className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                      >
+                        {isKa ? opt.labelKa : opt.labelEn}
+                      </option>
+                    ))}
                   </select>
                 </div>
               </div>

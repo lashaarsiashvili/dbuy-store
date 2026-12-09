@@ -6,6 +6,8 @@
  * conforming strictly to: { id, name, price, originalPrice, rating, reviewsCount, image, categorySlug, isDeal, badge }.
  */
 
+import { isProductOnSale, PromotionConfig } from '../utils/promotions';
+
 export interface CategoryNavItem {
   id: string; // Internal category identifier (e.g., 'gaming', 'drinkware')
   slug: string; // URL-friendly slug (e.g., 'pro-gaming', 'smart-hydration')
@@ -130,7 +132,7 @@ export const categoryLabelToHomepageId = (
 ): HomepageCategoryId | 'all' => {
   const c = (categoryLabelOrId || '').trim().toLowerCase();
   if (!c || c === 'all' || c === 'explore-all') return 'all';
-  if (c === 'deals' || c === 'daily-deals') return 'deals';
+  if (c === 'deals' || c === 'daily-deals' || c === 'sales') return 'deals';
   if (c === 'electronics' || c === 'tech' || c === 'everyday') return 'electronics';
   if (c === 'gaming' || c === 'pro-gaming') return 'gaming';
   if (c === 'smart home' || c === 'smart-home' || c === 'security') return 'smart-home';
@@ -275,15 +277,15 @@ export const CATEGORIES_NAV_ITEMS: CategoryNavItem[] = [
   {
     id: 'deals',
     slug: 'daily-deals',
-    name: 'Deals',
+    name: 'Sales',
     nameKa: 'ფასდაკლებები',
     nameEs: 'Ofertas',
     nameRu: 'Скидки',
     nameDe: 'Angebote',
     nameFr: 'Offres',
     iconName: 'flame',
-    description: 'Limited-time discounts, verified clearances, and special bundled promotions.',
-    descriptionKa: 'შეზღუდული დროით მოქმედი ფასდაკლებები და სპეციალური აქციები.',
+    description: 'Active promotional campaigns, seasonal sales, and discounted items.',
+    descriptionKa: 'აქტიური პრომო აქციები, სეზონური ფასდაკლებები და სპეციალური შეთავაზებები.',
   },
   {
     id: 'all',
@@ -307,7 +309,8 @@ export const getCategoryBySlugOrId = (slugOrId: string): CategoryNavItem => {
     (c) =>
       c.slug.toLowerCase() === normalized ||
       c.id.toLowerCase() === normalized ||
-      c.name.toLowerCase() === normalized
+      c.name.toLowerCase() === normalized ||
+      (normalized === 'sales' && c.id === 'deals')
   );
   if (found) return found;
 
@@ -331,29 +334,28 @@ export const slugToCategoryId = (slug: string): string => {
 // Universal matching helper used across Admin & Frontend components
 export const matchesCategory = (
   product: { 
+    id?: string;
     category?: string; 
     categorySlug?: string; 
     isDeal?: boolean; 
+    hasDiscount?: boolean;
     badge?: string; 
     price?: number; 
     origPrice?: number; 
     originalPrice?: number; 
+    original_price?: number | null;
     title?: string;
     titleKa?: string;
   }, 
-  catIdOrSlug: string
+  catIdOrSlug: string,
+  promotionConfig?: PromotionConfig | null
 ): boolean => {
   if (!catIdOrSlug || catIdOrSlug === 'all' || catIdOrSlug === 'explore-all') return true;
 
   const targetLower = catIdOrSlug.trim().toLowerCase();
 
-  if (targetLower === 'deals' || targetLower === 'daily-deals') {
-    const isExplicitDeal = Boolean(product.isDeal || (product.badge && product.badge.toLowerCase().includes('deal')));
-    const hasDiscount = Boolean(
-      (product.originalPrice && product.price && product.originalPrice > product.price) || 
-      (product.origPrice && product.price && product.origPrice > product.price)
-    );
-    return isExplicitDeal || hasDiscount;
+  if (targetLower === 'deals' || targetLower === 'daily-deals' || targetLower === 'sales') {
+    return isProductOnSale(product as any, promotionConfig);
   }
 
   // Direct exact match or normalized frontend category match

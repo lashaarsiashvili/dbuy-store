@@ -40,6 +40,7 @@ export const CategoryPage: React.FC = () => {
     setSortOption,
     language,
     reviewSummaries,
+    promotionConfig,
   } = useStore();
 
   const isKa = language === 'ka';
@@ -78,20 +79,20 @@ export const CategoryPage: React.FC = () => {
       if (cat.id === 'all' || cat.slug === 'explore-all') {
         counts[cat.id] = allAvailableProducts.length;
       } else {
-        const matched = allAvailableProducts.filter((p) => matchesCategory(p, cat.id));
+        const matched = allAvailableProducts.filter((p) => matchesCategory(p, cat.id, promotionConfig));
         const uniqueMatched = Array.from(new Map(matched.map((p) => [p.id, p])).values());
         counts[cat.id] = uniqueMatched.length;
       }
     });
     return counts;
-  }, [allAvailableProducts]);
+  }, [allAvailableProducts, promotionConfig]);
 
   // Filter products by active category + secondary filters
   const filteredProducts = useMemo(() => {
     return allAvailableProducts
       .filter((product) => {
         // 1. Strict Category Isolation
-        if (!matchesCategory(product, selectedCategory)) {
+        if (!matchesCategory(product, selectedCategory, promotionConfig)) {
           return false;
         }
 
@@ -150,7 +151,7 @@ export const CategoryPage: React.FC = () => {
         }
         return 0;
       });
-  }, [allAvailableProducts, selectedCategory, filters, searchQuery, sortOption, reviewSummaries]);
+  }, [allAvailableProducts, selectedCategory, filters, searchQuery, sortOption, reviewSummaries, promotionConfig]);
 
   const activeCategoryInfo = useMemo(() => {
     return getCategoryBySlugOrId(selectedCategory);

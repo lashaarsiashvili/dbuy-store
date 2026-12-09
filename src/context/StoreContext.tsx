@@ -62,6 +62,13 @@ import {
   resolveCountryCode,
 } from '../utils/deliveryEstimate';
 import { buildReviewSummariesMap, type ProductReviewSummary } from '../utils/productRating';
+import {
+  PromotionCampaignId,
+  PromotionConfig,
+  loadPromotionConfig,
+  savePromotionConfigToStorage,
+  isPromotionalSaleBadge,
+} from '../utils/promotions';
 
 // Firebase decoupled - pure offline-first mode mocks
 const db = {};
@@ -341,6 +348,14 @@ interface StoreContextType {
   resetHomepageCategories: () => void;
   updateHomepageSections: (sections: HomepageSectionConfig[]) => void;
   updateHomepageSettings: (settings: Partial<HomepageSettingsConfig>) => void;
+
+  // Promotions & Sale Label Management (Presentation Layer)
+  promotionConfig: PromotionConfig;
+  toggleGlobalPromotion: (enabled: boolean, campaign?: PromotionCampaignId) => void;
+  setActivePromotionCampaign: (campaign: PromotionCampaignId) => void;
+  applyPromotionToProducts: (productIds: string[], badgeLabel: string) => void;
+  setSingleProductBadge: (productId: string, badgeLabel: string) => void;
+  clearAllPromotionOverrides: () => void;
 }
 
 const defaultTheme: ThemeSettings = {
@@ -2803,6 +2818,113 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     addToast(language === 'ka' ? 'მთავარი გვერდის პარამეტრები შენახულია!' : 'Homepage settings saved!', 'success');
   };
 
+  // =========================================================================
+  // PROMOTIONS & SALE LABEL MANAGEMENT (PERSISTED LOCALLY)
+  // =========================================================================
+  const [promotionConfig, setPromotionConfig] = useState<PromotionConfig>(() => loadPromotionConfig());
+
+  const persistPromotionConfig = (next: PromotionConfig) => {
+    setPromotionConfig(next);
+    savePromotionConfigToStorage(next);
+  };
+
+  const toggleGlobalPromotion = (enabled: boolean, campaign?: PromotionCampaignId) => {
+    const nextCampaign = campaign || promotionConfig.activeCampaign;
+    const next: PromotionConfig = {
+      globalEnabled: enabled,
+      activeCampaign: nextCampaign,
+      productOverrides: {},
+      updatedAt: new Date().toISOString(),
+    };
+    persistPromotionConfig(next);
+    addToast(
+      enabled
+        ? (language === 'ka'
+            ? `აქცია „${nextCampaign}“ ჩაირთო ყველა პროდუქტზე!`
+            : `"${nextCampaign}" promotional label enabled across all products!`)
+        : (language === 'ka'
+            ? 'პრომო ბეიჯები გამორთულია ყველა პროდუქტზე'
+            : 'Promotional labels turned OFF across all products'),
+      enabled ? 'success' : 'info'
+    );
+  };
+
+  const setActivePromotionCampaign = (campaign: PromotionCampaignId) => {
+    const nextOverrides: Record<string, string> = { ...promotionConfig.productOverrides };
+    if (promotionConfig.globalEnabled) {
+      Object.keys(nextOverrides).forEach((pid) => {
+        if (nextOverrides[pid] && isPromotionalSaleBadge(nextOverrides[pid])) {
+          nextOverrides[pid] = campaign;
+        }
+      });
+    }
+    const next: PromotionConfig = {
+      ...promotionConfig,
+      activeCampaign: campaign,
+      productOverrides: nextOverrides,
+      updatedAt: new Date().toISOString(),
+    };
+    persistPromotionConfig(next);
+    if (promotionConfig.globalEnabled) {
+      addToast(
+        language === 'ka'
+          ? `გლობალური კამპანია შეიცვალა: „${campaign}“`
+          : `Active global campaign switched to "${campaign}"`,
+        'success'
+      );
+    }
+  };
+
+  const applyPromotionToProducts = (productIds: string[], badgeLabel: string) => {
+    if (!Array.isArray(productIds) || productIds.length === 0) return;
+    const nextOverrides: Record<string, string> = { ...promotionConfig.productOverrides };
+    productIds.forEach((id) => {
+      nextOverrides[String(id)] = badgeLabel;
+    });
+    const next: PromotionConfig = {
+      ...promotionConfig,
+      productOverrides: nextOverrides,
+      updatedAt: new Date().toISOString(),
+    };
+    persistPromotionConfig(next);
+    addToast(
+      badgeLabel
+        ? (language === 'ka'
+            ? `„${badgeLabel}“ მიენიჭა ${productIds.length} პროდუქტს`
+            : `Applied "${badgeLabel}" to ${productIds.length} product${productIds.length === 1 ? '' : 's'}`)
+        : (language === 'ka'
+            ? `პრომო ბეიჯი მოიხსნა ${productIds.length} პროდუქტიდან`
+            : `Removed label from ${productIds.length} product${productIds.length === 1 ? '' : 's'}`),
+      badgeLabel ? 'success' : 'info'
+    );
+  };
+
+  const setSingleProductBadge = (productId: string, badgeLabel: string) => {
+    if (!productId) return;
+    const next: PromotionConfig = {
+      ...promotionConfig,
+      productOverrides: {
+        ...promotionConfig.productOverrides,
+        [String(productId)]: badgeLabel,
+      },
+      updatedAt: new Date().toISOString(),
+    };
+    persistPromotionConfig(next);
+  };
+
+  const clearAllPromotionOverrides = () => {
+    const next: PromotionConfig = {
+      ...promotionConfig,
+      productOverrides: {},
+      updatedAt: new Date().toISOString(),
+    };
+    persistPromotionConfig(next);
+    addToast(
+      language === 'ka' ? 'ინდივიდუალური გამონაკლისები გასუფთავდა' : 'Individual product overrides cleared',
+      'info'
+    );
+  };
+
   return (
     <StoreContext.Provider
       value={{
@@ -2867,6 +2989,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         resetHomepageCategories,
         updateHomepageSections,
         updateHomepageSettings,
+        promotionConfig,
+        toggleGlobalPromotion,
+        setActivePromotionCampaign,
+        applyPromotionToProducts,
+        setSingleProductBadge,
+        clearAllPromotionOverrides,
       }}
     >
       {children}

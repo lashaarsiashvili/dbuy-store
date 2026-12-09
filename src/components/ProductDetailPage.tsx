@@ -19,6 +19,7 @@ import {
 } from '../utils/deliveryEstimate';
 import { ProductCard } from './ProductCard';
 import { resolveProductRating, formatReviewCountExact } from '../utils/productRating';
+import { getCampaignPreset, resolveEffectiveProductBadge } from '../utils/promotions';
 import { 
   Star, 
   ShoppingCart, 
@@ -85,6 +86,7 @@ export const ProductDetailPage: React.FC = () => {
     visitorCountryCode,
     visitorCountryFlag,
     reviewSummaries,
+    promotionConfig,
   } = useStore();
 
   const [activeImageIndex, setActiveImageIndex] = useState(0);
@@ -744,21 +746,68 @@ export const ProductDetailPage: React.FC = () => {
             )}
 
             {/* Badge */}
-            {product.badge && (
-              <div className="absolute top-4 left-4 z-10 pointer-events-none">
-                <span className={`px-3 py-1.5 text-xs font-black rounded-xl uppercase tracking-wider shadow-sm ${
-                  product.badge === 'Best Seller'
-                    ? 'bg-amber-400 text-slate-950'
-                    : product.badge === 'Hot Deal'
-                    ? 'bg-red-600 text-white'
-                    : product.badge === 'Trending'
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-emerald-600 text-white'
-                }`}>
-                  {product.badge}
-                </span>
-              </div>
-            )}
+            {(() => {
+              const effectiveBadge = resolveEffectiveProductBadge(product, promotionConfig);
+              if (!effectiveBadge) return null;
+              const preset = getCampaignPreset(effectiveBadge);
+              if (preset) {
+                return (
+                  <div className="absolute top-4 left-4 z-10 pointer-events-none">
+                    <div
+                      className="black-friday-badge"
+                      style={{
+                        borderColor: preset.borderColor,
+                        boxShadow: `0 6px 14px rgba(0, 0, 0, 0.32), 0 0 8px ${preset.glowColor}`,
+                      }}
+                    >
+                      <div
+                        className="black-friday-badge-header"
+                        style={{ background: preset.headerBg, color: preset.badgeTextColor }}
+                      >
+                        {preset.headerText}
+                      </div>
+                      <div
+                        className="black-friday-badge-body"
+                        style={{
+                          background: preset.bodyBg,
+                          boxShadow: `inset 0 0 10px ${preset.innerGlowColor}`,
+                        }}
+                      >
+                        {discountPercent > 0 ? (
+                          <>
+                            <span className="black-friday-badge-percent">-{discountPercent}%</span>
+                            <span className="black-friday-badge-off">OFF</span>
+                          </>
+                        ) : (
+                          <>
+                            <span className="black-friday-badge-percent !text-[13px] !leading-tight">
+                              {preset.fallbackMainText}
+                            </span>
+                            <span className="black-friday-badge-off !text-[13px] !leading-tight">
+                              {preset.fallbackOffText}
+                            </span>
+                          </>
+                        )}
+                        <span className="black-friday-badge-sub">{preset.subText}</span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              }
+              return (
+                <div className="absolute top-4 left-4 z-10 pointer-events-none">
+                  <span className={`px-3 py-1.5 text-xs font-black rounded-xl uppercase tracking-wider shadow-sm ${
+                    effectiveBadge === 'Best Seller'
+                      ? 'bg-amber-400 text-slate-950'
+                      : effectiveBadge === 'Trending'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-emerald-600 text-white'
+                  }`}>
+                    {effectiveBadge}
+                  </span>
+                </div>
+              );
+            })()}
 
             {/* Discount Pill */}
             {discountPercent > 0 && (

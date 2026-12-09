@@ -6,6 +6,7 @@ import { matchesProductSearch } from '../data/initialHomepageConfig';
 import { ADMIN_PRODUCT_CATEGORIES, matchesCategory, normalizeProductCategory } from '../data/categoryNavigationData';
 import { Product } from '../types';
 import { resolveProductRating } from '../utils/productRating';
+import { isProductOnSale } from '../utils/promotions';
 import {
   ArrowRight,
   Star,
@@ -39,6 +40,7 @@ export const ProductGrid: React.FC = () => {
     totalProducts,
     pageSize,
     reviewSummaries,
+    promotionConfig,
   } = useStore();
 
   const [activeTab, setActiveTab] = useState<FeaturedTab>('new');
@@ -103,9 +105,8 @@ export const ProductGrid: React.FC = () => {
       return true;
     }
 
-    if (activeCat === 'deals' || activeCat === 'daily-deals') {
-      const orig = prod.origPrice ?? prod.originalPrice ?? 0;
-      return Boolean(prod.isDeal || prod.hasDiscount || (orig > 0 && orig > prod.price));
+    if (activeCat === 'deals' || activeCat === 'daily-deals' || activeCat === 'sales') {
+      return isProductOnSale(prod, promotionConfig);
     }
 
     // 1. Direct exact string match (product.category === activeCategory)
@@ -321,6 +322,7 @@ export const ProductGrid: React.FC = () => {
     adminFeaturedProductIds,
     productEngagementMap,
     reviewSummaries,
+    promotionConfig,
   ]);
 
   // Resolve real products for the 3 promotional banners dynamically
@@ -391,7 +393,9 @@ export const ProductGrid: React.FC = () => {
                     <span>
                       {searchQuery
                         ? `Search: "${searchQuery}"`
-                        : (selectedCategory && selectedCategory !== 'all'
+                        : (selectedCategory === 'deals' || activeHomepageCategory === 'deals'
+                            ? 'Sales'
+                            : selectedCategory && selectedCategory !== 'all'
                             ? selectedCategory
                             : (activeCategoryConfig?.name || 'Reset Filter'))}
                     </span>

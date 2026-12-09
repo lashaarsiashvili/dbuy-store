@@ -405,7 +405,7 @@ export const INITIAL_HOMEPAGE_CATEGORIES: HomepageCategoryConfig[] = [
   },
   {
     id: 'deals',
-    name: 'Deals',
+    name: 'Sales',
     nameKa: 'ფასდაკლებები',
     slug: 'deals',
     description: 'Limited-time offers and highest savings across flagship tech, audio, and gaming gear.',

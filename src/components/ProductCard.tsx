@@ -7,6 +7,11 @@ import { CachedImage } from './CachedImage';
 import { getProductTitle } from '../utils/productLanguage';
 import { getEstimateForProduct } from '../utils/deliveryEstimate';
 import { resolveProductRating, formatReviewCountExact } from '../utils/productRating';
+import {
+  getCampaignPreset,
+  getProductDiscountPercent,
+  resolveEffectiveProductBadge,
+} from '../utils/promotions';
 
 interface ProductCardProps {
   product: Product;
@@ -25,6 +30,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
     visitorCountryCode,
     visitorCountryFlag,
     reviewSummaries,
+    promotionConfig,
   } = useStore();
 
   const [justAdded, setJustAdded] = useState(false);
@@ -52,49 +58,89 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
 
   const resolvedOrigPrice =
     product.origPrice ?? product.originalPrice ?? product.original_price ?? 0;
-  const discountPercent =
-    resolvedOrigPrice > 0 && resolvedOrigPrice > product.price
-      ? Math.round(((resolvedOrigPrice - product.price) / resolvedOrigPrice) * 100)
-      : 0;
+  const discountPercent = getProductDiscountPercent(product);
+  const effectiveBadge = resolveEffectiveProductBadge(product, promotionConfig);
 
   const renderBadge = () => {
-    if (discountPercent > 0) {
+    if (!effectiveBadge) {
+      return null;
+    }
+
+    const preset = getCampaignPreset(effectiveBadge);
+    if (preset) {
       return (
         <div
           className="black-friday-badge"
-          aria-label={`Black Friday -${discountPercent}% OFF Mega Deal`}
+          style={{
+            borderColor: preset.borderColor,
+            boxShadow: `0 6px 14px rgba(0, 0, 0, 0.32), 0 2px 5px rgba(0, 0, 0, 0.22), 0 0 8px ${preset.glowColor}`,
+          }}
+          aria-label={
+            discountPercent > 0
+              ? `${preset.name} -${discountPercent}% OFF ${preset.subText}`
+              : `${preset.name} ${preset.subText}`
+          }
         >
-          <div className="black-friday-badge-header">BLACK FRIDAY</div>
-          <div className="black-friday-badge-body">
-            <span className="black-friday-badge-percent">-{discountPercent}%</span>
-            <span className="black-friday-badge-off">OFF</span>
-            <span className="black-friday-badge-sub">MEGA DEAL</span>
+          <div
+            className="black-friday-badge-header"
+            style={{ background: preset.headerBg, color: preset.badgeTextColor }}
+          >
+            {preset.headerText}
+          </div>
+          <div
+            className="black-friday-badge-body"
+            style={{
+              background: preset.bodyBg,
+              boxShadow: `inset 0 0 10px ${preset.innerGlowColor}`,
+            }}
+          >
+            {discountPercent > 0 ? (
+              <>
+                <span className="black-friday-badge-percent">-{discountPercent}%</span>
+                <span className="black-friday-badge-off">OFF</span>
+              </>
+            ) : (
+              <>
+                <span className="black-friday-badge-percent !text-[13px] !leading-tight">
+                  {preset.fallbackMainText}
+                </span>
+                <span className="black-friday-badge-off !text-[13px] !leading-tight">
+                  {preset.fallbackOffText}
+                </span>
+              </>
+            )}
+            <span className="black-friday-badge-sub">{preset.subText}</span>
           </div>
         </div>
       );
     }
-    if (product.badge === 'Best Seller') {
+
+    if (effectiveBadge === 'Best Seller') {
       return (
         <span className="product-card-badge inline-flex items-center justify-center px-3 py-0.5 rounded-full text-[11px] font-bold bg-[#2563EB] text-white tracking-tight shadow-2xs">
-          Bestseller
+          Best Seller
         </span>
       );
     }
-    if (product.badge === 'New') {
+    if (effectiveBadge === 'New Arrival' || effectiveBadge === 'New') {
       return (
         <span className="product-card-badge inline-flex items-center justify-center px-3 py-0.5 rounded-full text-[11px] font-bold bg-[#10B981] text-white tracking-tight shadow-2xs">
-          New
+          New Arrival
         </span>
       );
     }
-    if (product.badge === 'Hot Deal') {
+    if (effectiveBadge === 'Trending') {
       return (
-        <span className="product-card-badge inline-flex items-center justify-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-[#FFD9DF] text-[#9F1239] tracking-tight">
-          Deal
+        <span className="product-card-badge inline-flex items-center justify-center px-3 py-0.5 rounded-full text-[11px] font-bold bg-indigo-600 text-white tracking-tight shadow-2xs">
+          Trending
         </span>
       );
     }
-    return null;
+    return (
+      <span className="product-card-badge inline-flex items-center justify-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-900 text-white tracking-tight shadow-2xs">
+        {effectiveBadge}
+      </span>
+    );
   };
 
   const resolvedRating = resolveProductRating(product, {

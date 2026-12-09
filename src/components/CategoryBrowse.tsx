@@ -77,7 +77,7 @@ const CATEGORIES_LIST: CategoryItem[] = [
   },
   {
     key: 'deals',
-    label: 'Deals',
+    label: 'Sales',
     labelKa: 'ფასდაკლებები',
     storeCategory: 'deals',
     iconSrc: '/uploads/category-icons/deals.png',

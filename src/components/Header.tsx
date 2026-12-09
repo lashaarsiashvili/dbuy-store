@@ -211,7 +211,7 @@ export const Header: React.FC = () => {
     { id: 'Office', label: 'Office' },
     { id: 'Beauty & Health', label: 'Beauty & Health' },
     { id: 'Pets', label: 'Pets' },
-    { id: 'deals', label: 'Deals' },
+    { id: 'deals', label: 'Sales' },
   ];
 
   return (
@@ -762,14 +762,18 @@ export const Header: React.FC = () => {
         <div className="max-w-[1320px] h-[46px] mx-auto px-4 lg:px-6 flex items-center justify-between gap-4 overflow-x-auto scrollbar-none">
           {/* Left Navigation Links */}
           <div className="flex items-center gap-5 lg:gap-7 shrink-0">
-            {/* Deals */}
+            {/* Sales */}
             <button
               type="button"
               onClick={() => handleNavFilterClick('deals')}
-              className="flex items-center gap-1.5 text-[13px] font-medium text-[#1E293B] dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer whitespace-nowrap"
+              className={`flex items-center gap-1.5 text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                selectedCategory === 'deals'
+                  ? 'text-blue-600 dark:text-blue-400 font-semibold'
+                  : 'text-[#1E293B] dark:text-slate-200 hover:text-blue-600 dark:hover:text-blue-400'
+              }`}
             >
               <Flame className="w-4 h-4 text-orange-500 fill-orange-500 shrink-0" />
-              <span>Deals</span>
+              <span>Sales</span>
             </button>
 
             {/* New Arrivals */}
