@@ -5,6 +5,7 @@ import { Sparkles, Download, RefreshCw, Check, Image as ImageIcon } from 'lucide
 import { CachedImage } from './CachedImage';
 import {
   buildTwoLineHookHeadline,
+  draw3dRectangularProductCard,
   extractProductCutout,
   isPlaceholderOrInvalidImageUrl,
   render1080x19203dStageScene,
@@ -353,37 +354,18 @@ export async function renderHighCtrProductCover(params: {
   ctx.restore();
 
 
-  // 3. Draw Cleanly Extracted Floating 3D Product over Glowing Circular Podium
+  // 3. Draw Full Uncropped Product inside Sleek 3D Rectangular Card over Glowing Circular Podium
   const renderSource = cleanCutout || productImg;
-  const natW = 'naturalWidth' in renderSource ? renderSource.naturalWidth : renderSource.width;
-  const natH = 'naturalHeight' in renderSource ? renderSource.naturalHeight : renderSource.height;
-  const targetBoxW = width * 0.36;
-  const targetBoxH = height * 0.56;
-  const scale = Math.min(targetBoxW / Math.max(1, natW), targetBoxH / Math.max(1, natH));
-  const drawW = natW * scale;
-  const drawH = natH * scale;
-  const drawX = heroCenterX - drawW / 2;
-  const drawY = podiumY - 22 - drawH;
-
-  // Grounding contact shadow on pedestal top
-  ctx.save();
-  const shadowGrad = ctx.createRadialGradient(heroCenterX, podiumY - 6, 8, heroCenterX, podiumY - 6, drawW * 0.42);
-  shadowGrad.addColorStop(0, 'rgba(15, 5, 36, 0.55)');
-  shadowGrad.addColorStop(1, 'rgba(15, 5, 36, 0)');
-  ctx.fillStyle = shadowGrad;
-  ctx.beginPath();
-  ctx.ellipse(heroCenterX, podiumY - 6, drawW * 0.42, 18, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-
-  ctx.save();
-  ctx.shadowColor = 'rgba(167, 139, 250, 0.58)';
-  ctx.shadowBlur = 34;
-  ctx.shadowOffsetY = 12;
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(renderSource, drawX, drawY, drawW, drawH);
-  ctx.restore();
+  draw3dRectangularProductCard(ctx, renderSource, {
+    cx: heroCenterX,
+    areaTopY: Math.round(height * 0.10),
+    podiumY,
+    maxBoxW: width * 0.38,
+    maxBoxH: height * 0.58,
+    bodyTimeSec: 0,
+    isStaticCover: true,
+    drawPodiumShadow: true,
+  });
 
   // 4. Top Center Sleek DBuy Badge (Strictly outside right 18% overlay)
   ctx.save();

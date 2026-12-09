@@ -213,7 +213,9 @@ export async function generateCommercialVoiceover(params: {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      script: formatTextForTtsPronunciation(sanitizeSpokenVoiceoverScript(params.script)),
+      script: formatTextForTtsPronunciation(
+        sanitizeSpokenVoiceoverScript(formatTextForTtsPronunciation(params.script))
+      ),
       voiceTone: params.voiceTone,
       accent: params.accent,
     }),
@@ -307,7 +309,7 @@ export function speakWithBrowserSpeechSynthesis(params: {
     params.onError?.('Browser SpeechSynthesis is not supported in this browser.');
     return false;
   }
-  const cleaned = sanitizeSpokenVoiceoverScript(params.script);
+  const cleaned = sanitizeSpokenVoiceoverScript(formatTextForTtsPronunciation(params.script));
   if (!cleaned) return false;
 
   stopBrowserSpeechSynthesis();
@@ -401,7 +403,9 @@ export function speakCommercialScenesWithBoundarySync(options: SpeakScenesSyncOp
     }
 
     const currentScene = options.scenes[idx];
-    const rawText = sanitizeSpokenVoiceoverScript(currentScene.text || '');
+    const rawText = sanitizeSpokenVoiceoverScript(
+      formatTextForTtsPronunciation(currentScene.text || '')
+    );
     if (!rawText) {
       // Scene without speech: wait 1.8s + buffer then advance
       const now = performance.now();

@@ -16,6 +16,7 @@ import {
 import {
   DBUY_INTRO_DURATION_SEC,
   DBUY_OUTRO_DURATION_SEC,
+  draw3dRectangularProductCard,
   drawCenteredSubscribeCtaButton,
   drawVectorSocialIcon,
   extractProductCutout,
@@ -219,11 +220,9 @@ export async function prepareProductImagesForAi(
       let targetH = img.naturalHeight;
 
       if (options?.targetAspectRatio) {
-        // Isolate product subject cleanly onto a seamless 3D studio stage (zero blurred 2D picture frames!)
-        const isolatedCutout = await extractProductCutout(img).catch(() => null);
-        const drawSrc: HTMLCanvasElement | HTMLImageElement = isolatedCutout || img;
-        const srcW = isolatedCutout ? isolatedCutout.width : img.naturalWidth;
-        const srcH = isolatedCutout ? isolatedCutout.height : img.naturalHeight;
+        // Prepare full, uncropped product image inside a sleek 3D rectangular card above the circular studio podium
+        const preparedPhoto = await extractProductCutout(img).catch(() => null);
+        const drawSrc: HTMLCanvasElement | HTMLImageElement = preparedPhoto || img;
 
         if (options.targetAspectRatio === '9:16') {
           targetW = Math.min(maxWidth, 540);
@@ -278,7 +277,7 @@ export async function prepareProductImagesForAi(
         ctx.fillStyle = keyGlow;
         ctx.fillRect(0, 0, targetW, targetH);
 
-        // Luminous 3D circular pedestal + neon floor rings underneath isolated product
+        // Luminous 3D circular pedestal + neon floor rings underneath framed 3D product card
         const podiumY = Math.round(targetH * 0.75);
         const podRx = Math.round(targetW * 0.34);
         const podRy = Math.round(targetW * 0.075);
@@ -305,36 +304,16 @@ export async function prepareProductImagesForAi(
         ctx.ellipse(targetW / 2, podiumY, podRx, podRy, 0, 0, Math.PI * 2);
         ctx.fill();
 
-        // Grounding elliptical contact shadow under floating object
-        const shadowGrad = ctx.createRadialGradient(
-          targetW / 2,
-          podiumY - 2,
-          6,
-          targetW / 2,
-          podiumY - 2,
-          podRx * 0.68
-        );
-        shadowGrad.addColorStop(0, 'rgba(15, 5, 36, 0.52)');
-        shadowGrad.addColorStop(1, 'rgba(15, 5, 36, 0)');
-        ctx.fillStyle = shadowGrad;
-        ctx.beginPath();
-        ctx.ellipse(targetW / 2, podiumY - 2, podRx * 0.68, Math.round(podRy * 0.55), 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        const padX = Math.round(targetW * 0.14);
-        const availW = targetW - padX * 2;
-        const availH = Math.round(targetH * 0.54);
-        const containScale = Math.min(availW / Math.max(1, srcW), availH / Math.max(1, srcH));
-        const dw = srcW * containScale;
-        const dh = srcH * containScale;
-        const prodY = Math.round(podiumY - dh * 0.92);
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.save();
-        ctx.shadowColor = 'rgba(233, 213, 255, 0.65)';
-        ctx.shadowBlur = 24;
-        ctx.drawImage(drawSrc, (targetW - dw) / 2, prodY, dw, dh);
-        ctx.restore();
+        draw3dRectangularProductCard(ctx, drawSrc, {
+          cx: targetW / 2,
+          areaTopY: Math.round(targetH * 0.14),
+          podiumY,
+          maxBoxW: Math.round(targetW * 0.74),
+          maxBoxH: Math.round(targetH * 0.54),
+          bodyTimeSec: 0,
+          isStaticCover: true,
+          drawPodiumShadow: true,
+        });
       } else {
         const widthCapScale = targetW > maxWidth ? maxWidth / targetW : 1;
         const dimCapScale = Math.min(1, maxDim / Math.max(targetW, targetH));

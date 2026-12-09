@@ -132,409 +132,34 @@ function getSourceDimensions(src: RawProductImageSource): { w: number; h: number
   return { w: src.width || 620, h: src.height || 620 };
 }
 
-function colorDistanceSq(
-  r1: number,
-  g1: number,
-  b1: number,
-  r2: number,
-  g2: number,
-  b2: number
-): number {
-  const dr = r1 - r2;
-  const dg = g1 - g2;
-  const db = b1 - b2;
-  return dr * dr + dg * dg + db * db;
-}
-
 /**
- * Isolates the 3D hero product cleanly from studio backgrounds AND strips detached
- * source-image text overlays, corner watermarks, badges, and sticker clutter using
- * border-seeded flood-fill + connected-component pruning.
- * Falls back safely to cropped source if background contrast is ambiguous or CORS-tainted.
+ * Prepares the full, uncropped product image on a high-resolution canvas without
+ * pixel background-removal or silhouette cutouts (eliminating jagged white edges).
+ * Keeps the exported signature compatible with all Shorts/Thumbnail/Veo callers.
  */
 export async function extractProductCutout(
   img: HTMLImageElement | HTMLCanvasElement | ImageBitmap,
-  options?: ProductCutoutOptions
+  _options?: ProductCutoutOptions
 ): Promise<HTMLCanvasElement> {
   if (img instanceof HTMLCanvasElement && (img as any).__isCleanCutout) {
     return img;
   }
 
   const { w: origW, h: origH } = getSourceDimensions(img);
-
-  let srcX = 0;
-  let srcY = 0;
-  let srcW = origW;
-  let srcH = origH;
-
-  if (options?.subjectBox && options.subjectBox.length === 4) {
-    const [ymin, xmin, ymax, xmax] = options.subjectBox;
-    const boxW = xmax - xmin;
-    const boxH = ymax - ymin;
-    if (boxW >= 180 && boxH >= 180 && boxW <= 980 && boxH <= 980) {
-      const pad = 28;
-      const ny0 = clamp(ymin - pad, 0, 1000) / 1000;
-      const nx0 = clamp(xmin - pad, 0, 1000) / 1000;
-      const ny1 = clamp(ymax + pad, 0, 1000) / 1000;
-      const nx1 = clamp(xmax + pad, 0, 1000) / 1000;
-      srcX = Math.floor(nx0 * origW);
-      srcY = Math.floor(ny0 * origH);
-      srcW = Math.max(64, Math.ceil((nx1 - nx0) * origW));
-      srcH = Math.max(64, Math.ceil((ny1 - ny0) * origH));
-    }
-  }
-
   const maxDim = 1080;
-  const scale = Math.min(1, maxDim / Math.max(1, Math.max(srcW, srcH)));
-  const sw = Math.max(64, Math.round(srcW * scale));
-  const sh = Math.max(64, Math.round(srcH * scale));
+  const scale = Math.min(1, maxDim / Math.max(1, Math.max(origW, origH)));
+  const sw = Math.max(64, Math.round(origW * scale));
+  const sh = Math.max(64, Math.round(origH * scale));
 
   const workCanvas = document.createElement('canvas');
   workCanvas.width = sw;
   workCanvas.height = sh;
-  const wCtx = workCanvas.getContext('2d', { willReadFrequently: true });
+  const wCtx = workCanvas.getContext('2d');
   if (!wCtx) return workCanvas;
 
   wCtx.imageSmoothingEnabled = true;
   wCtx.imageSmoothingQuality = 'high';
-  wCtx.drawImage(img, srcX, srcY, srcW, srcH, 0, 0, sw, sh);
-
-  const shouldStrip =
-    options?.stripBackgroundAndText ??
-    DBUY_SHORTS_ENGINE_CONFIG.visualRules.stripSourceTextAndWatermarks;
-
-  if (!shouldStrip) {
-    (workCanvas as any).__isCleanCutout = true;
-    return workCanvas;
-  }
-
-  // Downsample to fast segmentation grid (~320px max dim) for clean contour & component pruning
-  const segScale = Math.min(1, 320 / Math.max(sw, sh));
-  const gw = Math.max(48, Math.round(sw * segScale));
-  const gh = Math.max(48, Math.round(sh * segScale));
-  const segCanvas = document.createElement('canvas');
-  segCanvas.width = gw;
-  segCanvas.height = gh;
-  const segCtx = segCanvas.getContext('2d', { willReadFrequently: true });
-  if (!segCtx) {
-    (workCanvas as any).__isCleanCutout = true;
-    return workCanvas;
-  }
-
-  try {
-    segCtx.drawImage(workCanvas, 0, 0, gw, gh);
-    const imgData = segCtx.getImageData(0, 0, gw, gh);
-    const data = imgData.data;
-    const totalPx = gw * gh;
-
-    // 1. Check whether source already has meaningful transparency
-    let transparentPx = 0;
-    for (let i = 3; i < data.length; i += 4) {
-      if (data[i] < 20) transparentPx++;
-    }
-
-    const bgMask = new Uint8Array(totalPx); // 1 = background/stripped text, 0 = kept foreground
-
-    if (transparentPx / totalPx > 0.12) {
-      // Already transparent PNG/WebP — still mark semi-transparent alpha as bg for component pruning
-      for (let idx = 0; idx < totalPx; idx++) {
-        if (data[idx * 4 + 3] < 32) {
-          bgMask[idx] = 1;
-        }
-      }
-    } else {
-      // 2. Analyze perimeter pixels to infer dominant clean/uniform background color
-      const borderIndices: number[] = [];
-      for (let x = 0; x < gw; x++) {
-        borderIndices.push(x);
-        borderIndices.push((gh - 1) * gw + x);
-      }
-      for (let y = 1; y < gh - 1; y++) {
-        borderIndices.push(y * gw);
-        borderIndices.push(y * gw + (gw - 1));
-      }
-
-      // Compute median-like mode of border RGB quantized to 16-step buckets
-      const buckets = new Map<number, { count: number; rSum: number; gSum: number; bSum: number }>();
-      for (const idx of borderIndices) {
-        const off = idx * 4;
-        const r = data[off];
-        const g = data[off + 1];
-        const b = data[off + 2];
-        const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
-        const cur = buckets.get(key) || { count: 0, rSum: 0, gSum: 0, bSum: 0 };
-        cur.count++;
-        cur.rSum += r;
-        cur.gSum += g;
-        cur.bSum += b;
-        buckets.set(key, cur);
-      }
-
-      let bestBucket = { count: 0, rSum: 255, gSum: 255, bSum: 255 };
-      for (const bVal of buckets.values()) {
-        if (bVal.count > bestBucket.count) bestBucket = bVal;
-      }
-      const bgR = Math.round(bestBucket.rSum / Math.max(1, bestBucket.count));
-      const bgG = Math.round(bestBucket.gSum / Math.max(1, bestBucket.count));
-      const bgB = Math.round(bestBucket.bSum / Math.max(1, bestBucket.count));
-      const bgLum = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
-
-      // Also check near-white studio corners independently (e-commerce photos often have text strips along top/bottom)
-      let uniformBorderHits = 0;
-      let brightNeutralHits = 0;
-      const borderTolSq = 46 * 46;
-      for (const idx of borderIndices) {
-        const off = idx * 4;
-        const r = data[off];
-        const g = data[off + 1];
-        const b = data[off + 2];
-        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-        const sat = Math.max(r, g, b) - Math.min(r, g, b);
-        if (colorDistanceSq(r, g, b, bgR, bgG, bgB) <= borderTolSq) {
-          uniformBorderHits++;
-        }
-        if (lum >= 216 && sat <= 26) {
-          brightNeutralHits++;
-        }
-      }
-
-      const isUniformBg = uniformBorderHits / borderIndices.length >= 0.34;
-      const isWhiteStudioBg = brightNeutralHits / borderIndices.length >= 0.32 || bgLum >= 212;
-
-      if (isUniformBg || isWhiteStudioBg) {
-        // BFS border-seeded flood fill so bright internal highlights on the product stay completely solid!
-        const queue = new Int32Array(totalPx);
-        let qHead = 0;
-        let qTail = 0;
-
-        const maxSeedDistSq = isWhiteStudioBg ? 52 * 52 : 42 * 42;
-        const maxNeighborDeltaSq = 22 * 22;
-
-        const canSeedAsBg = (idx: number) => {
-          const off = idx * 4;
-          const r = data[off];
-          const g = data[off + 1];
-          const b = data[off + 2];
-          const lum = 0.299 * r + 0.587 * g + 0.114 * b;
-          const sat = Math.max(r, g, b) - Math.min(r, g, b);
-          if (colorDistanceSq(r, g, b, bgR, bgG, bgB) <= maxSeedDistSq) return true;
-          if (isWhiteStudioBg && lum >= 220 && sat <= 24) return true;
-          return false;
-        };
-
-        for (const idx of borderIndices) {
-          if (!bgMask[idx] && canSeedAsBg(idx)) {
-            bgMask[idx] = 1;
-            queue[qTail++] = idx;
-          }
-        }
-
-        while (qHead < qTail) {
-          const curIdx = queue[qHead++];
-          const cx = curIdx % gw;
-          const cy = (curIdx - cx) / gw;
-          const cOff = curIdx * 4;
-          const cr = data[cOff];
-          const cg = data[cOff + 1];
-          const cb = data[cOff + 2];
-
-          const neighbors = [
-            cx > 0 ? curIdx - 1 : -1,
-            cx + 1 < gw ? curIdx + 1 : -1,
-            cy > 0 ? curIdx - gw : -1,
-            cy + 1 < gh ? curIdx + gw : -1,
-          ];
-
-          for (let n = 0; n < 4; n++) {
-            const nIdx = neighbors[n];
-            if (nIdx < 0 || bgMask[nIdx]) continue;
-            const nOff = nIdx * 4;
-            const nr = data[nOff];
-            const ng = data[nOff + 1];
-            const nb = data[nOff + 2];
-            const nLum = 0.299 * nr + 0.587 * ng + 0.114 * nb;
-            const nSat = Math.max(nr, ng, nb) - Math.min(nr, ng, nb);
-
-            const closeToSeed = colorDistanceSq(nr, ng, nb, bgR, bgG, bgB) <= maxSeedDistSq;
-            const smoothGradient = colorDistanceSq(nr, ng, nb, cr, cg, cb) <= maxNeighborDeltaSq;
-            const whiteWash = isWhiteStudioBg && nLum >= 224 && nSat <= 22;
-
-            if (whiteWash || (closeToSeed && (smoothGradient || colorDistanceSq(nr, ng, nb, bgR, bgG, bgB) <= 34 * 34))) {
-              bgMask[nIdx] = 1;
-              queue[qTail++] = nIdx;
-            }
-          }
-        }
-      }
-    }
-
-    // 3. Connected-component pruning: strip detached text characters, corner stickers, and watermarks!
-    const labels = new Int32Array(totalPx);
-    const compAreas: number[] = [0];
-    const compMinX: number[] = [0];
-    const compMaxX: number[] = [0];
-    const compMinY: number[] = [0];
-    const compMaxY: number[] = [0];
-    const bfsQueue = new Int32Array(totalPx);
-
-    let nextLabel = 1;
-    let maxArea = 0;
-    let totalFgArea = 0;
-
-    for (let idx = 0; idx < totalPx; idx++) {
-      if (bgMask[idx] || labels[idx] !== 0) continue;
-
-      const label = nextLabel++;
-      let area = 0;
-      let minX = gw;
-      let maxX = 0;
-      let minY = gh;
-      let maxY = 0;
-      let head = 0;
-      let tail = 0;
-
-      labels[idx] = label;
-      bfsQueue[tail++] = idx;
-
-      while (head < tail) {
-        const cur = bfsQueue[head++];
-        const x = cur % gw;
-        const y = (cur - x) / gw;
-        area++;
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-
-        // 8-connectivity merges slight anti-aliased gaps on the main product body
-        for (let dy = -1; dy <= 1; dy++) {
-          const ny = y + dy;
-          if (ny < 0 || ny >= gh) continue;
-          for (let dx = -1; dx <= 1; dx++) {
-            if (dx === 0 && dy === 0) continue;
-            const nx = x + dx;
-            if (nx < 0 || nx >= gw) continue;
-            const nIdx = ny * gw + nx;
-            if (!bgMask[nIdx] && labels[nIdx] === 0) {
-              labels[nIdx] = label;
-              bfsQueue[tail++] = nIdx;
-            }
-          }
-        }
-      }
-
-      compAreas.push(area);
-      compMinX.push(minX);
-      compMaxX.push(maxX);
-      compMinY.push(minY);
-      compMaxY.push(maxY);
-      totalFgArea += area;
-      if (area > maxArea) maxArea = area;
-    }
-
-    // Only apply cutout alpha mask if a coherent hero mass was isolated cleanly (>= 8% of frame)
-    if (maxArea >= totalPx * 0.08 && maxArea <= totalPx * 0.94 && totalFgArea > 0) {
-      // Determine which secondary components are detached text/watermarks vs secondary accessories (e.g. cap/cable)
-      const keepLabel = new Uint8Array(nextLabel);
-      for (let l = 1; l < nextLabel; l++) {
-        const area = compAreas[l];
-        const compCx = (compMinX[l] + compMaxX[l]) / 2 / gw;
-        const compCy = (compMinY[l] + compMaxY[l]) / 2 / gh;
-        const compH = (compMaxY[l] - compMinY[l] + 1) / gh;
-        const nearExtremeEdge = compCy < 0.14 || compCy > 0.89 || compCx < 0.09 || compCx > 0.91;
-
-        // Keep the primary hero mass + any sizeable central accessory (>10% of hero or >3% near center)
-        if (area === maxArea) {
-          keepLabel[l] = 1;
-        } else if (!nearExtremeEdge && (area >= maxArea * 0.11 || (area >= totalPx * 0.028 && compH > 0.09))) {
-          keepLabel[l] = 1;
-        }
-      }
-
-      // Compute foreground tight bounding box on segmentation grid
-      let fgMinX = gw;
-      let fgMaxX = 0;
-      let fgMinY = gh;
-      let fgMaxY = 0;
-      const alphaGrid = new Uint8Array(totalPx);
-
-      for (let idx = 0; idx < totalPx; idx++) {
-        const l = labels[idx];
-        if (l > 0 && keepLabel[l]) {
-          alphaGrid[idx] = 255;
-          const x = idx % gw;
-          const y = (idx - x) / gw;
-          if (x < fgMinX) fgMinX = x;
-          if (x > fgMaxX) fgMaxX = x;
-          if (y < fgMinY) fgMinY = y;
-          if (y > fgMaxY) fgMaxY = y;
-        }
-      }
-
-      // 1-pass soft contour feather so the isolated product edge blends naturally over purple spotlights
-      const feathered = new Uint8Array(alphaGrid);
-      for (let y = 1; y < gh - 1; y++) {
-        for (let x = 1; x < gw - 1; x++) {
-          const idx = y * gw + x;
-          if (alphaGrid[idx] === 255) {
-            const bgCount =
-              (alphaGrid[idx - 1] === 0 ? 1 : 0) +
-              (alphaGrid[idx + 1] === 0 ? 1 : 0) +
-              (alphaGrid[idx - gw] === 0 ? 1 : 0) +
-              (alphaGrid[idx + gw] === 0 ? 1 : 0);
-            if (bgCount >= 2) {
-              feathered[idx] = 156;
-            } else if (bgCount === 1) {
-              feathered[idx] = 216;
-            }
-          }
-        }
-      }
-
-      // Render smooth upscaled mask into destination-in on workCanvas, then tightly crop with 5% padding
-      const maskData = segCtx.createImageData(gw, gh);
-      for (let i = 0; i < totalPx; i++) {
-        const off = i * 4;
-        maskData.data[off] = 255;
-        maskData.data[off + 1] = 255;
-        maskData.data[off + 2] = 255;
-        maskData.data[off + 3] = feathered[i];
-      }
-      segCtx.putImageData(maskData, 0, 0);
-
-      wCtx.save();
-      wCtx.globalCompositeOperation = 'destination-in';
-      wCtx.imageSmoothingEnabled = true;
-      wCtx.imageSmoothingQuality = 'high';
-      wCtx.drawImage(segCanvas, 0, 0, sw, sh);
-      wCtx.restore();
-
-      const cropPadX = Math.max(8, Math.round((fgMaxX - fgMinX) * 0.045));
-      const cropPadY = Math.max(8, Math.round((fgMaxY - fgMinY) * 0.045));
-      const cx0 = clamp(Math.floor(((fgMinX - cropPadX) / gw) * sw), 0, sw - 1);
-      const cy0 = clamp(Math.floor(((fgMinY - cropPadY) / gh) * sh), 0, sh - 1);
-      const cx1 = clamp(Math.ceil(((fgMaxX + cropPadX) / gw) * sw), cx0 + 32, sw);
-      const cy1 = clamp(Math.ceil(((fgMaxY + cropPadY) / gh) * sh), cy0 + 32, sh);
-      const cw = Math.max(48, cx1 - cx0);
-      const ch = Math.max(48, cy1 - cy0);
-
-      if (cw < sw * 0.96 || ch < sh * 0.96) {
-        const cropped = document.createElement('canvas');
-        cropped.width = cw;
-        cropped.height = ch;
-        const cCtx = cropped.getContext('2d');
-        if (cCtx) {
-          cCtx.imageSmoothingEnabled = true;
-          cCtx.imageSmoothingQuality = 'high';
-          cCtx.drawImage(workCanvas, cx0, cy0, cw, ch, 0, 0, cw, ch);
-          (cropped as any).__isCleanCutout = true;
-          return cropped;
-        }
-      }
-    }
-  } catch {
-    // CORS-tainted or blocked getImageData: preserve intact cropped canvas gracefully
-  }
+  wCtx.drawImage(img, 0, 0, origW, origH, 0, 0, sw, sh);
 
   (workCanvas as any).__isCleanCutout = true;
   return workCanvas;
@@ -1290,6 +915,222 @@ function drawGlowingCircularPodium(
   ctx.restore();
 }
 
+export interface Framed3dCardOptions {
+  cx: number;
+  areaTopY: number;
+  podiumY: number;
+  maxBoxW: number;
+  maxBoxH: number;
+  bodyTimeSec: number;
+  isStaticCover: boolean;
+  alpha?: number;
+  scaleBoost?: number;
+  drawPodiumShadow?: boolean;
+}
+
+/**
+ * Renders a full, uncropped product photo inside a sleek, rounded rectangular 3D card frame
+ * resting above the glowing circular podium, with a clean bevel/glass border, subtle
+ * purple-gold rim glow, soft drop shadow onto the podium, and gentle 3D tilt/float motion.
+ */
+export function draw3dRectangularProductCard(
+  ctx: CanvasRenderingContext2D,
+  img: RawProductImageSource,
+  options: Framed3dCardOptions
+) {
+  const alpha = clamp(options.alpha ?? 1, 0, 1);
+  if (alpha <= 0.005) return;
+
+  const { cx, areaTopY, podiumY, maxBoxW, maxBoxH, bodyTimeSec, isStaticCover } = options;
+  const { w: sw, h: sh } = getSourceDimensions(img);
+
+  // Subtle floating levitation + gentle 3D perspective yaw/tilt animation
+  const hoverY = isStaticCover ? -3 : Math.sin(bodyTimeSec * 1.55) * 10;
+  const yawRad = isStaticCover ? -0.14 : Math.sin(bodyTimeSec * 0.92) * 0.21;
+  const rollRad = isStaticCover ? -0.012 : Math.sin(bodyTimeSec * 0.68) * 0.018;
+  const breatheScale = (isStaticCover ? 1.0 : 1.0 + Math.sin(bodyTimeSec * 1.15) * 0.016) * (options.scaleBoost ?? 1.0);
+
+  // Fit full, uncropped product image inside sleek glass card bevel
+  const framePad = Math.max(8, Math.round(Math.min(maxBoxW, maxBoxH) * 0.016));
+  const availImgW = Math.max(80, maxBoxW - framePad * 2);
+  const availImgH = Math.max(80, maxBoxH - framePad * 2);
+  const containScale = Math.min(availImgW / Math.max(1, sw), availImgH / Math.max(1, sh)) * breatheScale;
+
+  const imgW = Math.round(sw * containScale);
+  const imgH = Math.round(sh * containScale);
+  const cardW = imgW + framePad * 2;
+  const cardH = imgH + framePad * 2;
+  const outerR = clamp(Math.round(Math.min(cardW, cardH) * 0.065), 18, 32);
+  const innerR = Math.max(10, outerR - Math.round(framePad * 0.75));
+
+  // Position card cleanly above the glowing circular podium with natural resting clearance
+  const safeBottomY = podiumY - 24;
+  const headroom = Math.max(0, maxBoxH - cardH);
+  const baseCenterY =
+    headroom > 20
+      ? safeBottomY - cardH / 2 - Math.min(46, headroom * 0.34)
+      : areaTopY + (safeBottomY - areaTopY) * 0.50;
+  const cardCenterY = Math.round(baseCenterY + hoverY);
+
+  // 3D perspective foreshortening, skew, and extruded bevel offset
+  const perspScaleX = Math.cos(yawRad * 0.85);
+  const perspSkewY = Math.sin(yawRad) * 0.055;
+  const extrudeX = -Math.sin(yawRad) * 16;
+  const extrudeY = 9;
+
+  // 1. Soft elliptical drop shadow projected onto the glowing circular podium
+  if (options.drawPodiumShadow !== false) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    const shadowScale = 1 - hoverY * 0.008;
+    const shW = clamp(cardW * 0.44 * shadowScale, 130, 330);
+    const shH = clamp(34 * shadowScale, 18, 44);
+    const shX = cx + extrudeX * 0.45;
+    const shY = podiumY - 4;
+    const shadowGrad = ctx.createRadialGradient(shX, shY, 10, shX, shY, shW);
+    shadowGrad.addColorStop(0, 'rgba(15, 5, 36, 0.60)');
+    shadowGrad.addColorStop(0.55, 'rgba(46, 16, 101, 0.28)');
+    shadowGrad.addColorStop(1, 'rgba(46, 16, 101, 0)');
+    ctx.fillStyle = shadowGrad;
+    ctx.beginPath();
+    ctx.ellipse(shX, shY, shW, shH, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+  ctx.translate(cx, cardCenterY);
+  ctx.rotate(rollRad);
+  ctx.transform(perspScaleX, perspSkewY, 0, 1, 0, 0);
+
+  // 2. Subtle purple-gold ambient rim aura behind the 3D card frame
+  ctx.save();
+  const auraPad = 26;
+  const auraGrad = ctx.createLinearGradient(-cardW / 2, -cardH / 2, cardW / 2, cardH / 2);
+  auraGrad.addColorStop(0, 'rgba(192, 132, 252, 0.34)');
+  auraGrad.addColorStop(0.5, 'rgba(250, 204, 21, 0.20)');
+  auraGrad.addColorStop(1, 'rgba(139, 92, 246, 0.34)');
+  ctx.shadowColor = 'rgba(168, 85, 247, 0.56)';
+  ctx.shadowBlur = 42;
+  ctx.fillStyle = auraGrad;
+  ctx.beginPath();
+  ctx.roundRect(
+    -cardW / 2 - auraPad * 0.25,
+    -cardH / 2 - auraPad * 0.25,
+    cardW + auraPad * 0.5,
+    cardH + auraPad * 0.5,
+    outerR + 6
+  );
+  ctx.fill();
+  ctx.restore();
+
+  // 3. 3D Extruded Bevel Edge (adds tangible physical card thickness when tilted)
+  ctx.save();
+  const bevelSlabGrad = ctx.createLinearGradient(
+    -cardW / 2 + extrudeX,
+    -cardH / 2 + extrudeY,
+    cardW / 2 + extrudeX,
+    cardH / 2 + extrudeY
+  );
+  bevelSlabGrad.addColorStop(0, '#4C1D95');
+  bevelSlabGrad.addColorStop(0.45, '#7C3AED');
+  bevelSlabGrad.addColorStop(0.75, '#D97706');
+  bevelSlabGrad.addColorStop(1, '#2E1065');
+  ctx.shadowColor = 'rgba(10, 3, 28, 0.72)';
+  ctx.shadowBlur = 28;
+  ctx.shadowOffsetY = 18;
+  ctx.fillStyle = bevelSlabGrad;
+  ctx.beginPath();
+  ctx.roundRect(-cardW / 2 + extrudeX, -cardH / 2 + extrudeY, cardW, cardH, outerR);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+  ctx.strokeStyle = 'rgba(250, 204, 21, 0.38)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
+
+  // 4. Main Rounded Glass Card Frame Chassis
+  ctx.save();
+  const cardBgGrad = ctx.createLinearGradient(-cardW / 2, -cardH / 2, cardW / 2, cardH / 2);
+  cardBgGrad.addColorStop(0, '#22104A');
+  cardBgGrad.addColorStop(0.5, '#150833');
+  cardBgGrad.addColorStop(1, '#271252');
+  ctx.fillStyle = cardBgGrad;
+  ctx.beginPath();
+  ctx.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, outerR);
+  ctx.fill();
+  ctx.restore();
+
+  // 5. Full, Uncropped Product Photo clipped cleanly inside inner rounded glass well
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(-imgW / 2, -imgH / 2, imgW, imgH, innerR);
+  ctx.clip();
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, -imgW / 2, -imgH / 2, imgW, imgH);
+
+  // Subtle top glass bevel gloss + animated specular light sweep across card surface
+  const topGloss = ctx.createLinearGradient(0, -imgH / 2, 0, -imgH / 2 + imgH * 0.20);
+  topGloss.addColorStop(0, 'rgba(255, 255, 255, 0.14)');
+  topGloss.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.fillStyle = topGloss;
+  ctx.fillRect(-imgW / 2, -imgH / 2, imgW, imgH * 0.20);
+
+  if (!isStaticCover) {
+    const sweepPos = ((bodyTimeSec * 0.38) % 2.6) - 0.8;
+    const sheenX = sweepPos * cardW;
+    ctx.globalCompositeOperation = 'screen';
+    const sheenGrad = ctx.createLinearGradient(sheenX - 110, -imgH / 2, sheenX + 110, imgH / 2);
+    sheenGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+    sheenGrad.addColorStop(0.5, 'rgba(243, 232, 255, 0.16)');
+    sheenGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = sheenGrad;
+    ctx.fillRect(-imgW / 2, -imgH / 2, imgW, imgH);
+  }
+  ctx.restore();
+
+  // 6. Clean Bevel / Glass Border & Purple-Gold Rim Glow Stroke
+  ctx.save();
+  // Inner crisp glass well edge
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.28)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(-imgW / 2, -imgH / 2, imgW, imgH, innerR);
+  ctx.stroke();
+
+  // Outer purple-gold luminous rim border
+  const rimGrad = ctx.createLinearGradient(-cardW / 2, -cardH / 2, cardW / 2, cardH / 2);
+  rimGrad.addColorStop(0, 'rgba(243, 232, 255, 0.92)');
+  rimGrad.addColorStop(0.28, 'rgba(192, 132, 252, 0.88)');
+  rimGrad.addColorStop(0.65, 'rgba(250, 204, 21, 0.86)');
+  rimGrad.addColorStop(1, 'rgba(168, 85, 247, 0.90)');
+  ctx.shadowColor = 'rgba(250, 204, 21, 0.34)';
+  ctx.shadowBlur = 14;
+  ctx.strokeStyle = rimGrad;
+  ctx.lineWidth = 3.5;
+  ctx.beginPath();
+  ctx.roundRect(-cardW / 2, -cardH / 2, cardW, cardH, outerR);
+  ctx.stroke();
+
+  // Inner specular glass bevel highlight line inset by 2.5px
+  ctx.shadowBlur = 0;
+  const bevelSpecGrad = ctx.createLinearGradient(-cardW / 2, -cardH / 2, cardW / 2, cardH / 2);
+  bevelSpecGrad.addColorStop(0, 'rgba(255, 255, 255, 0.55)');
+  bevelSpecGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.12)');
+  bevelSpecGrad.addColorStop(1, 'rgba(253, 224, 71, 0.38)');
+  ctx.strokeStyle = bevelSpecGrad;
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.roundRect(-cardW / 2 + 2.5, -cardH / 2 + 2.5, cardW - 5, cardH - 5, Math.max(12, outerR - 2.5));
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.restore();
+}
+
 function drawFloating3dProductShowcase(
   ctx: CanvasRenderingContext2D,
   primaryImg: RawProductImageSource,
@@ -1301,87 +1142,47 @@ function drawFloating3dProductShowcase(
   isStaticCover: boolean
 ) {
   const cx = 540;
-  const maxBoxW = 730;
-  const maxBoxH = Math.max(460, podiumY - areaTopY - 30);
-
-  // Floating levitation + subtle 3D perspective sway so cutout feels sculpted in studio space
-  const hoverY = isStaticCover ? 0 : Math.sin(bodyTimeSec * 1.65) * 11;
-  const swayAngle = isStaticCover ? -0.025 : Math.sin(bodyTimeSec * 0.95) * 0.045;
-  const breatheScale = isStaticCover ? 1.0 : 1.0 + Math.sin(bodyTimeSec * 1.25) * 0.025;
-  const productCenterY = Math.round(areaTopY + maxBoxH * 0.50 + hoverY);
-
-  // Projected soft contact shadow onto the glowing circular pedestal top
-  ctx.save();
-  const shadowScale = 1 - hoverY * 0.008;
-  const shW = 240 * shadowScale;
-  const shH = 44 * shadowScale;
-  const shadowGrad = ctx.createRadialGradient(cx, podiumY - 4, 10, cx, podiumY - 4, shW);
-  shadowGrad.addColorStop(0, 'rgba(15, 5, 36, 0.56)');
-  shadowGrad.addColorStop(0.55, 'rgba(46, 16, 101, 0.28)');
-  shadowGrad.addColorStop(1, 'rgba(46, 16, 101, 0)');
-  ctx.fillStyle = shadowGrad;
-  ctx.beginPath();
-  ctx.ellipse(cx, podiumY - 4, shW, shH, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-
-  const drawSingleProduct3d = (img: RawProductImageSource, alpha: number) => {
-    if (alpha <= 0.005) return;
-    const { w: sw, h: sh } = getSourceDimensions(img);
-    const containScale = Math.min(maxBoxW / Math.max(1, sw), maxBoxH / Math.max(1, sh)) * breatheScale;
-    const dw = sw * containScale;
-    const dh = sh * containScale;
-
-    ctx.save();
-    ctx.globalAlpha = clamp(alpha, 0, 1);
-    ctx.translate(cx, productCenterY);
-    ctx.rotate(swayAngle);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-
-    // Backlight specular violet-white rim glow around product silhouette
-    ctx.save();
-    ctx.shadowColor = 'rgba(243, 232, 255, 0.72)';
-    ctx.shadowBlur = 42;
-    ctx.shadowOffsetY = -6;
-    ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
-    ctx.restore();
-
-    // Soft downward grounding shadow for 3D depth separation
-    ctx.save();
-    ctx.shadowColor = 'rgba(15, 5, 36, 0.62)';
-    ctx.shadowBlur = 28;
-    ctx.shadowOffsetY = 18;
-    ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
-    ctx.restore();
-
-    // Crisp foreground render
-    ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
-
-    // Specular light sheen passing smoothly across product highlights
-    if (!isStaticCover) {
-      const sweepPos = ((bodyTimeSec * 0.42) % 2.4) - 0.7;
-      const sheenX = sweepPos * dw;
-      ctx.save();
-      ctx.globalCompositeOperation = 'screen';
-      const sheenGrad = ctx.createLinearGradient(sheenX - 90, -dh / 2, sheenX + 90, dh / 2);
-      sheenGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-      sheenGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.14)');
-      sheenGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
-      ctx.fillStyle = sheenGrad;
-      ctx.fillRect(-dw / 2, -dh / 2, dw, dh);
-      ctx.restore();
-    }
-
-    ctx.restore();
-  };
+  const maxBoxW = 720;
+  const maxBoxH = Math.max(440, podiumY - areaTopY - 36);
 
   const t = clamp(transition, 0, 1);
   if (nextImg && t > 0.005) {
-    drawSingleProduct3d(primaryImg, 1 - t);
-    drawSingleProduct3d(nextImg, t);
+    draw3dRectangularProductCard(ctx, primaryImg, {
+      cx,
+      areaTopY,
+      podiumY,
+      maxBoxW,
+      maxBoxH,
+      bodyTimeSec,
+      isStaticCover,
+      alpha: 1 - t,
+      scaleBoost: 1 - t * 0.035,
+      drawPodiumShadow: true,
+    });
+    draw3dRectangularProductCard(ctx, nextImg, {
+      cx,
+      areaTopY,
+      podiumY,
+      maxBoxW,
+      maxBoxH,
+      bodyTimeSec,
+      isStaticCover,
+      alpha: t,
+      scaleBoost: 0.965 + t * 0.035,
+      drawPodiumShadow: false,
+    });
   } else {
-    drawSingleProduct3d(primaryImg, 1.0);
+    draw3dRectangularProductCard(ctx, primaryImg, {
+      cx,
+      areaTopY,
+      podiumY,
+      maxBoxW,
+      maxBoxH,
+      bodyTimeSec,
+      isStaticCover,
+      alpha: 1.0,
+      drawPodiumShadow: true,
+    });
   }
 }
 
@@ -1740,7 +1541,7 @@ function drawCleanTypographyAndPricing(
 
 /**
  * Master 1080x1920 Purple Spotlight 3D Stage Renderer for both static High-CTR Covers and 9:16 Videos.
- * Renders: Vibrant Purple Studio -> Volumetric Spotlights -> Glowing Circular Podium -> Floating 3D Cutout -> Final 3.0s Outro.
+ * Renders: Vibrant Purple Studio -> Volumetric Spotlights -> Glowing Circular Podium -> 3D Framed Product Card -> Final 3.0s Outro.
  */
 export function render1080x19203dStageScene(
   ctx: CanvasRenderingContext2D,

@@ -2075,7 +2075,9 @@ async function encodeAudioSynced60fpsWithMediaRecorder(
 
     const sc = scheduledScenes[idx];
     const text = sc.scene.voiceoverLine
-      ? formatTextForTtsPronunciation(sanitizeSpokenVoiceoverScript(sc.scene.voiceoverLine))
+      ? formatTextForTtsPronunciation(
+          sanitizeSpokenVoiceoverScript(formatTextForTtsPronunciation(sc.scene.voiceoverLine))
+        )
       : '';
 
     isSceneSpeaking = false;
@@ -2287,8 +2289,8 @@ export async function renderProMotionCommercialVideo(
   onProgress?.({
     stage: 'visuals',
     progressPct: 16,
-    message: 'Isolating Product Subject & Preparing 3D Studio Stage...',
-    detail: 'Filtering out people/collage clutter & extracting clean transparent 3D product cutout',
+    message: 'Framing Full Product Photos in 3D Studio Stage...',
+    detail: 'Preparing uncropped 3D rectangular product cards & volumetric purple podium',
   });
 
   const directorAccentRgb = hexToRgb(params.dominantColors?.primaryAccent || params.accentColorHex);
@@ -2306,11 +2308,9 @@ export async function renderProMotionCommercialVideo(
     const img = loadedImgs[i];
     if (img) {
       const url = uniqueUrls[i];
-      const origIdx = params.selectedImages.indexOf(url);
-      const auditItem = params.imageAudit?.find((a) => a.index === origIdx);
       const prepared = analyzePhotoForMotion(img, url, directorAccentRgb);
       try {
-        const cleanCutout = await extractProductCutout(img, { subjectBox: auditItem?.subjectBox });
+        const cleanCutout = await extractProductCutout(img);
         prepared.cutoutCanvas = cleanCutout;
         const rimCanvas = document.createElement('canvas');
         rimCanvas.width = Math.min(640, cleanCutout.width);

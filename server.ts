@@ -33,6 +33,7 @@ import {
   ENFORCED_NEGATIVE_PROMPT,
   enforceShortVoiceoverScript,
   ensureWavBase64,
+  formatTextForTtsPronunciation,
   MANDATORY_STYLE_MODIFIERS,
   normalizeMotionStyle,
   optimizeCommercialVisualPrompt,
@@ -9175,7 +9176,9 @@ app.post('/api/video-ad/voiceover', async (req, res) => {
     }
 
     const body = req.body || {};
-    const cleanedScript = sanitizeSpokenVoiceoverScript(String(body.script || '')).slice(0, 600);
+    const cleanedScript = sanitizeSpokenVoiceoverScript(
+      formatTextForTtsPronunciation(String(body.script || ''))
+    ).slice(0, 600);
     if (!cleanedScript || countWords(cleanedScript) < 3) {
       res.status(400).json({
         success: false,
