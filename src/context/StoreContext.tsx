@@ -69,6 +69,13 @@ import {
   savePromotionConfigToStorage,
   isPromotionalSaleBadge,
 } from '../utils/promotions';
+import {
+  CANONICAL_ORIGIN,
+  generateCleanSlug,
+  generateLegacySlug,
+  getCanonicalProductPath,
+  getStoredCustomSlug,
+} from '../utils/seo';
 
 // Firebase decoupled - pure offline-first mode mocks
 const db = {};
@@ -111,6 +118,7 @@ interface StoreContextType {
 
   // Products & Pagination
   products: Product[];
+  hasLoadedRemoteProducts: boolean;
   reviewSummaries: Record<string, ProductReviewSummary>;
   productPage: number;
   setProductPage: (page: number) => void;
@@ -388,14 +396,7 @@ const generateCryptoSecretSlug = () => {
   return `portal-sec-${token}`;
 };
 
-export const generateProductSlug = (title: string): string => {
-  if (!title) return '';
-  return title
-    .trim()
-    .replace(/[^\w\s\u10A0-\u10FF-]/g, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-');
-};
+export const generateProductSlug = (title: string): string => generateCleanSlug(title);
 
 const getStoredSecretSlug = (): string => {
   if (typeof window === 'undefined') return 'portal-sec-9a84f1b2c7e09843';
@@ -654,10 +655,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setActiveProductId(null);
     } else if (page === 'product') {
       if (activeProductId) {
-        const prod = products.find(p => p.id === activeProductId || p.customSlug === activeProductId || (p.customSlug && p.customSlug.toLowerCase() === activeProductId.toLowerCase()));
-        const slug = prod?.customSlug?.trim() || (prod ? generateProductSlug(prod.title) : '');
-        const id = prod?.id || activeProductId;
-        targetPath = prod?.customSlug ? `/b/${encodeURIComponent(slug)}` : (slug ? `/product/${id}/${encodeURIComponent(slug)}` : `/product/${id}`);
+        const lowerActive = activeProductId.toLowerCase();
+        const prod = products.find(p => {
+          const customSlug = getStoredCustomSlug(p);
+          return (
+            p.id === activeProductId ||
+            customSlug === activeProductId ||
+            (customSlug && customSlug.toLowerCase() === lowerActive) ||
+            generateLegacySlug(p.title).toLowerCase() === lowerActive ||
+            generateCleanSlug(p.title).toLowerCase() === lowerActive
+          );
+        });
+        targetPath = prod ? getCanonicalProductPath(prod) : `/product/${encodeURIComponent(activeProductId)}`;
       } else {
         targetPath = '/';
       }
@@ -705,13 +714,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const navigateToProduct = (productId: string) => {
     setActiveProductId(productId);
     setCurrentPageState('product');
-    const prod = products.find(p => p.id === productId || p.customSlug === productId || (p.customSlug && p.customSlug.toLowerCase() === productId.toLowerCase()));
-    const slug = prod?.customSlug?.trim() || (prod ? generateProductSlug(prod.title) : '');
+    const lowerId = String(productId || '').toLowerCase();
+    const prod = products.find(p => {
+      const customSlug = getStoredCustomSlug(p);
+      return (
+        p.id === productId ||
+        customSlug === productId ||
+        (customSlug && customSlug.toLowerCase() === lowerId) ||
+        generateLegacySlug(p.title).toLowerCase() === lowerId ||
+        generateCleanSlug(p.title).toLowerCase() === lowerId
+      );
+    });
     const id = prod?.id || productId;
     setProducts(prev =>
       prev.map(p => (p.id === id ? { ...p, views: (p.views ?? 0) + 1 } : p))
     );
-    const targetPath = prod?.customSlug ? `/b/${encodeURIComponent(slug)}` : (slug ? `/product/${id}/${encodeURIComponent(slug)}` : `/product/${id}`);
+    const targetPath = prod ? getCanonicalProductPath(prod) : `/product/${encodeURIComponent(id)}`;
     if (typeof window !== 'undefined' && window.location.pathname !== targetPath) {
       window.history.pushState({ page: 'product', productId }, '', targetPath);
     }
@@ -719,14 +737,26 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const getProductUrl = (productId: string): string => {
-    const prod = products.find(p => p.id === productId || p.customSlug === productId || (p.customSlug && p.customSlug.toLowerCase() === productId.toLowerCase()));
-    const slug = prod?.customSlug?.trim() || (prod ? generateProductSlug(prod.title) : '');
-    const id = prod?.id || productId;
-    const path = prod?.customSlug ? `/b/${encodeURIComponent(slug)}` : (slug ? `/product/${id}/${encodeURIComponent(slug)}` : `/product/${id}`);
+    const lowerId = String(productId || '').toLowerCase();
+    const prod = products.find(p => {
+      const customSlug = getStoredCustomSlug(p);
+      return (
+        p.id === productId ||
+        customSlug === productId ||
+        (customSlug && customSlug.toLowerCase() === lowerId) ||
+        generateLegacySlug(p.title).toLowerCase() === lowerId ||
+        generateCleanSlug(p.title).toLowerCase() === lowerId
+      );
+    });
+    const path = prod ? getCanonicalProductPath(prod) : `/product/${encodeURIComponent(productId)}`;
     if (typeof window !== 'undefined') {
+      const host = window.location.hostname.toLowerCase();
+      if (host.includes('dbuystore.com')) {
+        return `${CANONICAL_ORIGIN}${path}`;
+      }
       return `${window.location.origin}${path}`;
     }
-    return path;
+    return `${CANONICAL_ORIGIN}${path}`;
   };
 
   const copyProductUrl = (productId: string) => {
@@ -1150,6 +1180,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch (e) {}
     return sanitizeProducts(initialProducts);
   });
+  const [hasLoadedRemoteProducts, setHasLoadedRemoteProducts] = useState<boolean>(false);
 
   const [reviewSummaries, setReviewSummaries] = useState<Record<string, ProductReviewSummary>>(() => {
     try {
@@ -1237,6 +1268,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     } catch (err) {
       console.warn('Failed to load products from D1:', err);
       await refreshReviewSummaries();
+    } finally {
+      setHasLoadedRemoteProducts(true);
     }
   };
 
@@ -2938,7 +2971,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         visitorGeoSource: visitorGeo.source,
         setVisitorCountry,
         currency, setCurrency, formatPrice, convertPrice,
-        products, reviewSummaries, productPage, setProductPage, pageSize, totalProducts, totalPages,
+        products, hasLoadedRemoteProducts, reviewSummaries, productPage, setProductPage, pageSize, totalProducts, totalPages,
         selectedCategory, setSelectedCategory,
         searchQuery, setSearchQuery, sortOption, setSortOption,
         addProduct, bulkImportProducts, updateProduct, patchProduct, publishProductGlobally,

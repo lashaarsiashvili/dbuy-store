@@ -298,7 +298,7 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
       )
     );
     item.images = cleanImgs;
-    const cleanRevs = Array.isArray(item.reviews) ? item.reviews : [];
+    const cleanRevs = Array.isArray(item.reviews) ? item.reviews.slice(0, 10) : [];
     const cleanVars = Array.isArray(item.variants) ? item.variants : [];
     const cleanTitle = stripAlibabaSuffix(item.title);
     item.title = cleanTitle;
@@ -365,7 +365,7 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
             .filter((u: string) => u.startsWith('http'))
         ));
         item.images = cleanImgs;
-        const cleanRevs = Array.isArray(item.reviews) ? item.reviews : [];
+        const cleanRevs = Array.isArray(item.reviews) ? item.reviews.slice(0, 10) : [];
         const parsedVars =
           Array.isArray(item.variants) && item.variants.length > 0
             ? item.variants
@@ -424,7 +424,7 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
                 .filter((u: string) => u.startsWith('http'))
             ));
             clientParsed.images = cleanImgs;
-            const cleanRevs = Array.isArray(clientParsed.reviews) ? clientParsed.reviews : [];
+            const cleanRevs = Array.isArray(clientParsed.reviews) ? clientParsed.reviews.slice(0, 10) : [];
             const parsedVars =
               Array.isArray(clientParsed.variants) && clientParsed.variants.length > 0
                 ? clientParsed.variants
@@ -472,7 +472,7 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
               .filter((u: string) => u.startsWith('http'))
           ));
           clientParsed.images = cleanImgs;
-          const cleanRevs = Array.isArray(clientParsed.reviews) ? clientParsed.reviews : [];
+          const cleanRevs = Array.isArray(clientParsed.reviews) ? clientParsed.reviews.slice(0, 10) : [];
           const parsedVars =
             Array.isArray(clientParsed.variants) && clientParsed.variants.length > 0
               ? clientParsed.variants
@@ -673,9 +673,7 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
       category: editCategory,
       images: galleryImages,
       variants: overrideVariants ?? latestVariantsRef.current ?? variants,
-      reviews: extractedReviews,
-      ...(typeof extractedData?.amazonRating === 'number' ? { amazonRating: extractedData.amazonRating } : {}),
-      ...(typeof extractedData?.amazonReviewsCount === 'number' ? { amazonReviewsCount: extractedData.amazonReviewsCount } : {}),
+      reviews: extractedReviews.slice(0, 10),
     };
   };
 
@@ -1271,19 +1269,9 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
                             return;
                           }
                           target.style.display = 'none';
-                          const fallbackEl = target.nextElementSibling as HTMLElement | null;
-                          if (fallbackEl) {
-                            fallbackEl.style.display = 'flex';
-                          }
+                          setGalleryImages((prev) => prev.filter((u) => u !== imgUrl));
                         }}
                       />
-                      <div
-                        style={{ display: 'none' }}
-                        className="flex-col items-center justify-center p-2 text-center text-slate-400 select-none"
-                      >
-                        <ImageIcon className="w-6 h-6 text-indigo-400/80 mb-1" />
-                        <span className="text-[10px] font-bold text-slate-300">Photo #{idx + 1}</span>
-                      </div>
                     </div>
 
                     {/* Top Badges */}
@@ -1442,17 +1430,9 @@ export const ProductUrlImporter: React.FC<ProductUrlImporterProps> = ({
                     ? `Imported ${extractedReviews.length} customer review${extractedReviews.length === 1 ? '' : 's'}`
                     : 'Extracted Customer Reviews (0)'}
                 </span>
-                {typeof extractedData?.amazonRating === 'number' && extractedData.amazonRating > 0 && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                    Amazon: ★ {extractedData.amazonRating.toFixed(1)}
-                    {typeof extractedData.amazonReviewsCount === 'number' && extractedData.amazonReviewsCount > 0
-                      ? ` (${extractedData.amazonReviewsCount.toLocaleString()} ratings)`
-                      : ''}
-                  </span>
-                )}
                 {extractedReviews.length > 0 && (
                   <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                    ★ {(extractedReviews.reduce((s, r) => s + r.rating, 0) / extractedReviews.length).toFixed(1)} avg
+                    ★ {(extractedReviews.reduce((s, r) => s + r.rating, 0) / extractedReviews.length).toFixed(1)} avg ({extractedReviews.length})
                   </span>
                 )}
               </div>

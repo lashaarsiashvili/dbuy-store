@@ -1,6 +1,6 @@
 import { Product } from '../types';
 import { parseImages } from './productParsing';
-import { generateProductSlug } from '../context/StoreContext';
+import { generateCleanSlug } from './seo';
 import { generateProductFeatures } from './productFeatures';
 
 /**
@@ -174,11 +174,10 @@ export function convertPayhipRowsToProducts(rows: Record<string, string>[]): Pro
     }
 
     if (!imageUrl || !imageUrl.startsWith('http')) {
-      // Fallback quality image
-      imageUrl = 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=800&q=80';
+      imageUrl = '';
     }
 
-    if (additionalImages.length === 0) {
+    if (additionalImages.length === 0 && imageUrl) {
       additionalImages.push(imageUrl);
     }
 
@@ -188,7 +187,7 @@ export function convertPayhipRowsToProducts(rows: Record<string, string>[]): Pro
     const rawStock = mapped['stock'] || mapped['inventory'] || mapped['quantity'] || '50';
     const stock = parseInt(rawStock.replace(/[^0-9]/g, ''), 10) || 50;
 
-    const customSlug = generateProductSlug(title);
+    const customSlug = generateCleanSlug(title);
     const features = generateProductFeatures({ title, description, category, price: cleanPrice });
 
     return {

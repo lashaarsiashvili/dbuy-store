@@ -54,13 +54,16 @@ export function cleanImageTitle(rawName: string): string {
  * Clean slug generator for SEO
  */
 export function cleanSlug(text: string): string {
-  return text
+  return String(text || '')
     .toLowerCase()
     .trim()
-    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/(\d)\.(\d)/g, '$1-$2')
+    .replace(/(\d)\.(\d)/g, '$1-$2')
+    .replace(/[&/+]+/g, ' ')
+    .replace(/[^a-z0-9\u10A0-\u10FF\s-]/g, '')
     .replace(/\s+/g, '-')
     .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '');
+    .replace(/^-+|-+$/g, '');
 }
 
 /**

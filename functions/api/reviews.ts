@@ -186,9 +186,9 @@ export const onRequest: PagesFunction<any> = async (context) => {
         return jsonResponse({ success: false, error: 'productId is required' }, 400);
       }
 
-      // Batch import of extracted HTML reviews
+      // Batch import of extracted HTML reviews (capped at 10)
       if (Array.isArray(body.reviews)) {
-        const items = body.reviews.slice(0, 15);
+        const items = body.reviews.slice(0, 10);
         let insertedCount = 0;
 
         for (let idx = 0; idx < items.length; idx++) {

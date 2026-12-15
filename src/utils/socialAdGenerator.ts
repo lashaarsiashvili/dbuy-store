@@ -1,7 +1,7 @@
 import { Product } from '../types';
-import { generateProductSlug } from '../context/StoreContext';
 import { getCachedGelRate } from './exchangeRate';
 import { parseStringArray } from './productParsing';
+import { CANONICAL_ORIGIN, getCanonicalProductPath } from './seo';
 
 export type AdPostStyle = 'sales' | 'story' | 'promo';
 export type AdLanguage = 'ka' | 'en';
@@ -19,19 +19,16 @@ export interface SocialAdOptions {
  * Builds the canonical public URL for a product
  */
 export function getProductShareUrl(product: Product, customBaseUrl?: string, language?: AdLanguage): string {
-  let origin = 'https://dbuystore.com';
+  let origin = CANONICAL_ORIGIN;
   if (customBaseUrl) {
-    origin = customBaseUrl;
+    origin = customBaseUrl.replace(/^https?:\/\/dbuystore\.com/i, CANONICAL_ORIGIN);
   } else if (typeof window !== 'undefined') {
-    const host = window.location.hostname;
+    const host = window.location.hostname.toLowerCase();
     if (host && !host.includes('localhost') && !host.includes('run.app') && !host.includes('127.0.0.1')) {
-      origin = window.location.origin;
+      origin = host.includes('dbuystore.com') ? CANONICAL_ORIGIN : window.location.origin;
     }
   }
-  const slug = product.customSlug?.trim() || generateProductSlug(product.title);
-  const path = product.customSlug
-    ? `/b/${encodeURIComponent(slug)}`
-    : (slug ? `/product/${product.id}/${encodeURIComponent(slug)}` : `/product/${product.id}`);
+  const path = getCanonicalProductPath(product);
   const langParam = language ? `?lang=${language}` : '';
   return `${origin.replace(/\/$/, '')}${path}${langParam}`;
 }

@@ -741,7 +741,11 @@ export const onRequest: PagesFunction<Env> = async (context) => {
               stock: row.stock !== undefined ? Number(row.stock) : 0,
               views: Number(row.views) || 0,
               badge: row.badge || '',
-              customSlug: row.slug || row.customSlug || String(row.id),
+              customSlug: (row.custom_slug && row.custom_slug !== String(row.id))
+                ? String(row.custom_slug)
+                : ((row.customSlug && row.customSlug !== String(row.id))
+                    ? String(row.customSlug)
+                    : ((row.slug && row.slug !== String(row.id)) ? String(row.slug) : '')),
               createdAt: row.created_at || row.createdAt || new Date().toISOString(),
             };
           });

@@ -36,38 +36,41 @@
     <meta http-equiv="Pragma" content="no-cache" />
     <meta http-equiv="Expires" content="0" />
 
-    <!-- High-Trust SEO and Crawl Verification Meta Tags -->
+    <!-- Canonical & High-Trust SEO Meta Tags -->
+    <link rel="canonical" href="https://www.dbuystore.com/" />
     <meta name="robots" content="index, follow" />
     <meta name="googlebot" content="index, follow" />
     <meta name="rating" content="general" />
-    <meta name="revisit-after" content="1 days" />
 
-    <!-- Open Graph & Dynamic Social Sharing (Facebook, Instagram, WhatsApp, Telegram) -->
+    <!-- Open Graph & Social Sharing -->
     <meta property="og:site_name" content="DBUY Store" />
-    <meta property="og:type" content="product" id="og-type" />
-    <meta property="og:title" content="DBUY Store — Quality Tech, Fitness & Everyday Essentials" id="og-title" />
-    <meta property="og:description" content="🔥 აღმოაჩინეთ საუკეთესო შეთავაზებები DBUY-ში! 🚚 სწრაფი მიწოდება მთელი საქართველოს მასშტაბით • 💳 უსაფრთხო გადახდა • 🛡️ ოფიციალური გარანტია" id="og-description" />
-    <meta property="og:image" content="https://dbuystore.com/icon.png" id="og-image" />
-    <meta property="og:image:secure_url" content="https://dbuystore.com/icon.png" id="og-image-secure" />
-    <meta property="og:image:alt" content="DBUY Store Featured Product" id="og-image-alt" />
+    <meta property="og:type" content="website" id="og-type" />
+    <meta property="og:title" content="DBUY Store – Curated Tech, Gaming, Audio & Everyday Essentials" id="og-title" />
+    <meta property="og:description" content="Shop curated electronics, gaming gear, smart home devices, studio audio, and wellness essentials at DBUY Store with tracked worldwide shipping." id="og-description" />
+    <meta property="og:image" content="https://www.dbuystore.com/icon.png" id="og-image" />
+    <meta property="og:image:secure_url" content="https://www.dbuystore.com/icon.png" id="og-image-secure" />
+    <meta property="og:image:alt" content="DBUY Store" id="og-image-alt" />
     <meta property="og:image:width" content="1200" id="og-image-width" />
     <meta property="og:image:height" content="630" id="og-image-height" />
-    <meta property="og:url" content="https://dbuystore.com" id="og-url" />
-    <meta property="product:price:currency" content="GEL" id="og-price-currency" />
+    <meta property="og:url" content="https://www.dbuystore.com/" id="og-url" />
+    <meta property="product:price:currency" content="USD" id="og-price-currency" />
     <meta property="product:price:amount" content="" id="og-price-amount" />
 
     <!-- Twitter Card Meta Tags -->
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="DBUY Store — Quality Tech, Fitness & Everyday Essentials" id="twitter-title" />
-    <meta name="twitter:description" content="🔥 აღმოაჩინეთ საუკეთესო შეთავაზებები DBUY-ში! 🚚 სწრაფი მიწოდება მთელი საქართველოს მასშტაბით • 💳 უსაფრთხო გადახდა • 🛡️ ოფიციალური გარანტია" id="twitter-description" />
-    <meta name="twitter:image" content="https://dbuystore.com/icon.png" id="twitter-image" />
-    <meta name="twitter:image:alt" content="DBUY Store Featured Product" id="twitter-image-alt" />
+    <meta name="twitter:title" content="DBUY Store – Curated Tech, Gaming, Audio & Everyday Essentials" id="twitter-title" />
+    <meta name="twitter:description" content="Shop curated electronics, gaming gear, smart home devices, studio audio, and wellness essentials at DBUY Store with tracked worldwide shipping." id="twitter-description" />
+    <meta name="twitter:image" content="https://www.dbuystore.com/icon.png" id="twitter-image" />
+    <meta name="twitter:image:alt" content="DBUY Store" id="twitter-image-alt" />
 
-    <!-- Dynamic Open Graph & Meta Tags Head Initializer -->
+    <!-- Dynamic Open Graph & Canonical Head Initializer -->
     <script>
       (function() {
         try {
-          var origin = window.location.origin || 'https://dbuystore.com';
+          var canonicalOrigin = 'https://www.dbuystore.com';
+          var assetOrigin = (window.location.hostname && window.location.hostname.indexOf('dbuystore.com') !== -1)
+            ? canonicalOrigin
+            : (window.location.origin || canonicalOrigin);
           var path = window.location.pathname || '';
           var params = new URLSearchParams(window.location.search || '');
           var targetSlugOrId = '';
@@ -84,13 +87,27 @@
             targetSlugOrId = decodeURIComponent(params.get('b'));
           }
 
-          function slugify(text) {
+          function legacySlugify(text) {
             return String(text || '')
               .toLowerCase()
               .trim()
               .replace(/[^\w\s\u10A0-\u10FF-]/g, '')
               .replace(/\s+/g, '-')
-              .replace(/-+/g, '-');
+              .replace(/-+/g, '-')
+              .replace(/^-+|-+$/g, '');
+          }
+
+          function cleanSlugify(text) {
+            return String(text || '')
+              .toLowerCase()
+              .trim()
+              .replace(/(\d)\.(\d)/g, '$1-$2')
+              .replace(/(\d)\.(\d)/g, '$1-$2')
+              .replace(/[&/+]+/g, ' ')
+              .replace(/[^a-z0-9\u10A0-\u10FF\s-]/g, '')
+              .replace(/\s+/g, '-')
+              .replace(/-+/g, '-')
+              .replace(/^-+|-+$/g, '');
           }
 
           // Function to apply meta tags dynamically
@@ -112,7 +129,7 @@
               if (twDesc) twDesc.setAttribute('content', data.description);
             }
             if (data.image) {
-              var fullImg = data.image.indexOf('http') === 0 ? data.image : (origin + (data.image.charAt(0) === '/' ? '' : '/') + data.image);
+              var fullImg = data.image.indexOf('http') === 0 ? data.image : (assetOrigin + (data.image.charAt(0) === '/' ? '' : '/') + data.image);
               var ogImg = document.getElementById('og-image') || document.querySelector('meta[property="og:image"]');
               if (ogImg) ogImg.setAttribute('content', fullImg);
               var ogImgSecure = document.getElementById('og-image-secure') || document.querySelector('meta[property="og:image:secure_url"]');
@@ -123,6 +140,8 @@
             if (data.url) {
               var ogUrl = document.getElementById('og-url') || document.querySelector('meta[property="og:url"]');
               if (ogUrl) ogUrl.setAttribute('content', data.url);
+              var canonicalLink = document.querySelector('link[rel="canonical"]');
+              if (canonicalLink) canonicalLink.setAttribute('href', data.url);
             }
             if (data.price) {
               var ogPrice = document.getElementById('og-price-amount') || document.querySelector('meta[property="product:price:amount"]');
@@ -136,7 +155,7 @@
 
           // If a product route was requested, attempt instant dynamic hydration
           if (targetSlugOrId) {
-            var rawStore = localStorage.getItem('dbuy_custom_products') || localStorage.getItem('products') || '[]';
+            var rawStore = localStorage.getItem('dbuy_products') || localStorage.getItem('dbuy_custom_products') || localStorage.getItem('products') || '[]';
             var prods = JSON.parse(rawStore);
             var normalizedTarget = targetSlugOrId.toLowerCase().trim();
             var matched = null;
@@ -146,22 +165,22 @@
               if (!p) continue;
               if (String(p.id).toLowerCase() === normalizedTarget ||
                   (p.customSlug && p.customSlug.toLowerCase() === normalizedTarget) ||
-                  (p.title && slugify(p.title) === normalizedTarget)) {
+                  (p.title && (legacySlugify(p.title) === normalizedTarget || cleanSlugify(p.title) === normalizedTarget))) {
                 matched = p;
                 break;
               }
             }
 
             if (matched) {
-              var title = matched.titleKa || matched.title_ka || matched.title;
+              var title = matched.title_en || matched.title || matched.titleKa || 'Product';
+              var rawDesc = String(matched.description_en || matched.description || '').replace(/<[^>]*>?/gm, ' ').replace(/\s+/g, ' ').trim();
               var price = matched.price || 0;
-              var origPrice = matched.origPrice && matched.origPrice > price ? matched.origPrice : null;
-              var savings = origPrice ? Math.round(origPrice - price) : 0;
-              var headline = '🔥 ' + title + ' — სპეციალური შეთავაზება DBUY-ში!';
-              var desc = '💰 ფასი: მხოლოდ ' + price + ' ₾' + (origPrice ? ' (ძველი ფასი: ' + origPrice + ' ₾ — დაზოგეთ ' + savings + ' ₾! 🎉)' : '') + ' | 🚚 სწრაფი მიწოდება მთელ საქართველოში | 🛡️ ოფიციალური გარანტია | შეუკვეთეთ ონლაინ DBUY Store-ში';
-              var img = matched.image || (matched.images && matched.images[0]) || '/icon.png';
-              var slug = matched.customSlug || slugify(matched.title);
-              var canonicalUrl = origin + (matched.customSlug ? ('/b/' + encodeURIComponent(slug)) : ('/product/' + matched.id + '/' + encodeURIComponent(slug)));
+              var headline = title + ' | DBUY Store';
+              var desc = rawDesc.length >= 60 ? rawDesc.slice(0, 155) : (title + (price > 0 ? ' — $' + price + ' at DBUY Store.' : ' at DBUY Store.'));
+              var img = matched.image || (matched.images && matched.images[0]) || '';
+              var storedSlug = (matched.customSlug && matched.customSlug !== matched.id) ? matched.customSlug : '';
+              var slug = storedSlug || legacySlugify(matched.title);
+              var canonicalUrl = canonicalOrigin + (storedSlug ? ('/b/' + encodeURIComponent(storedSlug)) : (slug ? ('/product/' + encodeURIComponent(matched.id) + '/' + encodeURIComponent(slug)) : ('/product/' + encodeURIComponent(matched.id))));
 
               window.__updateOpenGraphTags({
                 title: headline,
@@ -169,7 +188,7 @@
                 image: img,
                 url: canonicalUrl,
                 price: price,
-                currency: 'GEL'
+                currency: 'USD'
               });
             }
           }
@@ -195,9 +214,9 @@
     {
       "@context": "https://schema.org",
       "@type": "OnlineStore",
-      "@id": "https://dbuystore.com/#store",
+      "@id": "https://www.dbuystore.com/#store",
       "name": "DBUY Store",
-      "url": "https://dbuystore.com",
+      "url": "https://www.dbuystore.com",
       "logo": "https://www.dbuystore.com/icon.png",
       "description": "DBUY Store is an online-only global storefront offering consumer electronics, smart hydration, gaming gear, and lifestyle essentials with tracked worldwide delivery, a 7-day replacement guarantee for damaged or incorrect items, and 256-bit SSL secure checkout.",
       "telephone": "+1-302-609-5594",
@@ -223,8 +242,8 @@
       "iso6523": "0088:dbuystore"
     }
     </script>
-    <title>DBUY Store — Quality Tech, Fitness & Everyday Essentials</title>
-    <meta name="description" content="Premium e-commerce storefront for tech, fitness, and everyday carry essentials." />
+    <title>DBUY Store – Curated Tech, Gaming, Audio & Everyday Essentials</title>
+    <meta name="description" content="Shop curated electronics, gaming gear, smart home devices, studio audio, and wellness essentials at DBUY Store with tracked worldwide shipping." />
     <!-- Error resilience script for 3rd-party cross-origin SDKs & dev server WebSockets -->
     <script>
       window.onerror = function(message, source, lineno, colno, error) {

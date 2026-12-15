@@ -2,12 +2,15 @@
 
 /**
  * Cloudflare Pages Function: /b/[[slug]]
- * Dynamically enriches index.html with product-specific Open Graph tags
- * for custom short slug URLs (/b/:slug) so Facebook and social crawlers
- * display the product's actual image, title, and description.
+ * Dynamically enriches index.html with canonical URLs, clean meta tags,
+ * OpenGraph/Twitter tags, and Product JSON-LD for custom short slug URLs (/b/:slug).
  */
 
-import { findProductForSeo, injectProductOpenGraphResponse } from '../_helpers/seo';
+import {
+  findProductForSeo,
+  injectProductNotFoundResponse,
+  injectProductOpenGraphResponse,
+} from '../_helpers/seo';
 
 interface Env {
   DB?: any;
@@ -17,7 +20,6 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   const { request, env, params } = context;
   const url = new URL(request.url);
 
-  // Fetch the static index.html response
   const response = await context.next();
   const contentType = response.headers.get('content-type') || '';
 
@@ -40,18 +42,18 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   }
 
   if (!slug) {
-    return response;
+    return injectProductNotFoundResponse(response);
   }
 
   try {
     const product = await findProductForSeo(env.DB, slug);
     if (!product) {
-      return response;
+      return injectProductNotFoundResponse(response);
     }
 
     return injectProductOpenGraphResponse(response, product, request.url);
   } catch (err) {
-    console.error('[Short Slug OG Middleware Error]:', err);
+    console.error('[Short Slug SEO Middleware Error]:', err);
     return response;
   }
 };

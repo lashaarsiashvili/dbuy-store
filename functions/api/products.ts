@@ -384,7 +384,11 @@ export const onRequest: PagesFunction<any> = async (context) => {
           name: nameFallback,
           title: titleFallback,
           titleKa: stripAlibabaSuffix(p.title_ka || p.name_ka || titleFallback),
-          customSlug: p.slug || p.customSlug || String(p.id),
+          customSlug: (p.custom_slug && p.custom_slug !== String(p.id))
+            ? String(p.custom_slug)
+            : ((p.customSlug && p.customSlug !== String(p.id))
+                ? String(p.customSlug)
+                : ((p.slug && p.slug !== String(p.id)) ? String(p.slug) : '')),
           description: p.description || p.description_en || '',
           descriptionKa: p.description_ka || '',
           price: Number(p.price) || 0,

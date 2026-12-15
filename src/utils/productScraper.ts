@@ -421,31 +421,56 @@ export function parseAmazonProductHtml(html: string, sourceUrl: string = ''): Sc
     rawDesc = cleanHtmlText(descMatch[1]);
   }
 
-  // Technical Specs extraction (#productDetails_techSpec_section_1 or #detailBullets_feature_div)
+  // Technical Specs extraction (#productDetails_techSpec_section_1, #productOverview_feature_div, #detailBullets_feature_div)
   const techSpecs: string[] = [];
-  const techSection = html.match(/id=["']productDetails_techSpec_section_1["'][^>]*>([\s\S]*?)<\/table>/i) ||
-                      html.match(/id=["']detailBullets_feature_div["'][^>]*>([\s\S]*?)<\/div>/i);
-  if (techSection) {
-    const rowMatches = techSection[1].matchAll(/<th[^>]*>([\s\S]*?)<\/th>\s*<td[^>]*>([\s\S]*?)<\/td>/gi);
-    for (const rm of rowMatches) {
-      const label = cleanHtmlText(rm[1]);
-      const val = cleanHtmlText(rm[2]);
-      if (label && val && label.length < 30 && val.length < 50) {
-        techSpecs.push(`${label}: ${val}`);
+  const rawAttributes: Record<string, string> = {};
+  const pushAmazonSpec = (lblRaw: string, valRaw: string) => {
+    const label = cleanHtmlText(lblRaw).replace(/[:\u200E\u200F]+$/g, '').trim();
+    const val = cleanHtmlText(valRaw).replace(/^[:\u200E\u200F]+/g, '').trim();
+    if (!label || !val || label.length > 50 || val.length > 160) return;
+    if (/customer\s+reviews|best\s*sellers\s*rank|asin|date\s+first\s+available/i.test(label)) return;
+    if (!rawAttributes[label]) {
+      rawAttributes[label] = val;
+      techSpecs.push(`${label}: ${val}`);
+    }
+  };
+
+  const overviewBlocks = extractBalancedTagBlocks(html, /<div[^>]*id=["']productOverview_feature_div["'][^>]*>/gi, 1);
+  for (const ovBlock of overviewBlocks) {
+    for (const tr of ovBlock.matchAll(/<tr\b[^>]*>[\s\S]*?<td\b[^>]*>([\s\S]*?)<\/td>\s*<td\b[^>]*>([\s\S]*?)<\/td>[\s\S]*?<\/tr>/gi)) {
+      pushAmazonSpec(tr[1], tr[2]);
+    }
+  }
+
+  for (const techBlock of extractBalancedTagBlocks(
+    html,
+    /<table[^>]*id=["']productDetails_techSpec_section_(?:1|2)|productDetails_detailBullets_sections1["'][^>]*>/gi,
+    2
+  )) {
+    for (const rm of techBlock.matchAll(/<th[^>]*>([\s\S]*?)<\/th>\s*<td[^>]*>([\s\S]*?)<\/td>/gi)) {
+      pushAmazonSpec(rm[1], rm[2]);
+    }
+  }
+
+  for (const detailDiv of extractBalancedTagBlocks(html, /<div[^>]*id=["']detailBullets_feature_div["'][^>]*>/gi, 1)) {
+    for (const li of detailDiv.matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/gi)) {
+      const pair = li[1].match(/<span[^>]*class=["'][^"']*a-text-bold[^"']*["'][^>]*>([\s\S]*?)<\/span>\s*<span[^>]*>([\s\S]*?)<\/span>/i);
+      if (pair) {
+        pushAmazonSpec(pair[1], pair[2]);
       }
     }
   }
 
-  // Combine into a clean, structured English description
+  // Combine into a clean, grounded English description strictly from parsed product text & specs
   let finalDescription = rawDesc;
   if (!finalDescription && features.length > 0) {
-    finalDescription = features.slice(0, 3).join('. ') + '.';
+    finalDescription = features.slice(0, 4).join('. ') + '.';
   }
   if (techSpecs.length > 0) {
-    finalDescription += (finalDescription ? '\n\nKey Specifications:\n' : 'Key Specifications:\n') + techSpecs.slice(0, 6).join(' • ');
+    finalDescription += (finalDescription ? '\n\nKey Specifications:\n' : 'Key Specifications:\n') + techSpecs.slice(0, 8).join(' • ');
   }
-  if (!finalDescription) {
-    finalDescription = title ? `High-performance ${title} crafted for exceptional reliability, premium comfort, and modern convenience.` : 'Premium product engineered for peak performance and everyday utility.';
+  if (!finalDescription && title && title !== 'Imported Product') {
+    finalDescription = `${title}.`;
   }
 
   // Category inference
@@ -458,7 +483,22 @@ export function parseAmazonProductHtml(html: string, sourceUrl: string = ''): Sc
 
   const reviewSectionHtml = amazonReviews.length === 0 ? extractReviewSectionHtmlForAi(html) : undefined;
   const variants = parseAmazonVariantsFromHtml(html);
-  const { amazonRating, amazonReviewsCount } = extractAmazonRatingSummaryFromHtml(html);
+
+  const amazonContextParts: string[] = [];
+  if (features.length > 0) {
+    amazonContextParts.push(`Feature Bullets:\n${features.slice(0, 8).join('\n')}`);
+  }
+  if (rawDesc) {
+    amazonContextParts.push(`Product Description:\n${rawDesc.slice(0, 2200)}`);
+  }
+  const compactContext = buildCompactContext(
+    'amazon',
+    title,
+    price > 0 ? `USD ${price}` : '',
+    techSpecs,
+    amazonContextParts.join('\n\n'),
+    ''
+  );
 
   return {
     title,
@@ -468,12 +508,13 @@ export function parseAmazonProductHtml(html: string, sourceUrl: string = ''): Sc
     origPrice: origPrice && origPrice > price ? origPrice : (price > 0 ? Math.round(price * 1.25 * 100) / 100 : undefined),
     description: finalDescription,
     features: features.slice(0, 4),
+    specs: techSpecs.slice(0, 20),
+    rawAttributes,
+    compactContext,
     images,
     sourceUrl: resolvedSourceUrl,
     marketplace: 'amazon',
     reviews: amazonReviews,
-    ...(typeof amazonRating === 'number' ? { amazonRating } : {}),
-    ...(typeof amazonReviewsCount === 'number' ? { amazonReviewsCount } : {}),
     ...(reviewSectionHtml ? { reviewSectionHtml } : {}),
     variants,
   };
@@ -1259,7 +1300,7 @@ export function finalizeExtractedReviews(candidates: ExtractedProductReview[]): 
     });
   }
 
-  // Prioritize reviews with customer photos, verified status, title, and detailed comments (up to top 15)
+  // Prioritize reviews with customer photos, verified status, title, and detailed comments (up to top 10)
   cleanList.sort((a, b) => {
     const scoreA =
       ((a.review_images?.length || 0) > 0 ? 50 : 0) +
@@ -1274,7 +1315,7 @@ export function finalizeExtractedReviews(candidates: ExtractedProductReview[]): 
     return scoreB - scoreA;
   });
 
-  return cleanList.slice(0, 15);
+  return cleanList.slice(0, 10);
 }
 
 function extractJsonLdReviews(html: string): ExtractedProductReview[] {
@@ -2144,84 +2185,7 @@ export function polishEbayFeatures(params: {
     }
   }
 
-  // Final deterministic fill strictly from title, brand, category, and description
-  // (never inventing unverified technical numbers and never falling back to price/shipping)
-  if (bullets.length < 4) {
-    const cleanTitle = title
-      .replace(/\s*\|\s*eBay$/i, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const subject =
-      cleanTitle && cleanTitle !== 'Imported Product'
-        ? cleanTitle.split(/[-|,]/)[0].trim().slice(0, 65)
-        : 'this product';
-    const brandLabel = brandVal && !isEbayNoiseSpec('Brand', brandVal) ? brandVal : '';
-
-    const categoryHighlights: Record<string, string[]> = {
-      audio: [
-        `Engineered for clear, balanced acoustic performance across music, calls, and media`,
-        `Ergonomic comfort-focused build suited for extended daily listening sessions`,
-        `Durable everyday construction designed for reliable portable use`,
-      ],
-      gaming: [
-        `Responsive, precision-oriented design built to elevate everyday gaming sessions`,
-        `Comfortable ergonomic form factor crafted for long hours of play`,
-        `Durable, reliable build engineered for consistent competitive performance`,
-      ],
-      drinkware: [
-        `Thoughtfully crafted for convenient daily hydration at home, work, or on the go`,
-        `Durable, easy-to-clean construction designed for dependable everyday use`,
-        `Practical spill-conscious design tailored for active modern lifestyles`,
-      ],
-      wearables: [
-        `Lightweight, comfortable design tailored for all-day everyday wear`,
-        `Built for reliable daily activity convenience and effortless usability`,
-        `Durable modern construction suited for workouts and daily routines`,
-      ],
-      fitness: [
-        `Designed to support active training routines with dependable durability`,
-        `Practical, ergonomic construction built for consistent everyday workouts`,
-        `Reliable performance-focused design suitable for home or gym use`,
-      ],
-      security: [
-        `Dependable monitoring-oriented design built for everyday peace of mind`,
-        `Practical, durable construction engineered for consistent daily operation`,
-        `Streamlined setup and user-friendly operation for home or office spaces`,
-      ],
-      everyday: [
-        `Versatile, practical design crafted for effortless everyday convenience`,
-        `Durable construction built to stand up to regular daily handling`,
-        `Clean, functional styling suited for home, travel, or daily carry`,
-      ],
-      accessories: [
-        `Precision-minded design tailored for reliable everyday device convenience`,
-        `Protective, durable build crafted to handle regular daily wear`,
-        `Compact, practical form factor for effortless travel and desk organization`,
-      ],
-      tech: [
-        `Engineered with dependable components for smooth everyday performance`,
-        `User-friendly, practical design built for seamless daily integration`,
-        `Durable modern construction crafted for long-lasting reliability`,
-      ],
-    };
-
-    const hasBrandBullet = bullets.some((b) =>
-      brandLabel ? b.toLowerCase().includes(brandLabel.toLowerCase()) : false
-    );
-
-    const safePool: string[] = [
-      brandLabel && !hasBrandBullet
-        ? `Authentic ${brandLabel} product crafted for reliable everyday quality and performance`
-        : `Thoughtfully crafted ${subject} designed for dependable everyday performance`,
-      ...(categoryHighlights[category] || categoryHighlights.tech),
-    ];
-
-    for (const item of safePool) {
-      if (bullets.length >= 4) break;
-      pushBullet(item);
-    }
-  }
-
+  // Never inject generic filler templates if fewer than 4 real specs exist; keep strictly authentic highlights
   return bullets.slice(0, 4);
 }
 
@@ -2508,13 +2472,11 @@ export function parseEbayProductHtml(rawHtml: string, sourceUrl: string = ''): S
   }
 
   let finalDescription = rawDesc;
-  if (!finalDescription) {
-    finalDescription = title
-      ? `Authentic ${title} featuring high-grade engineering, reliable functionality, and durable construction.`
-      : 'Premium marketplace item featuring verified specifications and authentic build.';
-  }
   if (itemSpecifics.length > 0) {
-    finalDescription += '\n\nItem Specifics & Details:\n' + itemSpecifics.slice(0, 10).join(' • ');
+    finalDescription += (finalDescription ? '\n\nItem Specifics & Details:\n' : 'Item Specifics & Details:\n') + itemSpecifics.slice(0, 10).join(' • ');
+  }
+  if (!finalDescription && title && title !== 'Imported Product') {
+    finalDescription = `${title}.`;
   }
 
   const category = inferStoreCategory(title + ' ' + finalDescription);
@@ -2838,9 +2800,12 @@ export function parseAlibabaProductHtml(rawHtml: string, sourceUrl: string = '')
   }
 
   const features = specs.slice(0, 4);
-  let finalDescription = rawDesc || (title ? `${title} — sourced with verified manufacturer specifications and direct quality assurance.` : '');
+  let finalDescription = rawDesc || '';
   if (specs.length > 0) {
     finalDescription += (finalDescription ? '\n\nProduct Specifications:\n' : 'Product Specifications:\n') + specs.slice(0, 10).join(' • ');
+  }
+  if (!finalDescription && title && title !== 'Imported Product') {
+    finalDescription = `${title}.`;
   }
 
   const alibabaReviews = finalizeExtractedReviews([
@@ -3112,9 +3077,12 @@ export function parseAliExpressProductHtml(rawHtml: string, sourceUrl: string = 
   }
 
   const features = specs.slice(0, 4);
-  let finalDescription = rawDesc || (title ? `${title} — curated with complete technical specifications and verified product imagery.` : '');
+  let finalDescription = rawDesc || '';
   if (specs.length > 0) {
     finalDescription += (finalDescription ? '\n\nKey Specifications:\n' : 'Key Specifications:\n') + specs.slice(0, 10).join(' • ');
+  }
+  if (!finalDescription && title && title !== 'Imported Product') {
+    finalDescription = `${title}.`;
   }
 
   const aliexpressReviews = finalizeExtractedReviews([
@@ -3381,9 +3349,12 @@ export function parseTemuProductHtml(rawHtml: string, sourceUrl: string = ''): S
   }
 
   const features = specs.slice(0, 4);
-  let finalDescription = rawDesc || (title ? `${title} — curated with verified product specifications and original gallery photos.` : '');
+  let finalDescription = rawDesc || '';
   if (specs.length > 0) {
     finalDescription += (finalDescription ? '\n\nProduct Attributes:\n' : 'Product Attributes:\n') + specs.slice(0, 10).join(' • ');
+  }
+  if (!finalDescription && title && title !== 'Imported Product') {
+    finalDescription = `${title}.`;
   }
 
   const temuReviews = finalizeExtractedReviews([
@@ -3504,12 +3475,20 @@ export function parseProductHtml(html: string, url: string = ''): ScrapedProduct
 
   const resolvedSourceUrl = extractSourceUrlFromHtml(html, url, 'unknown');
 
+  const extractedFeatures = description && description !== title
+    ? description
+        .split(/(?<=[.!?])\s+/)
+        .map((s) => s.trim())
+        .filter((s) => s.length >= 12 && s.length <= 140)
+        .slice(0, 4)
+    : [];
+
   return {
     title: stripAlibabaSuffix(title),
     category: inferStoreCategory(title + ' ' + description),
     price: 49.99,
     description,
-    features: ['🚀 Premium Quality Build', '🛡️ Full Official Warranty', '⚡ Global Fast Shipping', '💎 Certified Original'],
+    features: extractedFeatures,
     images: [],
     sourceUrl: resolvedSourceUrl,
     marketplace: 'unknown',

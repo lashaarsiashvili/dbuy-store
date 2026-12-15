@@ -3,12 +3,14 @@
 /**
  * Cloudflare Pages Function: /product/[[path]]
  * Intercepts product detail requests and dynamically injects product-specific
- * Open Graph (og:title, og:description, og:image) and Twitter Card meta tags
- * using Cloudflare HTMLRewriter before returning the page to Facebook, WhatsApp,
- * Twitter, Telegram, and social media crawlers.
+ * canonical URLs, clean meta tags, OpenGraph/Twitter tags, and Product JSON-LD.
  */
 
-import { findProductForSeo, injectProductOpenGraphResponse } from '../_helpers/seo';
+import {
+  findProductForSeo,
+  injectProductNotFoundResponse,
+  injectProductOpenGraphResponse,
+} from '../_helpers/seo';
 
 interface Env {
   DB?: any;
@@ -18,16 +20,13 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   const { request, env, params } = context;
   const url = new URL(request.url);
 
-  // 1. Fetch base index.html response from the asset pipeline
   const response = await context.next();
   const contentType = response.headers.get('content-type') || '';
 
-  // Only rewrite HTML responses
   if (contentType && !contentType.includes('text/html')) {
     return response;
   }
 
-  // 2. Extract product identifier (ID or slug) from route parameters
   let productId = '';
   if (params.path) {
     if (Array.isArray(params.path)) {
@@ -43,20 +42,18 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   }
 
   if (!productId) {
-    return response;
+    return injectProductNotFoundResponse(response);
   }
 
   try {
-    // 3. Find product from D1 (with fallbacks) in strict READ-ONLY mode
     const product = await findProductForSeo(env.DB, productId);
     if (!product) {
-      return response;
+      return injectProductNotFoundResponse(response);
     }
 
-    // 4. Inject dynamic Open Graph and Twitter Card tags via HTMLRewriter
     return injectProductOpenGraphResponse(response, product, request.url);
   } catch (err) {
-    console.error('[Product OG Middleware Error]:', err);
+    console.error('[Product SEO Middleware Error]:', err);
     return response;
   }
 };

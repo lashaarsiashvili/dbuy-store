@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { initPostHog } from './lib/posthog';
 import { PayPalScriptProvider } from '@paypal/react-paypal-js';
 import { StoreProvider, useStore } from './context/StoreContext';
@@ -34,6 +34,23 @@ import { ToastContainer } from './components/ToastContainer';
 import { getPayPalV6Instance } from './utils/paypalV6';
 import { analytics, isUserAdmin } from './components/AdminAnalyticsDashboard';
 import { useAnalytics } from './hooks/useAnalytics';
+import { reviewService } from './components/ProductReviewsSection';
+import { matchesCategory } from './data/categoryNavigationData';
+import { isFakeStudioProduct } from './data/initialProducts';
+import { parseImages } from './utils/productParsing';
+import {
+  CANONICAL_ORIGIN,
+  STATIC_PAGE_SEO,
+  buildProductJsonLd,
+  buildProductMetaDescription,
+  buildProductMetaTitle,
+  generateCleanSlug,
+  generateLegacySlug,
+  getCanonicalProductUrl,
+  getCategorySeoMeta,
+  getStoredCustomSlug,
+  toAbsoluteImageUrl,
+} from './utils/seo';
 
 // =========================================================================
 // PAYPAL PRODUCTION CONFIGURATION
@@ -51,12 +68,26 @@ const MainLayout: React.FC = () => {
     currentPage, 
     selectedCategory, 
     products, 
+    hasLoadedRemoteProducts,
+    reviewSummaries,
     activeProductId, 
     language, 
     recordVisit, 
     user, 
     isAdmin 
   } = useStore();
+
+  const [seoReviewsRevision, setSeoReviewsRevision] = useState(0);
+
+  useEffect(() => {
+    const bump = () => setSeoReviewsRevision(prev => prev + 1);
+    window.addEventListener('dbuy-reviews-updated', bump);
+    window.addEventListener('dbuy-seo-reviews-loaded', bump);
+    return () => {
+      window.removeEventListener('dbuy-reviews-updated', bump);
+      window.removeEventListener('dbuy-seo-reviews-loaded', bump);
+    };
+  }, []);
 
   // Lightweight React storefront tracking hook (automatically skips admins)
   useAnalytics(typeof window !== 'undefined' ? window.location.pathname : '/', activeProductId);
@@ -121,17 +152,21 @@ const MainLayout: React.FC = () => {
     }
   }, [currentPage, user, isAdmin]);
 
-  // Dynamic SEO Injection for Search Engines, Category Browse views, and Products (Schema.org JSON-LD / OpenGraph / Twitter Cards)
+  // Dynamic SEO Injection (Canonical URLs, Robots, Meta Titles/Descriptions, OpenGraph, Twitter Cards & Schema.org JSON-LD)
   useEffect(() => {
     if (typeof document === 'undefined') return;
 
-    let title = 'DBUY Store – Premium Lifestyle, Tech & Fitness Essentials';
-    let description = 'Discover top-tier curated smart tech, fitness wear, hydration bottles, and everyday carry gear designed to elevate your daily routine.';
-    let canonicalUrl = window.location.origin + window.location.pathname;
-    let schemaData: any = null;
+    const isKa = language === 'ka';
+    const homeSpec = STATIC_PAGE_SEO.home;
+    let title = isKa ? homeSpec.titleKa : homeSpec.titleEn;
+    let description = isKa ? homeSpec.descKa : homeSpec.descEn;
+    let canonicalUrl = `${CANONICAL_ORIGIN}/`;
+    let robots = 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
+    let ogType: 'website' | 'product' = 'website';
+    let ogImage: string | null = `${CANONICAL_ORIGIN}/og-image.png`;
+    let schemaData: Record<string, any> | null = null;
 
-    // Helper functions for updating tags
-    const updateMeta = (attr: string, value: string, content: string) => {
+    const updateMeta = (attr: 'name' | 'property', value: string, content: string) => {
       let el = document.querySelector(`meta[${attr}="${value}"]`);
       if (!el) {
         el = document.createElement('meta');
@@ -139,6 +174,11 @@ const MainLayout: React.FC = () => {
         document.head.appendChild(el);
       }
       el.setAttribute('content', content);
+    };
+
+    const removeMeta = (attr: 'name' | 'property', value: string) => {
+      const el = document.querySelector(`meta[${attr}="${value}"]`);
+      if (el) el.remove();
     };
 
     const updateCanonical = (href: string) => {
@@ -151,219 +191,181 @@ const MainLayout: React.FC = () => {
       el.setAttribute('href', href);
     };
 
-    const updateJsonLd = (data: any) => {
-      let el = document.getElementById('seo-jsonld') as HTMLScriptElement;
-      if (!el) {
-        el = document.createElement('script');
-        el.id = 'seo-jsonld';
-        el.type = 'application/ld+json';
+    const updateJsonLd = (data: Record<string, any> | null) => {
+      const existing = document.getElementById('seo-jsonld') as HTMLScriptElement | null;
+      if (!data) {
+        if (existing) existing.remove();
+        return;
+      }
+      const el = existing || document.createElement('script');
+      el.id = 'seo-jsonld';
+      el.type = 'application/ld+json';
+      el.textContent = JSON.stringify(data);
+      if (!existing) {
         document.head.appendChild(el);
       }
-      el.textContent = JSON.stringify(data, null, 2);
     };
 
-    // Determine values based on current page and selected category
-    if (currentPage === 'home' || currentPage === 'category') {
-      if (selectedCategory && selectedCategory !== 'all') {
-        const categoryLabelsEn: Record<string, string> = {
-          tech: 'Smart Tech Accessories',
-          fitness: 'Fitness & Active Hydration',
-          everyday: 'Everyday Carry Essentials',
-          accessories: 'Premium Accessories',
-          deals: 'Sales & Special Offers',
-          sales: 'Sales & Special Offers',
-          drinkware: 'Smart Hydration & Bottles',
-          gaming: 'Pro Gaming & Gear',
-          wearables: 'Smart Wearables & Health Trackers',
-          supplements: 'Health & Wellness Supplements',
-          security: 'Dash Cams & Road Security',
-          audio: 'Studio & Premium Audio Equipment',
-        };
+    if (currentPage === 'product') {
+      const lowerActive = String(activeProductId || '').toLowerCase();
+      const prod = activeProductId
+        ? products.find((p) => {
+            const customSlug = getStoredCustomSlug(p);
+            return (
+              p.id === activeProductId ||
+              customSlug === activeProductId ||
+              (customSlug && customSlug.toLowerCase() === lowerActive) ||
+              generateLegacySlug(p.title).toLowerCase() === lowerActive ||
+              generateCleanSlug(p.title).toLowerCase() === lowerActive
+            );
+          })
+        : undefined;
 
-        const categoryLabelsKa: Record<string, string> = {
-          tech: 'სმარტ ტექნიკა და აქსესუარები',
-          fitness: 'ფიტნესი და აქტიური ჰიდრატაცია',
-          everyday: 'ყოველდღიური აქსესუარები',
-          accessories: 'პრემიუმ აქსესუარები',
-          deals: 'სპეციალური შეთავაზებები',
-          drinkware: 'ჭკვიანი ჰიდრატაცია და ბოთლები',
-          gaming: 'გეიმინგ აღჭურვილობა',
-          wearables: 'ჭკვიანი სამაჯურები და ტრეკერები',
-          supplements: 'ჯანმრთელობა, კოლაგენი და ველნესი',
-          security: 'ავტო კამერები და უსაფრთხოება',
-          audio: 'სტუდიური და პრემიუმ აუდიო',
-        };
-
-        const label = language === 'ka' 
-          ? (categoryLabelsKa[selectedCategory] || selectedCategory) 
-          : (categoryLabelsEn[selectedCategory] || selectedCategory);
-
-        title = `${label} – DBUY Store Category Browse`;
-        description = language === 'ka'
-          ? `შეიძინეთ საუკეთესო ${label} კატეგორიის პროდუქტები ონლაინ DBUY Store-ში. უფასო მიწოდება 50$-ზე მეტ შეკვეთაზე!`
-          : `Shop premium ${label} products online at DBUY Store. Handpicked selection, verified global suppliers, and free shipping over $50.`;
-        
-        canonicalUrl = `${window.location.origin}/category/${selectedCategory}`;
-
-        // Collection Page Schema
-        const categoryProducts = products.filter(p => p.category === selectedCategory);
-        schemaData = {
-          '@context': 'https://schema.org',
-          '@type': 'CollectionPage',
-          'name': title,
-          'description': description,
-          'url': canonicalUrl,
-          'about': {
-            '@type': 'Thing',
-            'name': label
-          },
-          'mainEntity': {
-            '@type': 'ItemList',
-            'numberOfItems': categoryProducts.length,
-            'itemListElement': categoryProducts.map((p, idx) => ({
-              '@type': 'ListItem',
-              'position': idx + 1,
-              'url': `${window.location.origin}/product/${p.id}`,
-              'name': p.title
-            }))
-          }
-        };
-      } else {
-        // Base home schema (Online-Only Storefront without physical street address)
-        schemaData = {
-          '@context': 'https://schema.org',
-          '@type': 'OnlineStore',
-          'name': 'DBUY Store',
-          'description': description,
-          'url': window.location.origin,
-          'telephone': '+1-302-609-5594',
-          'email': 'support@dbuystore.com',
-          'priceRange': '$$',
-          'contactPoint': {
-            '@type': 'ContactPoint',
-            'telephone': '+1-302-609-5594',
-            'email': 'support@dbuystore.com',
-            'contactType': 'customer support',
-            'areaServed': 'Worldwide',
-            'hoursAvailable': {
-              '@type': 'OpeningHoursSpecification',
-              'dayOfWeek': [
-                'Monday',
-                'Tuesday',
-                'Wednesday',
-                'Thursday',
-                'Friday',
-                'Saturday',
-                'Sunday'
-              ],
-              'opens': '00:00',
-              'closes': '23:59'
-            }
-          }
-        };
-      }
-    } else if (currentPage === 'product') {
-      const prod = products.find(p => p.id === activeProductId);
       if (prod) {
-        const prodTitle = language === 'ka' ? prod.titleKa || prod.title : prod.title;
-        const prodDesc = language === 'ka' ? prod.descriptionKa || prod.description : prod.description;
-        title = `${prodTitle} – DBUY Store`;
-        description = `${prodDesc.substring(0, 150)}... Buy for $${prod.price} USD with worldwide shipping.`;
-        canonicalUrl = `${window.location.origin}/product/${prod.id}`;
+        title = buildProductMetaTitle(prod, language);
+        description = buildProductMetaDescription(prod, language);
+        canonicalUrl = getCanonicalProductUrl(prod);
+        ogType = 'product';
 
-        // Product Schema
-        schemaData = {
-          '@context': 'https://schema.org',
-          '@type': 'Product',
-          'name': prodTitle,
-          'image': window.location.origin + prod.image,
-          'description': prodDesc,
-          'sku': prod.id,
-          'offers': {
-            '@type': 'Offer',
-            'url': canonicalUrl,
-            'priceCurrency': 'USD',
-            'price': prod.price,
-            'itemCondition': 'https://schema.org/NewCondition',
-            'availability': prod.stock > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
-            'seller': {
-              '@type': 'Organization',
-              'name': 'DBUY Store'
-            }
+        const rawImages = [prod.image, ...parseImages(prod.images)].filter(Boolean);
+        const resolvedImg = rawImages.map((img) => toAbsoluteImageUrl(img)).find(Boolean) || '';
+        ogImage = resolvedImg || null;
+
+        let localReviews: Array<{
+          authorName: string;
+          rating: number;
+          comment: string;
+          title?: string;
+          datePublished?: string;
+        }> = [];
+        try {
+          const revs = reviewService.getProductReviews(prod.id, prod);
+          if (Array.isArray(revs) && revs.length > 0) {
+            localReviews = revs.map((r) => ({
+              authorName: r.userName || 'Verified Buyer',
+              rating: r.rating,
+              comment: r.comment,
+              title: r.title,
+              datePublished: r.reviewDate || r.createdAt,
+            }));
           }
-        };
+        } catch {}
+
+        schemaData = buildProductJsonLd(prod, {
+          language,
+          reviews: localReviews,
+          reviewSummary: reviewSummaries[String(prod.id)] || null,
+        });
+      } else {
+        title = isKa ? 'პროდუქტი ვერ მოიძებნა | DBUY Store' : 'Product Not Found | DBUY Store';
+        description = isKa
+          ? 'მოთხოვნილი პროდუქტი ვერ მოიძებნა DBUY Store-ში.'
+          : 'The requested product could not be found at DBUY Store.';
+        canonicalUrl = `${CANONICAL_ORIGIN}${typeof window !== 'undefined' ? window.location.pathname : '/'}`;
+        ogImage = null;
+        if (hasLoadedRemoteProducts) {
+          robots = 'noindex, nofollow';
+        }
+        schemaData = null;
       }
+    } else if (currentPage === 'category' || (currentPage === 'home' && selectedCategory && selectedCategory !== 'all')) {
+      const catMeta = getCategorySeoMeta(selectedCategory || 'all', language);
+      title = catMeta.title;
+      description = catMeta.description;
+      canonicalUrl = catMeta.canonicalUrl;
+
+      const activeCatalog = products.filter((p) => p && p.isActive !== false && !isFakeStudioProduct(p));
+      const categoryProducts =
+        !selectedCategory || selectedCategory === 'all'
+          ? activeCatalog
+          : activeCatalog.filter((p) => matchesCategory(p, selectedCategory));
+
+      schemaData = {
+        '@context': 'https://schema.org',
+        '@type': 'CollectionPage',
+        name: title,
+        description,
+        url: canonicalUrl,
+        about: {
+          '@type': 'Thing',
+          name: catMeta.categoryName,
+        },
+        mainEntity: {
+          '@type': 'ItemList',
+          numberOfItems: categoryProducts.length,
+          itemListElement: categoryProducts.slice(0, 50).map((p, idx) => ({
+            '@type': 'ListItem',
+            position: idx + 1,
+            url: getCanonicalProductUrl(p),
+            name: isKa ? (p.titleKa || p.title) : p.title,
+          })),
+        },
+      };
+    } else if (currentPage === 'home') {
+      canonicalUrl = `${CANONICAL_ORIGIN}/`;
+      schemaData = {
+        '@context': 'https://schema.org',
+        '@type': 'WebSite',
+        '@id': `${CANONICAL_ORIGIN}/#website`,
+        name: 'DBUY Store',
+        url: `${CANONICAL_ORIGIN}/`,
+        potentialAction: {
+          '@type': 'SearchAction',
+          target: `${CANONICAL_ORIGIN}/category/all?q={search_term_string}`,
+          'query-input': 'required name=search_term_string',
+        },
+      };
     } else {
-      const pageTitlesEn: Record<string, string> = {
-        about: 'About Us',
-        contact: 'Contact Support',
-        terms: 'Terms and Conditions',
-        'terms-and-conditions': 'Terms and Conditions',
-        'refund-policy': 'Refund & Return Policy',
-        'shipping-policy': 'Shipping Policy',
-        shipping: 'Shipping Policy',
-        'privacy-policy': 'Privacy Policy',
-        guarantee: '7-Day Replacement Guarantee',
-        returns: 'Refund & Return Policy',
-        privacy: 'Privacy Policy',
-        'my-orders': 'My Placed Orders',
-        deliveries: 'Verified Live Customer Deliveries',
-        campaigns: 'Tbilisi Ad Campaigns',
-        'promo-video': '9:16 Promo Video',
-        'auth-callback': 'Google Authentication',
-        bio: 'Instagram Shop · @dbuy.store',
-      };
-
-      const pageTitlesKa: Record<string, string> = {
-        about: 'ჩვენ შესახებ',
-        contact: 'დაგვიკავშირდით',
-        terms: 'წესები და პირობები',
-        'terms-and-conditions': 'წესები და პირობები',
-        'refund-policy': 'დაბრუნების და თანხის უკან გაცემის პოლიტიკა',
-        'shipping-policy': 'მიწოდების პოლიტიკა',
-        shipping: 'მიწოდების პოლიტიკა',
-        'privacy-policy': 'კონფიდენციალურობის პოლიტიკა',
-        guarantee: '7-დღიანი ჩანაცვლების გარანტია',
-        returns: 'დაბრუნების წესები',
-        privacy: 'კონფიდენციალურობის პოლიტიკა',
-        'my-orders': 'ჩემი შეკვეთები',
-        deliveries: 'ვერიფიცირებული მიწოდებები',
-        campaigns: 'თბილისის სარეკლამო კამპანიები',
-        'promo-video': '9:16 სარეკლამო ვიდეო',
-        'auth-callback': 'Google ავტორიზაცია',
-        bio: 'Instagram მაღაზია · @dbuy.store',
-      };
-
-      const pageTitle = language === 'ka' 
-        ? (pageTitlesKa[currentPage] || currentPage) 
-        : (pageTitlesEn[currentPage] || currentPage);
-
-      title = `${pageTitle} – DBUY Store`;
-      canonicalUrl = `${window.location.origin}/${currentPage}`;
+      const spec = STATIC_PAGE_SEO[currentPage];
+      if (spec) {
+        title = isKa ? spec.titleKa : spec.titleEn;
+        description = isKa ? spec.descKa : spec.descEn;
+        canonicalUrl = `${CANONICAL_ORIGIN}${spec.canonicalPath}`;
+        robots = spec.indexable
+          ? 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1'
+          : 'noindex, nofollow';
+        schemaData = spec.indexable
+          ? {
+              '@context': 'https://schema.org',
+              '@type': 'WebPage',
+              name: title,
+              description,
+              url: canonicalUrl,
+            }
+          : null;
+      } else {
+        canonicalUrl = `${CANONICAL_ORIGIN}${typeof window !== 'undefined' ? window.location.pathname : '/'}`;
+        robots = 'noindex, nofollow';
+        schemaData = null;
+      }
     }
 
-    // Apply values to elements
     document.title = title;
     updateMeta('name', 'description', description);
+    updateMeta('name', 'robots', robots);
+    updateMeta('name', 'googlebot', robots);
     updateCanonical(canonicalUrl);
 
-    // OpenGraph Social Share Card Elements
     updateMeta('property', 'og:title', title);
     updateMeta('property', 'og:description', description);
     updateMeta('property', 'og:url', canonicalUrl);
-    updateMeta('property', 'og:type', currentPage === 'product' ? 'product' : 'website');
+    updateMeta('property', 'og:type', ogType);
     updateMeta('property', 'og:site_name', 'DBUY Store');
 
-    // Twitter Card Elements
     updateMeta('name', 'twitter:card', 'summary_large_image');
     updateMeta('name', 'twitter:title', title);
     updateMeta('name', 'twitter:description', description);
 
-    // Schema.org structured JSON-LD Injection
-    if (schemaData) {
-      updateJsonLd(schemaData);
+    if (ogImage) {
+      updateMeta('property', 'og:image', ogImage);
+      updateMeta('name', 'twitter:image', ogImage);
+    } else {
+      removeMeta('property', 'og:image');
+      removeMeta('name', 'twitter:image');
     }
-  }, [currentPage, selectedCategory, products, activeProductId, language]);
+
+    updateJsonLd(schemaData);
+  }, [currentPage, selectedCategory, products, hasLoadedRemoteProducts, activeProductId, language, reviewSummaries, seoReviewsRevision]);
 
   return (
     <div className="min-h-dvh w-full max-w-full overflow-x-hidden flex flex-col bg-[#F7F8FA] dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans selection:bg-blue-600 selection:text-white antialiased">

@@ -384,14 +384,14 @@ export const VerifiedDeliveriesPage: React.FC = () => {
             </h3>
             <p className="text-xs text-slate-300 leading-relaxed">
               {language === 'ka' 
-                ? 'ჩვენი მაღაზია ინტეგრირებულია საერთაშორისო PayPal და უსაფრთხო საკრედიტო ბარათების ქსელებთან (Visa/Mastercard). ეს ნიშნავს, რომ ნებისმიერი გაუგებრობის შემთხვევაში, თქვენ დაცული ხართ მყიდველთა ოფიციალური დაცვის პოლიტიკით და შეგიძლიათ მარტივად მოითხოვოთ თანხის უკან დაბრუნება.' 
-                : 'Every payment made on DBUY is routed through highly vetted, standard merchant networks including PayPal and PCI-compliant credit card gateways. You enjoy standard buyer protections, ensuring your funds are 100% secure.'}
+                ? 'DBUY-ზე თითოეული გადახდა მუშავდება PayPal-ისა და Google Pay-ის დაშიფრული გადახდის სისტემებით, 256-ბიტიანი SSL დაცვით, საერთაშორისო მიწოდებითა და მყიდველის დაცვით.' 
+                : 'Every payment on DBUY is processed through encrypted checkout via PayPal and Google Pay with 256-bit SSL encryption, worldwide shipping, and buyer protection.'}
             </p>
           </div>
           <div className="flex flex-wrap justify-center gap-2">
-            <span className="px-3.5 py-1.5 bg-slate-800 text-slate-200 text-[10px] font-bold rounded-lg border border-slate-700 font-mono">VISA Secure</span>
-            <span className="px-3.5 py-1.5 bg-slate-800 text-slate-200 text-[10px] font-bold rounded-lg border border-slate-700 font-mono">Mastercard ID Check</span>
-            <span className="px-3.5 py-1.5 bg-slate-800 text-slate-200 text-[10px] font-bold rounded-lg border border-slate-700 font-mono">PayPal Verified</span>
+            <span className="px-3.5 py-1.5 bg-slate-800 text-slate-200 text-[10px] font-bold rounded-lg border border-slate-700 font-mono">256-Bit SSL</span>
+            <span className="px-3.5 py-1.5 bg-slate-800 text-slate-200 text-[10px] font-bold rounded-lg border border-slate-700 font-mono">Google Pay</span>
+            <span className="px-3.5 py-1.5 bg-slate-800 text-slate-200 text-[10px] font-bold rounded-lg border border-slate-700 font-mono">PayPal Protected</span>
           </div>
         </div>
 

@@ -22,22 +22,21 @@ export function generateProductFeatures(
     const sentences = desc
       .split(/(?<=[.!?])\s+/)
       .map(s => s.replace(/^[\s*•\-–—►✔✓\d.)]+/, '').trim())
-      .filter(s => s.length >= 12 && s.length <= 100 && !s.toLowerCase().startsWith('http'));
+      .filter(s => s.length >= 12 && s.length <= 120 && !s.toLowerCase().startsWith('http'));
 
-    if (sentences.length >= 4) {
-      const emojis = ['⭐', '🚀', '🛡️', '✨'];
-      return sentences.slice(0, 4).map((s, idx) => {
+    if (sentences.length > 0) {
+      return sentences.slice(0, 4).map((s) => {
         const clean = s.replace(/[.]+$/, '');
-        return `${emojis[idx % emojis.length]} ${clean.charAt(0).toUpperCase() + clean.slice(1)}`;
+        return `${clean.charAt(0).toUpperCase() + clean.slice(1)}`;
       });
     }
   }
 
-  // 2. Domain-specific rule matching for popular gadget/e-commerce categories
+  // 2. Domain-specific rule matching using strict word boundaries so unrelated items (e.g. handbags, ceramics) never get gadget specs
   const feats: string[] = [];
 
   // Dash cam / Car Black Box
-  if (combined.includes('black box') || combined.includes('dash cam') || combined.includes('car camera') || combined.includes('double lens') || combined.includes('170')) {
+  if (/\b(?:black\s*box|dash\s*cam|car\s*camera|double\s*lens)\b/i.test(combined)) {
     if (isKa) {
       feats.push('170° ფართოკუთხიანი ორმაგი ლინზა (Front & Interior)');
       feats.push('Full HD 1080P მკაფიო ღამის ხედვა (Night Vision)');
@@ -52,219 +51,159 @@ export function generateProductFeatures(
     return feats;
   }
 
-  // Smart Bands / Fitness Trackers / Hume Band / Apple Watch / Smartwatch
-  if (combined.includes('band') || combined.includes('watch') || combined.includes('fitness tracker') || combined.includes('heart rate') || combined.includes('hume')) {
+  // Smart Bands / Biometric Fitness Trackers (never ordinary hair bands or fashion watches)
+  if (/\b(?:smart\s*watch|smartwatch|fitness\s*tracker|heart\s*rate|hume\s*band|whoop|garmin|fitbit|biometric\s*tracker)\b/i.test(combined)) {
     if (isKa) {
       feats.push('გულისცემის, ჟანგბადის (SpO2) & ძილის ზუსტი მონიტორინგი');
       feats.push('100+ სპორტული რეჟიმი & აქტივობის ავტომატური აღრიცხვა');
-      feats.push('წყალგაუმტარი 5ATM კორპუსი & ულტრა-მსუბუქი დიზაინი');
-      feats.push('14-დღემდე ელემენტის მუშაობის ხანგრძლივობა (Fast Charge)');
+      feats.push('წყალგაუმტარი კორპუსი & ულტრა-მსუბუქი დიზაინი');
+      feats.push('ხანგრძლივი ელემენტის მუშაობა სწრაფი დამუხტვით');
     } else {
-      feats.push('Continuous Heart Rate, SpO2 & deep sleep tracking');
-      feats.push('100+ active workout & fitness sport tracking modes');
-      feats.push('5ATM waterproof rated with ultra-lightweight comfort strap');
-      feats.push('Up to 14 days ultra-long battery life with fast magnetic charging');
+      feats.push('Continuous heart rate, SpO2 & sleep tracking');
+      feats.push('Multi-sport workout & daily activity tracking modes');
+      feats.push('Water-resistant build with lightweight comfort strap');
+      feats.push('Long-lasting rechargeable battery with magnetic charging');
     }
     return feats;
   }
 
-  // Microphones / Audio gear / PodMic / Rode
-  if (combined.includes('mic') || combined.includes('audio') || combined.includes('podmic') || combined.includes('sound') || combined.includes('rode')) {
+  // Microphones / Audio gear / PodMic / Rode (strictly whole words, never "ergonomic"/"ceramic")
+  if (/\b(?:microphone|podmic|rode\b|condenser\s*mic|lavalier|xlr)\b/i.test(combined)) {
     if (isKa) {
-      feats.push('სტუდიური ხარისხის 24-Bit/96kHz ხმის ჩაწერა');
-      feats.push('ჩაშენებული Pop-ფილტრი & ვიბრაციის საწინააღმდეგო სამაგრი');
-      feats.push('USB-C & XLR ორმაგი თავსებადობა (Plug & Play)');
-      feats.push('One-Touch Mute ღილაკი LED ინდიკატორით');
+      feats.push('სტუდიური ხარისხის სუფთა ხმის ჩაწერა');
+      feats.push('ჩაშენებული Pop-ფილტრი და დაბალი ხმაურის კონსტრუქცია');
+      feats.push('სტაბილური თავსებადობა კომპიუტერებთან და მიქშერებთან');
+      feats.push('მარტივი კონტროლი და პრაქტიკული მონტაჟი');
     } else {
-      feats.push('Studio-grade 24-Bit/96kHz ultra-low noise audio capture');
-      feats.push('Built-in internal pop filter & anti-vibration shock mount');
-      feats.push('Dual USB-C & XLR connectivity for PC, Mac, and mixers');
-      feats.push('One-touch tap-to-mute with instant LED status indicator');
+      feats.push('Studio-grade low-noise vocal & audio capture');
+      feats.push('Integrated acoustic pop filtering & vibration isolation');
+      feats.push('Versatile connectivity for computers & audio interfaces');
+      feats.push('Intuitive on-body controls with durable metal housing');
     }
     return feats;
   }
 
   // Car Phone Holder / MagSafe Mount
-  if (combined.includes('phone holder') || combined.includes('magsafe') || combined.includes('car mount') || combined.includes('holder') || combined.includes('andery')) {
+  if (/\b(?:phone\s*holder|magsafe|car\s*mount)\b/i.test(combined)) {
     if (isKa) {
-      feats.push('ძლიერი N52 მაგნიტური ფიქსაცია (78+ LBS ძალა)');
-      feats.push('MagSafe & უნივერსალური სმარტფონების სრული თავსებადობა');
-      feats.push('360° თავისუფლად ბრუნვადი მეტალის მექანიზმი');
-      feats.push('სტაბილური დაცვა უსწორმასწორო გზებზე & ვიბრაციის გარეშე');
+      feats.push('ძლიერი მაგნიტური ფიქსაცია უსწორმასწორო გზებზე');
+      feats.push('MagSafe & სმარტფონებთან სტაბილური თავსებადობა');
+      feats.push('360° რეგულირებადი ხედვის კუთხე');
+      feats.push('მტკიცე სამაგრი ვიბრაციის გარეშე');
     } else {
-      feats.push('Ultra-strong N52 magnetic grip rated for 78+ LBS hold');
-      feats.push('Full official MagSafe & all smartphone case compatibility');
-      feats.push('360-degree precision ball joint for optimal viewing angles');
-      feats.push('Bumpy road stabilization with zero vibration or slippage');
+      feats.push('Strong magnetic grip designed for secure mounting');
+      feats.push('Compatible with MagSafe & modern smartphones');
+      feats.push('360-degree adjustable viewing angles');
+      feats.push('Stable anti-vibration mount for everyday driving');
     }
     return feats;
   }
 
   // Keyboards / Mechanical Keyboards
-  if (combined.includes('keyboard') || combined.includes('keychron') || combined.includes('switch') || combined.includes('typing')) {
+  if (/\b(?:keyboard|keychron|keycaps|mechanical\s+switch)\b/i.test(combined)) {
     if (isKa) {
-      feats.push('მაღალი სიზუსტის მექანიკური სვიჩები (Pre-lubed)');
-      feats.push('RGB განათება მორგებადი ეფექტებით & ცხელი კლავიშებით');
-      feats.push('Bluetooth 5.1 & USB-C უსადენო/სადენიანი რეჟიმი');
-      feats.push('Mac, Windows, iOS & Android სრული თავსებადობა');
+      feats.push('ზუსტი მექანიკური კლავიშები კომფორტული ბეჭდვისთვის');
+      feats.push('რეგულირებადი განათება და კომპაქტური განლაგება');
+      feats.push('სტაბილური სადენიანი და უსადენო კავშირი');
+      feats.push('Mac, Windows და მობილურ მოწყობილობებთან თავსებადობა');
     } else {
-      feats.push('Pre-lubricated high-precision tactile mechanical switches');
-      feats.push('Dynamic per-key RGB backlighting with custom macro effects');
-      feats.push('Tri-mode connectivity: Bluetooth 5.1, 2.4GHz & USB-C wired');
-      feats.push('Universal layout support for macOS, Windows, iOS, and Android');
+      feats.push('Responsive tactile keys engineered for comfortable typing');
+      feats.push('Customizable backlighting in a clean desktop layout');
+      feats.push('Reliable wired and wireless connectivity options');
+      feats.push('Broad compatibility with macOS, Windows, and mobile devices');
     }
     return feats;
   }
 
   // Water bottles / Insulated Flasks
-  if (combined.includes('bottle') || combined.includes('flask') || combined.includes('thermos') || combined.includes('hydration') || combined.includes('insulated')) {
+  if (/\b(?:water\s*bottle|thermos|hydration\s*flask|insulated\s*(?:bottle|flask|tumbler))\b/i.test(combined)) {
     if (isKa) {
-      feats.push('რეალური ტემპერატურის ჭკვიანი LED სენსორული ეკრანი');
-      feats.push('24 საათი ცივი / 12 საათი ცხელი იზოლაცია');
-      feats.push('BPA-Free 304 სამედიცინო უჟანგავი ფოლადი');
-      feats.push('100% ჰერმეტული სილიკონის საცობი გაჟონვის გარეშე');
+      feats.push('ორმაგი ვაკუუმ-იზოლაცია სასმელის ტემპერატურის შესანარჩუნებლად');
+      feats.push('BPA-Free უჟანგავი ფოლადის შიდა კორპუსი');
+      feats.push('ჰერმეტული სახურავი გაჟონვისაგან დასაცავად');
+      feats.push('კომფორტული ყოველდღიური ტარებისა და სპორტისთვის');
     } else {
-      feats.push('Real-time LCD touch temperature display on smart cap');
-      feats.push('Double-walled vacuum insulation: 24h cold / 12h hot');
-      feats.push('Food-grade 304 BPA-Free stainless steel interior');
-      feats.push('100% leakproof silicone seal ring with easy-carry loop');
+      feats.push('Double-walled vacuum insulation to maintain drink temperature');
+      feats.push('BPA-free stainless steel interior built for daily hydration');
+      feats.push('Leak-resistant lid seal for travel, work, or gym bags');
+      feats.push('Durable reusable construction sized for everyday carry');
     }
     return feats;
   }
 
-  // Flashlight / EDC Tool / Tactical Gear
-  if (combined.includes('flashlight') || combined.includes('light') || combined.includes('lumens') || combined.includes('torch') || combined.includes('edc')) {
+  // Flashlight / Torch (never match "lightweight")
+  if (/\b(?:flashlight|torch|lumens|headlamp|spotlight)\b/i.test(combined)) {
     if (isKa) {
-      feats.push('სუპერ მძლავრი Turbo სინათლის სხივი (2000+ Lumens)');
-      feats.push('IPX8 უმაღლესი წყალგაუმტარობა & გამძლე ალუმინის კორპუსი');
-      feats.push('მაგნიტური ძირი ხელების გარეშე სამუშაოდ');
-      feats.push('USB-C სწრაფი დამუხტვა & ხანგრძლივი მუშაობის რეჟიმი');
+      feats.push('მძლავრი განათების სხივი ფართო და შორი ხედვისთვის');
+      feats.push('წყალგამძლე და მტკიცე მეტალის კორპუსი');
+      feats.push('კომპაქტური ზომა მოსახერხებელი ტარებისთვის');
+      feats.push('მრავალჯერადი დამუხტვა და ხანგრძლივი მუშაობა');
     } else {
-      feats.push('Ultra-bright 2000+ Lumens turbo beam with long range focus');
-      feats.push('IPX8 waterproof submersible rating with aero-grade alloy shell');
-      feats.push('Strong magnetic tailcap for hands-free convenience');
-      feats.push('Fast USB-C rechargeable battery with battery level indicator');
+      feats.push('High-output beam engineered for clear visibility');
+      feats.push('Weather-resistant durable alloy housing');
+      feats.push('Compact portable size for everyday or outdoor carry');
+      feats.push('Convenient rechargeable power with multi-mode output');
     }
     return feats;
   }
 
-  // Bags / Sleeves / Organizers
-  if (combined.includes('bag') || combined.includes('sleeve') || combined.includes('case') || combined.includes('organizer') || combined.includes('pouch') || combined.includes('backpack')) {
+  // Electronics / Tech Organizer Bags ONLY (never trigger on handbags, purses, totes, or general bags)
+  if (
+    /\b(?:sleeve|organizer|backpack|pouch|carrying\s*case)\b/i.test(combined) &&
+    /\b(?:laptop|macbook|notebook|cable|charger|gadget|electronics|tablet|ipad|camera)\b/i.test(combined)
+  ) {
     if (isKa) {
-      feats.push('წყალგაუმტარი პრემიუმ მასალა & დამცავი რბილი შიგთავსი');
-      feats.push('მრავალფუნქციური განყოფილებები აქსესუარებისა და კაბელებისთვის');
-      feats.push('გამძლე YKK ელვა-შესაკრავი & კომფორტული სახელური');
-      feats.push('დარტყმაგამძლე 360° კუთხეების დაცვა გაჯეტებისთვის');
+      feats.push('წყალგამძლე გარე ფენა და რბილი შიდა დაცვა');
+      feats.push('მოწესრიგებული განყოფილებები კაბელებისა და მოწყობილობებისთვის');
+      feats.push('მტკიცე ელვა-შესაკრავი და კომფორტული სატარებელი სახელური');
+      feats.push('დამცავი შიდა ბალიშები ნაკაწრებისა და დარტყმისგან');
     } else {
-      feats.push('Water-resistant premium weatherproof exterior fabric');
-      feats.push('Multi-compartment organizer for cables, chargers & gadgets');
-      feats.push('Heavy-duty reinforced YKK metal zippers and stitching');
-      feats.push('360° padded shockproof edge protection for electronics');
+      feats.push('Protective padded interior helps shield devices from bumps');
+      feats.push('Dedicated compartments keep tech accessories neatly stored');
+      feats.push('Smooth zipper closure and travel-friendly carry profile');
+      feats.push('Durable exterior fabric built for commuting and travel');
     }
     return feats;
   }
 
-  // Headphones / Earbuds / Speakers
-  if (combined.includes('headphone') || combined.includes('earbud') || combined.includes('earphone') || combined.includes('speaker') || combined.includes('tws') || combined.includes('anc')) {
+  // Headphones / Earbuds / Speakers (strict whole-word checks, never "performance"/"balance")
+  if (/\b(?:headphones?|earbuds?|earphones?|bluetooth\s*speaker|tws)\b/i.test(combined)) {
     if (isKa) {
-      feats.push('აქტიური ხმაურის ჩახშობა (Hybrid Active Noise Cancelling)');
-      feats.push('Hi-Res აუდიო დრაივერები & ღრმა ბასის ჟღერადობა');
-      feats.push('40+ საათამდე ავტონომიური მუშაობის დრო სწრაფი დამუხტვით');
-      feats.push('Bluetooth 5.3 სტაბილური კავშირი & მიკროფონი ზარებისთვის');
+      feats.push('მკაფიო აკუსტიკური ჟღერადობა და დაბალანსებული ბასი');
+      feats.push('კომფორტული ერგონომიული დიზაინი ხანგრძლივი მოსმენისთვის');
+      feats.push('სტაბილური უსადენო კავშირი და ჩაშენებული მიკროფონი');
+      feats.push('პორტატული კონსტრუქცია და საიმედო ავტონომიური მუშაობა');
     } else {
-      feats.push('Hybrid Active Noise Cancellation (ANC) with transparency mode');
-      feats.push('Custom Hi-Res 40mm dynamic drivers with rich acoustic bass');
-      feats.push('Up to 40+ hours playtime with quick 10-minute USB-C charge');
-      feats.push('Bluetooth 5.3 multipoint connection & crystal-clear call mics');
+      feats.push('Balanced acoustic tuning for music, calls, and media');
+      feats.push('Ergonomic lightweight fit built for extended listening');
+      feats.push('Stable wireless pairing with integrated microphone support');
+      feats.push('Portable design with dependable battery life');
     }
     return feats;
   }
 
-  // Power Banks / Chargers / Wireless charging
-  if (combined.includes('power bank') || combined.includes('charger') || combined.includes('charging') || combined.includes('battery') || combined.includes('mah') || combined.includes('watt') || combined.includes('pd')) {
+  // Power Banks / Chargers (strict whole-word checks, never "update")
+  if (/\b(?:power\s*bank|fast\s*charger|wireless\s*charger|charging\s*station|battery\s*pack)\b/i.test(combined)) {
     if (isKa) {
-      feats.push('მაღალი სიჩქარის სწრაფი დამუხტვა (PD 3.0 & QC 4.0)');
-      feats.push('დიდი ტევადობის უსაფრთხო ლითიუმ-პოლიმერული ელემენტი');
-      feats.push('მრავალდონიანი დაცვა გადახურებისა და მოკლე ჩართვისგან');
-      feats.push('უნივერსალური თავსებადობა iPhone, Samsung & ლეპტოპებთან');
+      feats.push('სწრაფი და სტაბილური დამუხტვა ყოველდღიური მოწყობილობებისთვის');
+      feats.push('ჩაშენებული დაცვა გადახურებისა და გადატვირთვისგან');
+      feats.push('კომპაქტური კორპუსი მოგზაურობისა და ჩანთისთვის');
+      feats.push('თავსებადია თანამედროვე სმარტფონებთან და აქსესუარებთან');
     } else {
-      feats.push('High-speed Fast Power Delivery (PD 3.0 & QC 4.0 compatible)');
-      feats.push('High-capacity grade-A safe lithium polymer battery cell');
-      feats.push('Multi-protect safety system against overheating & surge');
-      feats.push('Universal fast charge for iPhone, Galaxy, iPad & laptops');
+      feats.push('Efficient fast charging output for compatible devices');
+      feats.push('Built-in safeguards against overcharging & overheating');
+      feats.push('Compact travel-ready form factor');
+      feats.push('Broad compatibility with modern USB-powered electronics');
     }
     return feats;
   }
 
-  // 3. Fallback dynamically generated based on Category & Specs
-  const cat = prod.category || 'tech';
-  if (cat === 'tech') {
-    if (isKa) {
-      return [
-        'პრემიუმ ხარისხის კომპონენტები და ერგონომიული დიზაინი',
-        'სწრაფი და სტაბილური Plug & Play თავსებადობა',
-        'ენერგოეფექტური მუშაობა და გამძლე კონსტრუქცია',
-        '100% ხარისხის გარანტია და სწრაფი მიწოდება'
-      ];
-    }
-    return [
-      'Engineered with premium performance components',
-      'Instant Plug & Play compatibility with modern devices',
-      'High-durability ergonomic build designed for daily use',
-      'Full manufacturer warranty & satisfaction guarantee'
-    ];
-  }
-
-  if (cat === 'fitness') {
-    if (isKa) {
-      return [
-        'ეკოლოგიურად სუფთა და უსაფრთხო BPA-Free მასალები',
-        'აქტიური ვარჯიშისა და ყოველდღიური გამოყენებისთვის',
-        'დარტყმაგამძლე და წყალგაუმტარი კონსტრუქცია',
-        'კომფორტული და მსუბუქი პორტატული ფორმა'
-      ];
-    }
-    return [
-      'Certified BPA-Free & eco-friendly safe materials',
-      'Engineered for intense workouts and everyday fitness',
-      'Impact-resistant & weatherproof high-grade construction',
-      'Ergonomic lightweight design for maximum mobility'
-    ];
-  }
-
-  if (cat === 'accessories') {
-    if (isKa) {
-      return [
-        'ზუსტი ზომები და თანამედროვე მინიმალისტური სტილი',
-        'ნაკაწრებისა და ცვეთისგან საიმედო დაცვა',
-        'პრემიუმ შეხების მასალები და ხანგრძლივი გამძლეობა',
-        'თავსებადია უმეტეს თანამედროვე მოდელებთან'
-      ];
-    }
-    return [
-      'Precision-engineered sleek minimalist modern finish',
-      'Enhanced surface protection against scratches and drops',
-      'Premium tactile feel with long-lasting daily durability',
-      'Universal compatibility tailored for modern essentials'
-    ];
-  }
-
-  // Everyday
+  // 3. Minimal non-fabricating fallback derived strictly from product title (never claim unverified certifications/materials)
+  const cleanTitle = title.replace(/\s+/g, ' ').trim();
   if (isKa) {
-    return [
-      'უმაღლესი ხარისხის პრემიუმ მასალები',
-      'კომფორტული და პრაქტიკული ყოველდღიური გამოყენება',
-      'გამოცდილი გამძლეობა და ელეგანტური სტილი',
-      'სრული საგარანტიო მომსახურება & სწრაფი გზავნილი'
-    ];
+    return cleanTitle ? [cleanTitle] : [];
   }
-
-  return [
-    'Crafted with high-grade durable premium materials',
-    'Designed for maximum daily comfort and convenience',
-    'Rigorously tested for reliability and long lifespan',
-    'Backed by full warranty coverage & speedy shipping'
-  ];
+  return cleanTitle ? [cleanTitle] : [];
 }
 
 /**

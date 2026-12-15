@@ -1,10 +1,11 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { useStore, generateProductSlug } from '../context/StoreContext';
+import { useStore } from '../context/StoreContext';
 import { GeminiChat } from './GeminiChat';
 import { smartApiFetch } from '../lib/api';
 import { Product, Order, BillboardSlide, LogoOptionId, ProductVideo, ProductVariant, ExtractedProductReview } from '../types';
 import { generateProductFeatures, isGeorgianText } from '../utils/productFeatures';
 import { generateProductAdCopy } from '../utils/adCopyGenerator';
+import { generateCleanSlug, getCanonicalProductPath, getStoredCustomSlug } from '../utils/seo';
 import { saveImageBackupIDB } from '../utils/imageStorage';
 import { CachedImage } from './CachedImage';
 import { AdminAnalytics } from './AdminAnalytics';
@@ -587,35 +588,38 @@ export const AdminDashboard: React.FC = () => {
     ratingSummary: { amazonRating?: number; amazonReviewsCount?: number },
     reviewStats: { totalCount: number; averageRating: number }
   ) => {
-    const nextAmazonRating =
-      typeof ratingSummary.amazonRating === 'number' && ratingSummary.amazonRating > 0
+    const hasLegacyAmazonSummary =
+      (typeof prod.amazonRating === 'number' && prod.amazonRating > 0) ||
+      (typeof prod.amazonReviewsCount === 'number' && prod.amazonReviewsCount > 0);
+
+    const nextAmazonRating = hasLegacyAmazonSummary
+      ? typeof ratingSummary.amazonRating === 'number' && ratingSummary.amazonRating > 0
         ? Math.round(ratingSummary.amazonRating * 10) / 10
         : typeof prod.amazonRating === 'number' && prod.amazonRating > 0
         ? Math.round(prod.amazonRating * 10) / 10
-        : undefined;
+        : undefined
+      : undefined;
 
-    const existingAmazonCount =
-      typeof prod.amazonReviewsCount === 'number' && prod.amazonReviewsCount > 0
-        ? prod.amazonReviewsCount
-        : 0;
-    const incomingAmazonCount =
-      typeof ratingSummary.amazonReviewsCount === 'number' && ratingSummary.amazonReviewsCount > 0
-        ? ratingSummary.amazonReviewsCount
-        : 0;
-    const nextAmazonCount = Math.max(incomingAmazonCount, existingAmazonCount, reviewStats.totalCount);
+    const existingAmazonCount = hasLegacyAmazonSummary && typeof prod.amazonReviewsCount === 'number' && prod.amazonReviewsCount > 0
+      ? prod.amazonReviewsCount
+      : 0;
+    const incomingAmazonCount = hasLegacyAmazonSummary && typeof ratingSummary.amazonReviewsCount === 'number' && ratingSummary.amazonReviewsCount > 0
+      ? ratingSummary.amazonReviewsCount
+      : 0;
+    const nextAmazonCount = hasLegacyAmazonSummary
+      ? Math.max(incomingAmazonCount, existingAmazonCount, reviewStats.totalCount)
+      : 0;
 
     const nextRating =
       typeof nextAmazonRating === 'number'
         ? nextAmazonRating
         : reviewStats.totalCount > 0 && reviewStats.averageRating > 0
         ? Math.round(reviewStats.averageRating * 10) / 10
-        : Number(prod.rating) || 0;
+        : 0;
 
-    const nextReviewsCount = Math.max(
-      nextAmazonCount,
-      reviewStats.totalCount,
-      Number(prod.reviewsCount) || 0
-    );
+    const nextReviewsCount = hasLegacyAmazonSummary
+      ? Math.max(nextAmazonCount, reviewStats.totalCount, Number(prod.reviewsCount) || 0)
+      : reviewStats.totalCount;
 
     const metaPatch: Record<string, any> = {
       ...(prod.metadata && typeof prod.metadata === 'object' ? prod.metadata : {}),
@@ -691,6 +695,7 @@ export const AdminDashboard: React.FC = () => {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             url: resolvedAmazon.amazonUrl,
+            reviewsOnly: true,
           }),
         });
 
@@ -847,11 +852,12 @@ export const AdminDashboard: React.FC = () => {
                   url: normalizedAmazonUrl || 'https://www.amazon.com/dp/B000000000',
                   html: compactReviewSection,
                   reviewSectionHtml: compactReviewSection,
+                  reviewsOnly: true,
                 }),
               });
               const apiData: any = await apiRes.json().catch(() => ({}));
               if (Array.isArray(apiData?.data?.reviews) && apiData.data.reviews.length > 0) {
-                extractedReviews = apiData.data.reviews;
+                extractedReviews = apiData.data.reviews.slice(0, 10);
               }
               if (!extractedRatingSummary.amazonRating && typeof apiData?.data?.amazonRating === 'number') {
                 extractedRatingSummary.amazonRating = apiData.data.amazonRating;
@@ -913,7 +919,9 @@ export const AdminDashboard: React.FC = () => {
         }
       }
 
-      // Persist extracted reviews and/or overall Amazon rating & count strictly to this specific product ID
+      extractedReviews = extractedReviews.slice(0, 10);
+
+      // Persist extracted reviews strictly to this specific product ID (capped at 10)
       const stats = await reviewService.saveImportedReviewsWithStats(
         importReviewsProduct.id,
         extractedReviews,
@@ -922,8 +930,11 @@ export const AdminDashboard: React.FC = () => {
 
       await syncImportedRatingToProduct(importReviewsProduct, extractedRatingSummary, stats);
 
+      const hasLegacyAmazon =
+        (typeof importReviewsProduct.amazonRating === 'number' && importReviewsProduct.amazonRating > 0) ||
+        (typeof importReviewsProduct.amazonReviewsCount === 'number' && importReviewsProduct.amazonReviewsCount > 0);
       const displayAvgRating =
-        extractedRatingSummary.amazonRating && extractedRatingSummary.amazonRating > 0
+        hasLegacyAmazon && extractedRatingSummary.amazonRating && extractedRatingSummary.amazonRating > 0
           ? extractedRatingSummary.amazonRating
           : stats.averageRating;
 
@@ -933,8 +944,8 @@ export const AdminDashboard: React.FC = () => {
         duplicateCount: stats.duplicateCount,
         totalCount: stats.totalCount,
         averageRating: displayAvgRating,
-        amazonRating: extractedRatingSummary.amazonRating,
-        amazonReviewsCount: extractedRatingSummary.amazonReviewsCount,
+        amazonRating: hasLegacyAmazon ? extractedRatingSummary.amazonRating : undefined,
+        amazonReviewsCount: hasLegacyAmazon ? extractedRatingSummary.amazonReviewsCount : undefined,
         reviews: extractedReviews,
       });
       setReviewImportHtmlInput('');
@@ -1477,7 +1488,7 @@ export const AdminDashboard: React.FC = () => {
         badge: matchedProd ? `${matchedProd.category.toUpperCase()} • ADVERTISED` : 'FEATURED EDIT',
         badgeKa: 'რეკლამირებული პროდუქტი',
         productId: quickSlideProductId || undefined,
-        productSlug: matchedProd?.customSlug || (matchedProd ? generateProductSlug(matchedProd.title) : undefined),
+        productSlug: matchedProd ? (getStoredCustomSlug(matchedProd) || generateCleanSlug(matchedProd.title)) : undefined,
         category: matchedProd?.category || 'tech',
         isActive: true,
       };
@@ -1594,7 +1605,7 @@ export const AdminDashboard: React.FC = () => {
     setBillboardForm(prev => ({
       ...prev,
       productId: prod.id,
-      productSlug: prod.customSlug || generateProductSlug(prod.title),
+      productSlug: getStoredCustomSlug(prod) || generateCleanSlug(prod.title),
       title: prod.title,
       titleKa: prod.titleKa || prod.title,
       subtitle: prod.description,
@@ -1940,7 +1951,7 @@ export const AdminDashboard: React.FC = () => {
           featuresEn: featsEn,
           featuresKa: featsKa,
           features: isKa ? featsKa : featsEn,
-          customSlug: prev.customSlug || generateProductSlug(titleEn),
+          customSlug: prev.customSlug || generateCleanSlug(titleEn),
         };
       });
 
@@ -2104,7 +2115,7 @@ export const AdminDashboard: React.FC = () => {
     setProdForm({
       title: cleanTitle,
       titleKa: '', // Strict rule 3: English only!
-      customSlug: generateProductSlug(cleanTitle),
+      customSlug: generateCleanSlug(cleanTitle),
       category: normalizeProductCategory(data.category, cleanTitle) as Product['category'],
       price: data.price || 49.99,
       origPrice: data.origPrice || (data.price ? Math.round(data.price * 1.25 * 100) / 100 : undefined),
@@ -2140,9 +2151,9 @@ export const AdminDashboard: React.FC = () => {
           ? data.price
           : undefined,
       specs: Array.isArray(data.specs) ? data.specs : [],
-      pendingReviews: Array.isArray(data.reviews) ? data.reviews : [],
-      amazonRating: typeof data.amazonRating === 'number' && data.amazonRating > 0 ? data.amazonRating : undefined,
-      amazonReviewsCount: typeof data.amazonReviewsCount === 'number' && data.amazonReviewsCount > 0 ? data.amazonReviewsCount : undefined,
+      pendingReviews: Array.isArray(data.reviews) ? data.reviews.slice(0, 10) : [],
+      amazonRating: undefined,
+      amazonReviewsCount: undefined,
     });
 
     setIsProductModalOpen(true);
@@ -2155,7 +2166,7 @@ export const AdminDashboard: React.FC = () => {
 
     const cleanTitle = stripAlibabaSuffix(data.title);
     const generatedId = `prod-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;
-    const finalSlug = generateProductSlug(cleanTitle);
+    const finalSlug = generateCleanSlug(cleanTitle);
     const detectedPlatform =
       data.marketplace && data.marketplace !== 'unknown'
         ? data.marketplace
@@ -2172,15 +2183,12 @@ export const AdminDashboard: React.FC = () => {
       ])
     );
 
-    const importedReviews = Array.isArray(data.reviews) ? data.reviews : [];
-    const hasAmazonRating = typeof data.amazonRating === 'number' && data.amazonRating > 0;
-    const hasAmazonCount = typeof data.amazonReviewsCount === 'number' && data.amazonReviewsCount > 0;
-    const computedReviewsCount = Math.max(hasAmazonCount ? data.amazonReviewsCount! : 0, importedReviews.length);
-    const computedRating = hasAmazonRating
-      ? Math.round(data.amazonRating! * 10) / 10
-      : importedReviews.length > 0
-      ? Math.round((importedReviews.reduce((sum, r) => sum + (Number(r.rating) || 5), 0) / importedReviews.length) * 10) / 10
-      : 0;
+    const importedReviews = Array.isArray(data.reviews) ? data.reviews.slice(0, 10) : [];
+    const computedReviewsCount = importedReviews.length;
+    const computedRating =
+      importedReviews.length > 0
+        ? Math.round((importedReviews.reduce((sum, r) => sum + (Number(r.rating) || 5), 0) / importedReviews.length) * 10) / 10
+        : 0;
 
     const rawVariants = Array.isArray(data.variants)
       ? data.variants.map((v, i) => normalizeVariantItem(v, i))
@@ -2243,13 +2251,9 @@ export const AdminDashboard: React.FC = () => {
         sourcePlatform: detectedPlatform,
         productOrigin: detectedOrigin,
         ...(data.sourceUrl ? { sourceUrl: data.sourceUrl } : {}),
-        ...(hasAmazonRating ? { amazonRating: Math.round(data.amazonRating! * 10) / 10 } : {}),
-        ...(hasAmazonCount ? { amazonReviewsCount: data.amazonReviewsCount } : {}),
       },
       isPublishedGlobally: true,
       publishedAt: new Date().toISOString(),
-      ...(hasAmazonRating ? { amazonRating: Math.round(data.amazonRating! * 10) / 10 } : {}),
-      ...(hasAmazonCount ? { amazonReviewsCount: data.amazonReviewsCount } : {}),
       rating: computedRating,
       reviewsCount: computedReviewsCount,
       views: 0,
@@ -2357,7 +2361,7 @@ export const AdminDashboard: React.FC = () => {
     setProdForm({
       title: prod.title_en || prod.title,
       titleKa: prod.title_ka || prod.titleKa || '',
-      customSlug: prod.customSlug || generateProductSlug(prod.title),
+      customSlug: getStoredCustomSlug(prod),
       category: normalizeProductCategory(prod.category, prod.title),
       price: prod.price,
       origPrice: prod.origPrice || 0,
@@ -2406,22 +2410,23 @@ export const AdminDashboard: React.FC = () => {
       return;
     }
 
-    const finalSlug = prodForm.customSlug?.trim() || generateProductSlug(effectiveTitle);
+    const finalSlug = prodForm.customSlug?.trim() || (editingProduct ? '' : generateCleanSlug(effectiveTitle));
 
-    const defaultStockCover = 'https://images.unsplash.com/photo-1523275335684-37898b6baf30?auto=format&fit=crop&w=800&q=80';
-
-    // Prepare valid images array ensuring persistent URLs
+    // Prepare valid images array ensuring persistent URLs (never insert stock/placeholder images)
     const validImages = (prodForm.images || [])
       .map(img => ensurePersistentAbsoluteUrl(img, ''))
       .filter(img => img.length > 0)
       .slice(0, 10);
 
+    const fallbackSingleImg = ensurePersistentAbsoluteUrl(prodForm.image || '', '');
     const finalImages = validImages.length > 0
       ? validImages
-      : [ensurePersistentAbsoluteUrl(prodForm.image || '', defaultStockCover)];
+      : fallbackSingleImg
+      ? [fallbackSingleImg]
+      : [];
 
     // Convert any remaining Base64 images to R2 URLs before saving
-    const imagesToSave = await Promise.all(finalImages.map(async (img) => {
+    const imagesToSave = (await Promise.all(finalImages.map(async (img) => {
       if (img.startsWith('data:')) {
         const mimeType = img.match(/^data:([a-zA-Z0-9-+/.]+);base64,/)?.[1] || 'image/webp';
         const byteCharacters = atob(img.split(',')[1]);
@@ -2433,9 +2438,7 @@ export const AdminDashboard: React.FC = () => {
         return await uploadImageToR2(blob, prodForm.title || 'product');
       }
       return img;
-    }));
-    
-    const finalPrimaryImage = imagesToSave[0] || defaultStockCover;
+    }))).filter(Boolean);
 
     // Prepare 4 Key Features for English and Georgian
     let finalFeaturesEn = (prodForm.featuresEn || [])
@@ -2446,8 +2449,10 @@ export const AdminDashboard: React.FC = () => {
       .map(f => (f || '').trim())
       .filter(f => f.length > 0);
 
-    // Auto-generate English features if insufficient
-    if (finalFeaturesEn.length < 4) {
+    const isNewHtmlImportedProduct = !editingProduct && Boolean(prodForm.sourceUrl || prodForm.sourcePlatform);
+
+    // Auto-generate English features only if empty (never overwrite or pad individualized imported features with generic filler)
+    if ((!isNewHtmlImportedProduct && finalFeaturesEn.length < 4) || finalFeaturesEn.length === 0) {
       const generatedEn = generateProductFeatures({
         title: prodForm.title || effectiveTitle,
         description: prodForm.description,
@@ -2463,8 +2468,10 @@ export const AdminDashboard: React.FC = () => {
       }
     }
 
-    // Auto-generate Georgian features if insufficient
-    if (finalFeaturesKa.length < 4) {
+    // Auto-generate Georgian features if empty (reuse individualized English features on new English imports instead of generic filler)
+    if (finalFeaturesKa.length === 0 && isNewHtmlImportedProduct && finalFeaturesEn.length > 0) {
+      finalFeaturesKa = [...finalFeaturesEn];
+    } else if ((!isNewHtmlImportedProduct && finalFeaturesKa.length < 4) || finalFeaturesKa.length === 0) {
       const generatedKa = generateProductFeatures({
         title: prodForm.titleKa || prodForm.title || effectiveTitle,
         description: prodForm.descriptionKa || prodForm.description,
@@ -2488,28 +2495,21 @@ export const AdminDashboard: React.FC = () => {
 
     setIsSavingProduct(true);
     let success = false;
-    const pendingReviews = Array.isArray(prodForm.pendingReviews) ? prodForm.pendingReviews : [];
+    const pendingReviews = Array.isArray(prodForm.pendingReviews) ? prodForm.pendingReviews.slice(0, 10) : [];
     const generatedNewId = `prod-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-    const hasFormAmazonRating = typeof prodForm.amazonRating === 'number' && prodForm.amazonRating > 0;
-    const hasFormAmazonCount = typeof prodForm.amazonReviewsCount === 'number' && prodForm.amazonReviewsCount > 0;
-    const newReviewsCount = Math.max(hasFormAmazonCount ? prodForm.amazonReviewsCount! : 0, pendingReviews.length);
-    const newRating = hasFormAmazonRating
-      ? Math.round(prodForm.amazonRating! * 10) / 10
-      : pendingReviews.length > 0
-      ? Math.round((pendingReviews.reduce((sum, r) => sum + (Number(r.rating) || 5), 0) / pendingReviews.length) * 10) / 10
-      : 0;
+    const newReviewsCount = pendingReviews.length;
+    const newRating =
+      pendingReviews.length > 0
+        ? Math.round((pendingReviews.reduce((sum, r) => sum + (Number(r.rating) || 5), 0) / pendingReviews.length) * 10) / 10
+        : 0;
 
     const existingAmazonRating =
-      typeof editingProduct?.amazonRating === 'number' && editingProduct.amazonRating > 0
+      editingProduct && typeof editingProduct.amazonRating === 'number' && editingProduct.amazonRating > 0
         ? editingProduct.amazonRating
-        : hasFormAmazonRating
-        ? prodForm.amazonRating
         : undefined;
     const existingAmazonCount =
-      typeof editingProduct?.amazonReviewsCount === 'number' && editingProduct.amazonReviewsCount > 0
+      editingProduct && typeof editingProduct.amazonReviewsCount === 'number' && editingProduct.amazonReviewsCount > 0
         ? editingProduct.amazonReviewsCount
-        : hasFormAmazonCount
-        ? prodForm.amazonReviewsCount
         : undefined;
 
     try {
@@ -3487,7 +3487,7 @@ export const AdminDashboard: React.FC = () => {
                                 onClick={() => copyProductUrl(prod.id)}
                                 title={getProductUrl(prod.id)}
                               >
-                                /product/{prod.id}/{prod.customSlug || generateProductSlug(prod.title)}
+                                {getCanonicalProductPath(prod)}
                               </code>
                               <button
                                 onClick={() => copyProductUrl(prod.id)}
@@ -3629,7 +3629,7 @@ export const AdminDashboard: React.FC = () => {
                                   ...prod,
                                   title: `${prod.title} (Copy)`,
                                   titleKa: prod.titleKa ? `${prod.titleKa} (ასლი)` : undefined,
-                                  customSlug: `${prod.customSlug || generateProductSlug(prod.title)}-copy-${Math.floor(100 + Math.random() * 900)}`,
+                                  customSlug: `${getStoredCustomSlug(prod) || generateCleanSlug(prod.title)}-copy-${Math.floor(100 + Math.random() * 900)}`,
                                 };
                                 handleDuplicateProduct(duplicated);
                               }}
@@ -6548,7 +6548,7 @@ export const AdminDashboard: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      const autoSlug = generateProductSlug(prodForm.title || prodForm.titleKa || 'product');
+                      const autoSlug = generateCleanSlug(prodForm.title || prodForm.titleKa || 'product');
                       setProdForm({ ...prodForm, customSlug: autoSlug });
                     }}
                     className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 hover:underline flex items-center space-x-1 cursor-pointer"

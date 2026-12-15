@@ -277,7 +277,7 @@ export const reviewService = {
       };
     }
 
-    const batchToInsert = uniqueNewReviews.slice(0, 15);
+    const batchToInsert = uniqueNewReviews.slice(0, 10);
 
     try {
       const res = await smartApiFetch('/api/reviews', {

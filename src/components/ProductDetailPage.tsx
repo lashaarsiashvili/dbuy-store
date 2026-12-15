@@ -1,13 +1,12 @@
 import React, { useState, useEffect } from 'react';
-import { useStore, generateProductSlug } from '../context/StoreContext';
+import { useStore } from '../context/StoreContext';
 import { Product } from '../types';
 import { getProductFeatures } from '../utils/productFeatures';
 import { getProductImage } from '../utils/imageResolver';
 import { CachedImage } from './CachedImage';
-import { getProductOpenGraphPayload, updateOpenGraphMetaTags, resetStoreMetaTags } from '../utils/metaTags';
 import { analytics } from './AdminAnalyticsDashboard';
 import { ProductReviewsSection, reviewService } from './ProductReviewsSection';
-import { ProductSEO, ProductSEOData } from '../hooks/useDynamicMetaTags';
+import { generateCleanSlug, generateLegacySlug, getStoredCustomSlug } from '../utils/seo';
 import { getProductTitle, getProductDescription } from '../utils/productLanguage';
 import { parseVariants, parseVideos, parseImages, parseArrayField } from '../utils/productParsing';
 import { StorefrontVariantSelector, VariantSelectionPayload } from './ProductVariants';
@@ -97,20 +96,27 @@ export const ProductDetailPage: React.FC = () => {
   const [justAdded, setJustAdded] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
 
-  // Find product by activeProductId (supports ID, customSlug, or title slug)
-  const foundProductForDelivery: Product | undefined = products.find(p =>
-    p.id === activeProductId ||
-    p.customSlug === activeProductId ||
-    (p.customSlug && activeProductId && p.customSlug.toLowerCase() === activeProductId.toLowerCase()) ||
-    generateProductSlug(p.title) === activeProductId ||
-    (activeProductId && generateProductSlug(p.title).toLowerCase() === activeProductId.toLowerCase())
-  );
+  // Find product by activeProductId (supports ID, customSlug, legacy slug, or clean decimal-preserving slug)
+  const product: Product | undefined = React.useMemo(() => {
+    if (!activeProductId) return undefined;
+    const lowerActive = activeProductId.toLowerCase();
+    return products.find(p => {
+      const customSlug = getStoredCustomSlug(p);
+      return (
+        p.id === activeProductId ||
+        customSlug === activeProductId ||
+        (customSlug && customSlug.toLowerCase() === lowerActive) ||
+        generateLegacySlug(p.title).toLowerCase() === lowerActive ||
+        generateCleanSlug(p.title).toLowerCase() === lowerActive
+      );
+    });
+  }, [products, activeProductId]);
 
   const deliveryEstimate = React.useMemo(() => {
-    return foundProductForDelivery
-      ? getEstimateForProduct(foundProductForDelivery, visitorCountryCode)
+    return product
+      ? getEstimateForProduct(product, visitorCountryCode)
       : calculateDeliveryEstimate({ visitorCountry: visitorCountryCode });
-  }, [foundProductForDelivery, visitorCountryCode]);
+  }, [product, visitorCountryCode]);
 
   const localizedVisitorCountry = React.useMemo(
     () => getLocalizedCountryName(visitorCountryCode, language),
@@ -133,15 +139,6 @@ export const ProductDetailPage: React.FC = () => {
   const dragStartRef = React.useRef({ x: 0, y: 0, panX: 0, panY: 0 });
   const touchStartRef = React.useRef<{ dist: number; zoom: number; x: number; y: number; panX: number; panY: number } | null>(null);
 
-  // Find product by activeProductId (supports ID, customSlug, or title slug)
-  const product: Product | undefined = products.find(p => 
-    p.id === activeProductId ||
-    p.customSlug === activeProductId ||
-    (p.customSlug && activeProductId && p.customSlug.toLowerCase() === activeProductId.toLowerCase()) ||
-    generateProductSlug(p.title) === activeProductId ||
-    (activeProductId && generateProductSlug(p.title).toLowerCase() === activeProductId.toLowerCase())
-  );
-
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
     setActiveImageIndex(0);
@@ -153,11 +150,6 @@ export const ProductDetailPage: React.FC = () => {
       setActiveVariant(parsedVars[0] || null);
       const activeTitle = getProductTitle(product, language);
       recordVisit(`Product: ${activeTitle}`);
-      
-      // Update dynamic Open Graph meta tags matching generated marketing copy
-      const ogPayload = getProductOpenGraphPayload(product, language === 'ka' ? 'ka' : 'en');
-      updateOpenGraphMetaTags(ogPayload);
-      
       incrementProductViews(product.id);
 
       // Synchronize reviews state with reviewService + saved product ratings
@@ -181,9 +173,6 @@ export const ProductDetailPage: React.FC = () => {
         });
       }
     }
-    return () => {
-      resetStoreMetaTags();
-    };
   }, [activeProductId, product?.id, language]);
 
   if (!product) {
@@ -217,16 +206,6 @@ export const ProductDetailPage: React.FC = () => {
   const productUrl = getProductUrl(product.id);
 
   const cleanMainImg = getProductImage(product);
-
-  const productSEOData: ProductSEOData = {
-    id: product.id,
-    title: displayTitle,
-    description: displayDesc,
-    imageUrl: cleanMainImg,
-    price: product.price,
-    currency: 'GEL',
-    inStock: (product.stock ?? 1) > 0,
-  };
 
   // Helper to parse any raw image data (string, JSON array, or array of strings)
   const parseImageArray = (raw: any): string[] => {
@@ -632,8 +611,6 @@ export const ProductDetailPage: React.FC = () => {
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-12">
-      {/* Dynamic SEO & Schema.org Structured Data */}
-      <ProductSEO product={productSEOData} />
 
       {/* Top Breadcrumb & Share Actions */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
@@ -1089,8 +1066,8 @@ export const ProductDetailPage: React.FC = () => {
               </div>
               <p className="text-sm text-gray-600 dark:text-gray-400 mt-1.5 leading-relaxed">
                 {language === 'ka'
-                  ? 'PCI DSS შესაბამისობა და ISO 27001:2022 სერტიფიცირება, დაშიფრული გადახდები და მყიდველის სრული დაცვა თითოეულ შეკვეთაზე.'
-                  : 'PCI DSS compliant and ISO 27001:2022 certified, with encrypted payments and full buyer protection on every order.'}
+                  ? 'დაცულია 256-ბიტიანი SSL დაშიფვრით — PayPal-ისა და Google Pay-ის უსაფრთხო გადახდა, საერთაშორისო მიწოდება და მყიდველის დაცვა თითოეულ შეკვეთაზე.'
+                  : 'Protected by 256-bit SSL encryption with encrypted checkout via PayPal and Google Pay, worldwide shipping, and buyer protection on every order.'}
               </p>
             </div>
           </div>
@@ -1229,7 +1206,14 @@ export const ProductDetailPage: React.FC = () => {
       <ProductReviewsSection 
         product={product} 
         currentUser={user} 
-        onReviewsUpdated={(count, avgRating) => setReviewsState({ count, avgRating })}
+        onReviewsUpdated={(count, avgRating) => {
+          setReviewsState({ count, avgRating });
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(
+              new CustomEvent('dbuy-seo-reviews-loaded', { detail: { productId: String(product.id) } })
+            );
+          }
+        }}
       />
 
       {/* Related Products with Deep Links */}
