@@ -18,6 +18,7 @@ import {
   SlidersHorizontal, 
   X, 
   ChevronRight, 
+  ChevronLeft,
   RotateCcw,
   Sparkles,
   Home
@@ -152,6 +153,26 @@ export const CategoryPage: React.FC = () => {
         return 0;
       });
   }, [allAvailableProducts, selectedCategory, filters, searchQuery, sortOption, reviewSummaries, promotionConfig]);
+
+  // Dynamic Pagination (24 items per page)
+  const [categoryPage, setCategoryPage] = useState<number>(1);
+  const ITEMS_PER_PAGE = 24;
+  const totalPages = Math.max(1, Math.ceil(filteredProducts.length / ITEMS_PER_PAGE));
+
+  React.useEffect(() => {
+    setCategoryPage(1);
+  }, [selectedCategory, filters, searchQuery, sortOption]);
+
+  React.useEffect(() => {
+    if (categoryPage > totalPages) {
+      setCategoryPage(1);
+    }
+  }, [totalPages, categoryPage]);
+
+  const paginatedCategoryProducts = useMemo(() => {
+    const start = (categoryPage - 1) * ITEMS_PER_PAGE;
+    return filteredProducts.slice(start, start + ITEMS_PER_PAGE);
+  }, [filteredProducts, categoryPage]);
 
   const activeCategoryInfo = useMemo(() => {
     return getCategoryBySlugOrId(selectedCategory);
@@ -339,17 +360,86 @@ export const CategoryPage: React.FC = () => {
 
             {/* Product Cards Grid: 1 col on xs mobile, 2 cols on mobile/tablet, 3-4 cols on desktop */}
             {filteredProducts.length > 0 ? (
-              <div 
-                id="category-grid-container" 
-                className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 2xl:grid-cols-4 gap-3.5 sm:gap-5 lg:gap-6 w-full"
-              >
-                {filteredProducts.map((product, idx) => (
-                  <ProductCard 
-                    key={product.id} 
-                    product={product} 
-                    index={idx} 
-                  />
-                ))}
+              <div className="space-y-6">
+                <div 
+                  id="category-grid-container" 
+                  className="grid grid-cols-1 xs:grid-cols-2 sm:grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-3 2xl:grid-cols-4 gap-3.5 sm:gap-5 lg:gap-6 w-full"
+                >
+                  {paginatedCategoryProducts.map((product, idx) => (
+                    <ProductCard 
+                      key={product.id} 
+                      product={product} 
+                      index={idx} 
+                    />
+                  ))}
+                </div>
+
+                {/* Pagination Controls (Rendered only when totalPages > 1) */}
+                {totalPages > 1 && (
+                  <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mt-8 pt-6 border-t border-slate-200/60 dark:border-slate-800">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Showing page <span className="font-bold text-slate-700 dark:text-slate-200">{categoryPage}</span> of <span className="font-bold text-slate-700 dark:text-slate-200">{Math.max(1, totalPages)}</span> ({filteredProducts.length} total products)
+                    </p>
+
+                    <div className="flex items-center gap-1.5 flex-wrap justify-center">
+                      <button
+                        type="button"
+                        disabled={categoryPage <= 1}
+                        onClick={() => {
+                          setCategoryPage(Math.max(1, categoryPage - 1));
+                          window.scrollTo({ top: 200, behavior: 'smooth' });
+                        }}
+                        className="inline-flex items-center gap-1 px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-all"
+                      >
+                        <ChevronLeft className="w-4 h-4" />
+                        <span>Previous</span>
+                      </button>
+
+                      {Array.from({ length: Math.min(7, Math.max(1, totalPages)) }, (_, i) => {
+                        let pNum = i + 1;
+                        const maxPages = Math.max(1, totalPages);
+                        if (maxPages > 7) {
+                          if (categoryPage > 4 && categoryPage < maxPages - 3) {
+                            pNum = categoryPage - 3 + i;
+                          } else if (categoryPage >= maxPages - 3) {
+                            pNum = maxPages - 6 + i;
+                          }
+                        }
+                        const isCurrent = categoryPage === pNum;
+                        return (
+                          <button
+                            key={pNum}
+                            type="button"
+                            onClick={() => {
+                              setCategoryPage(pNum);
+                              window.scrollTo({ top: 200, behavior: 'smooth' });
+                            }}
+                            className={`w-9 h-9 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                              isCurrent
+                                ? 'bg-[#2563EB] text-white shadow-sm'
+                                : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            {pNum}
+                          </button>
+                        );
+                      })}
+
+                      <button
+                        type="button"
+                        disabled={categoryPage >= Math.max(1, totalPages)}
+                        onClick={() => {
+                          setCategoryPage(Math.min(Math.max(1, totalPages), categoryPage + 1));
+                          window.scrollTo({ top: 200, behavior: 'smooth' });
+                        }}
+                        className="inline-flex items-center gap-1 px-3.5 py-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition-all"
+                      >
+                        <span>Next</span>
+                        <ChevronRight className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               /* Empty Search / Filter State */

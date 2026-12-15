@@ -6485,6 +6485,97 @@ app.post('/api/store/pull-remote', async (req, res) => {
   }
 });
 
+app.post('/api/admin/update-descriptions', async (req, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!verifyExpressAdmin(req)) {
+      return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
+    }
+
+    const body = req.body || {};
+    const productIds: string[] = Array.isArray(body?.productIds) ? body.productIds : [];
+
+    if (productIds.length === 0) {
+      return res.status(400).json({ success: false, error: 'No product IDs provided' });
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(500).json({ success: false, error: 'Gemini API key unavailable' });
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    let successCount = 0;
+    const errors: string[] = [];
+
+    for (const id of productIds) {
+      const cleanId = String(id || '').trim();
+      if (!cleanId) continue;
+
+      const product = storeDb.products.find((p: any) => String(p.id) === cleanId || String(p.customSlug) === cleanId || String(p.slug) === cleanId);
+      if (!product) {
+        errors.push(`Product not found: ${cleanId}`);
+        continue;
+      }
+
+      const prodTitle = product.title || product.name || 'Product';
+      const prodCategory = product.category || 'general';
+      const existingDesc = product.description || '';
+
+      let generatedDescription = '';
+      try {
+        const prompt = `You are an expert e-commerce copywriter. Analyze the product title and category, and use web search grounding (Google Search) to look up verified specifications, materials, dimensions, compatibility, and real-world features for this exact item.
+Product Title: ${prodTitle}
+Category: ${prodCategory}
+Existing Description: ${existingDesc}
+
+Strict Instructions:
+1. Write an individualized, natural, brand-grade product description tailored strictly to this specific item.
+2. Clean, persuasive, human-sounding like leading global e-commerce brands (zero generic template filler, zero exaggerated or unverified claims, zero keyword-stuffed title dumps).
+3. Do NOT include any introductory or concluding conversational filler. Return only the polished product description paragraphs.`;
+
+        const interaction = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          input: prompt,
+          tools: [{ type: 'google_search' }],
+          store: false,
+        });
+
+        generatedDescription = (interaction.output_text || '').trim();
+      } catch (aiErr: any) {
+        console.warn(`[AI-DESC-GEN] Gemini AI error for product ${cleanId}:`, aiErr?.message || aiErr);
+      }
+
+      if (!generatedDescription || generatedDescription.length < 15) {
+        errors.push(`AI generation failed for product ${cleanId}`);
+        continue;
+      }
+
+      // STRICT FIELD-LEVEL SAFETY: UPDATE ONLY description
+      product.description = generatedDescription;
+      product.updated_at = new Date().toISOString();
+      successCount++;
+    }
+
+    if (successCount > 0) {
+      saveStoreDatabase();
+      syncCatalogToInitialProducts(storeDb.products);
+    }
+
+    res.json({
+      success: successCount > 0,
+      successCount,
+      errors: errors.length > 0 ? errors : undefined,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to update descriptions' });
+  }
+});
+
 app.get('/api/admin/supplier-vault', (req, res) => {
   try {
     res.setHeader('Cache-Control', 'no-store');

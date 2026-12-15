@@ -36,9 +36,9 @@ export const ProductGrid: React.FC = () => {
     setActiveHomepageCategory,
     productPage,
     setProductPage,
-    totalPages,
+    totalPages: storeTotalPages,
     totalProducts,
-    pageSize,
+    pageSize: storePageSize,
     reviewSummaries,
     promotionConfig,
   } = useStore();
@@ -232,7 +232,7 @@ export const ProductGrid: React.FC = () => {
         // First add pinned/configured items that STRICTLY belong to this category
         for (const item of visibleConfigItems) {
           const found = matchingProducts.find((p) => p.id === item.productId);
-          if (found && !seenIds.has(found.id)) {
+          if (found && !seenIds.has(found.id) && matchesActiveCategory(found, activeCategory)) {
             orderedList.push(found);
             seenIds.add(found.id);
           }
@@ -240,7 +240,7 @@ export const ProductGrid: React.FC = () => {
 
         // Then add the remaining products that strictly belong to this category
         for (const p of matchingProducts) {
-          if (!seenIds.has(p.id) && !hiddenIds.has(p.id)) {
+          if (!seenIds.has(p.id) && !hiddenIds.has(p.id) && matchesActiveCategory(p, activeCategory)) {
             orderedList.push(p);
             seenIds.add(p.id);
           }
@@ -354,6 +354,16 @@ export const ProductGrid: React.FC = () => {
     setActiveTab(tab);
   };
 
+  const ITEMS_PER_PAGE = 24;
+  const pageSize = ITEMS_PER_PAGE;
+  const totalPages = Math.max(1, Math.ceil(filteredList.length / pageSize));
+
+  React.useEffect(() => {
+    if (productPage > totalPages) {
+      setProductPage(1);
+    }
+  }, [totalPages, productPage, setProductPage]);
+
   const paginatedGridProducts = useMemo(() => {
     const start = (productPage - 1) * pageSize;
     return filteredList.slice(start, start + pageSize);
@@ -451,8 +461,8 @@ export const ProductGrid: React.FC = () => {
                 ))}
               </div>
 
-              {/* Clean Frontend & Backend Pagination Controls */}
-              {totalProducts > 0 && (
+              {/* Clean Frontend & Backend Pagination Controls (Rendered only when totalPages > 1) */}
+              {totalPages > 1 && (
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mt-8 pt-6 border-t border-slate-200/60 dark:border-slate-800">
                   <p className="text-xs text-slate-500 dark:text-slate-400">
                     Showing page <span className="font-bold text-slate-700 dark:text-slate-200">{productPage}</span> of <span className="font-bold text-slate-700 dark:text-slate-200">{Math.max(1, totalPages)}</span> ({totalProducts} total catalog products)

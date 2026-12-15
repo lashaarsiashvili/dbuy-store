@@ -18,6 +18,7 @@ import { ProductUrlImporter } from './ProductUrlImporter';
 import { AdminHomepageManager } from './AdminHomepageManager';
 import { SupplierVaultTab } from './SupplierVaultTab';
 import { AdminPromotionsTab } from './AdminPromotionsTab';
+import { AdminDescriptionsTab } from './AdminDescriptionsTab';
 import { EDIT_PRODUCT_BADGE_OPTIONS, resolveEffectiveProductBadge } from '../utils/promotions';
 import {
   SupplierVaultEntry,
@@ -252,7 +253,7 @@ export const AdminDashboard: React.FC = () => {
   }, [inspectingUser?.email]);
 
   // Tabs
-  const [activeTab, setActiveTab] = useState<'homepage' | 'analytics' | 'products' | 'promotions' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault'>('homepage');
+  const [activeTab, setActiveTab] = useState<'homepage' | 'analytics' | 'products' | 'descriptions' | 'promotions' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault'>('homepage');
 
   // Supplier Vault & Net Profit Calculator State (Frontend localStorage isolated from D1/R2)
   const [supplierVault, setSupplierVault] = useState<Record<string, SupplierVaultEntry>>(() => loadSupplierVault());
@@ -3095,6 +3096,18 @@ export const AdminDashboard: React.FC = () => {
           </button>
 
           <button
+            onClick={() => setActiveTab('descriptions')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
+              activeTab === 'descriptions'
+                ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-400 shadow-sm border border-slate-200/80 dark:border-slate-700'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:text-white dark:hover:text-slate-100 hover:bg-white/50 dark:hover:bg-slate-800/50'
+            }`}
+          >
+            <Sparkles className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <span>{isKa ? 'აღწერები (Descriptions)' : 'Descriptions Studio'}</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('promotions')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
               activeTab === 'promotions'
@@ -3229,6 +3242,7 @@ export const AdminDashboard: React.FC = () => {
 
         {/* TAB 0: TRAFFIC & COUNTRY ANALYTICS */}
         {activeTab === 'analytics' && <AdminAnalytics />}
+        {activeTab === 'descriptions' && <AdminDescriptionsTab isKa={isKa} />}
         {activeTab === 'promotions' && <AdminPromotionsTab isKa={isKa} />}
         {activeTab === 'theme' && <ThemeCustomizer />}
 

@@ -701,7 +701,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const navigateToCategory = (catSlugOrId: string) => {
     const slug = categoryIdToSlug(catSlugOrId);
     const catId = slugToCategoryId(catSlugOrId);
-    setSelectedCategory(catId);
+    setSelectedCategoryState(catId);
+    setProductPage(1);
     setCurrentPageState('category');
     setActiveProductId(null);
     const targetPath = slug === 'all' || slug === 'explore-all' ? '/category/all' : `/category/${encodeURIComponent(slug)}`;
@@ -1482,8 +1483,19 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     analytics.trackProductView(productId);
   };
 
-  const [selectedCategory, setSelectedCategory] = useState<Category>('all');
-  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedCategoryState, setSelectedCategoryState] = useState<Category>('all');
+  const setSelectedCategory = (cat: Category) => {
+    setSelectedCategoryState(cat);
+    setProductPage(1);
+  };
+  const selectedCategory = selectedCategoryState;
+
+  const [searchQueryState, setSearchQueryState] = useState('');
+  const setSearchQuery = (q: string) => {
+    setSearchQueryState(q);
+    setProductPage(1);
+  };
+  const searchQuery = searchQueryState;
   const [sortOption, setSortOption] = useState('featured');
 
   const [isWishlistOpen, setIsWishlistOpen] = useState(false);
