@@ -17,6 +17,10 @@ import {
   RotateCcw,
   ChevronDown,
   ChevronUp,
+  Copy,
+  Hash,
+  Youtube,
+  Share2,
 } from 'lucide-react';
 
 interface AdminDescriptionsTabProps {
@@ -35,6 +39,38 @@ interface RowProgress {
   grounded?: boolean;
 }
 
+interface ViralTagsData {
+  youtubeTags: string;
+  socialHashtags: string;
+  updatedAt?: string;
+}
+
+const VIRAL_TAGS_STORAGE_KEY = 'dbuy_admin_viral_tags_v1';
+
+function loadSavedViralTags(): Record<string, ViralTagsData> {
+  try {
+    if (typeof localStorage === 'undefined') return {};
+    const raw = localStorage.getItem(VIRAL_TAGS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      return parsed as Record<string, ViralTagsData>;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return {};
+}
+
+function saveViralTagsToStorage(map: Record<string, ViralTagsData>) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(VIRAL_TAGS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 function extractHtmlErrorSnippet(html: string): string {
   const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
   const titleText = titleMatch?.[1]?.replace(/\s+/g, ' ').trim();
@@ -44,15 +80,16 @@ function extractHtmlErrorSnippet(html: string): string {
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  const combined = titleText && stripped && !stripped.startsWith(titleText)
-    ? `${titleText} — ${stripped}`
-    : titleText || stripped;
+  const combined =
+    titleText && stripped && !stripped.startsWith(titleText)
+      ? `${titleText} — ${stripped}`
+      : titleText || stripped;
   return combined ? combined.slice(0, 320) : '';
 }
 
-async function parseErrorResponse(
+async function parseApiResponsePayload(
   response: Response
-): Promise<{ httpStatus: number; message: string; attempts?: string[] }> {
+): Promise<{ httpStatus: number; parsed: any; message: string; attempts?: string[] }> {
   const httpStatus = response.status;
   const rawText = await response.text().catch(() => '');
   let parsed: any = null;
@@ -91,6 +128,7 @@ async function parseErrorResponse(
 
   return {
     httpStatus: effectiveStatus || httpStatus,
+    parsed,
     message: String(candidateMsg),
     attempts,
   };
@@ -113,7 +151,11 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
   const [isProcessing, setIsProcessing] = useState(false);
   const [progressMap, setProgressMap] = useState<Record<string, RowProgress>>({});
   const [expandedErrorIds, setExpandedErrorIds] = useState<Set<string>>(new Set());
+  const [expandedDescIds, setExpandedDescIds] = useState<Set<string>>(new Set());
+  const [generatingTagsId, setGeneratingTagsId] = useState<string | null>(null);
   const [previewOverrides, setPreviewOverrides] = useState<Record<string, string>>({});
+  const [tagsMap, setTagsMap] = useState<Record<string, ViralTagsData>>(() => loadSavedViralTags());
+  const [copiedTagKey, setCopiedTagKey] = useState<string | null>(null);
   const [completedCount, setCompletedCount] = useState(0);
   const [batchTotalCount, setBatchTotalCount] = useState(0);
   const cancelRequestedRef = useRef(false);
@@ -166,6 +208,40 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
       else next.add(id);
       return next;
     });
+  };
+
+  const toggleExpandedDesc = (id: string) => {
+    setExpandedDescIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const copyToClipboard = async (text: string, copyKey: string, label: string) => {
+    if (!text.trim()) return;
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      }
+      setCopiedTagKey(copyKey);
+      addToast(isKa ? `${label} დაკოპირდა` : `${label} copied to clipboard`, 'success');
+      setTimeout(() => {
+        setCopiedTagKey((prev) => (prev === copyKey ? null : prev));
+      }, 2000);
+    } catch {
+      addToast(isKa ? 'კოპირება ვერ მოხერხდა' : 'Failed to copy tags', 'error');
+    }
   };
 
   const categories = useMemo(() => {
@@ -266,11 +342,12 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
             },
           }));
           await new Promise((r) => setTimeout(r, 1400));
+          if (cancelRequestedRef.current) return res;
           continue;
         }
         return res;
       } catch (err) {
-        if (attempt === 0) {
+        if (attempt === 0 && !cancelRequestedRef.current) {
           setProgressMap((prev) => ({
             ...prev,
             [id]: {
@@ -280,6 +357,7 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
             },
           }));
           await new Promise((r) => setTimeout(r, 1400));
+          if (cancelRequestedRef.current) throw err;
           continue;
         }
         throw err;
@@ -289,14 +367,85 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
     return lastResponse!;
   };
 
+  // Generate Viral YouTube & Social Media Tags ONLY for a single row (never modifies D1 title or description)
+  const handleGenerateTagsOnly = async (id: string) => {
+    if (isProcessing || generatingTagsId) return;
+    setGeneratingTagsId(id);
+    try {
+      const genResponse = await fetchWithTransientRetry(
+        { productIds: [id], mode: 'generate' },
+        'generate',
+        id
+      );
+      const { httpStatus, parsed: genData, message, attempts } = await parseApiResponsePayload(genResponse);
+
+      if (!genResponse.ok || !genData?.success) {
+        addToast(
+          `[HTTP ${httpStatus}] ${message || 'Failed to generate viral tags'}`,
+          'error'
+        );
+        setProgressMap((prev) => ({
+          ...prev,
+          [id]: {
+            status: 'error',
+            stage: 'generate',
+            httpStatus,
+            message,
+            attempts,
+          },
+        }));
+        return;
+      }
+
+      const firstResult = Array.isArray(genData?.results) ? genData.results[0] : null;
+      const generatedYoutubeTags =
+        typeof genData?.youtubeTags === 'string'
+          ? genData.youtubeTags.trim()
+          : typeof firstResult?.youtubeTags === 'string'
+          ? firstResult.youtubeTags.trim()
+          : '';
+      const generatedSocialHashtags =
+        typeof genData?.socialHashtags === 'string'
+          ? genData.socialHashtags.trim()
+          : typeof firstResult?.socialHashtags === 'string'
+          ? firstResult.socialHashtags.trim()
+          : '';
+
+      if (generatedYoutubeTags || generatedSocialHashtags) {
+        setTagsMap((prev) => {
+          const next: Record<string, ViralTagsData> = {
+            ...prev,
+            [id]: {
+              youtubeTags: generatedYoutubeTags,
+              socialHashtags: generatedSocialHashtags,
+              updatedAt: new Date().toISOString(),
+            },
+          };
+          saveViralTagsToStorage(next);
+          return next;
+        });
+        addToast(
+          isKa ? 'Viral ტეგები გენერირდა (D1 უცვლელია)' : 'Viral YouTube & Social tags generated (D1 untouched)',
+          'success'
+        );
+      }
+    } catch (err: any) {
+      addToast(err?.message || 'Network error generating tags', 'error');
+    } finally {
+      setGeneratingTagsId(null);
+    }
+  };
+
   const processSingleProduct = async (id: string): Promise<'success' | 'error'> => {
-    // Stage 1: Generating
+    // Stage 1: Generating English-only description + Viral YouTube & Social tags
     setProgressMap((prev) => ({
       ...prev,
       [id]: {
         status: 'generating',
         stage: 'generate',
-        message: isKa ? 'გენერირდება AI აღწერა...' : 'Generating AI description...',
+        message: isKa
+          ? 'გენერირდება ინგლისური აღწერა & Viral ტეგები...'
+          : 'Generating English description & viral tags...',
       },
     }));
 
@@ -307,41 +456,55 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
         id
       );
 
+      const genPayload = await parseApiResponsePayload(genResponse);
+
       if (!genResponse.ok) {
-        const diag = await parseErrorResponse(genResponse);
         setProgressMap((prev) => ({
           ...prev,
           [id]: {
             status: 'error',
             stage: 'generate',
-            httpStatus: diag.httpStatus,
-            message: diag.message,
-            attempts: diag.attempts,
+            httpStatus: genPayload.httpStatus,
+            message: genPayload.message,
+            attempts: genPayload.attempts,
           },
         }));
         return 'error';
       }
 
-      const genData = await genResponse.json().catch(() => null);
+      const genData = genPayload.parsed;
+      const firstResult = Array.isArray(genData?.results) ? genData.results[0] : null;
       const generatedDescription =
         typeof genData?.description === 'string'
           ? genData.description.trim()
-          : typeof genData?.results?.[0]?.description === 'string'
-          ? genData.results[0].description.trim()
+          : typeof firstResult?.description === 'string'
+          ? firstResult.description.trim()
+          : '';
+      const generatedYoutubeTags =
+        typeof genData?.youtubeTags === 'string'
+          ? genData.youtubeTags.trim()
+          : typeof firstResult?.youtubeTags === 'string'
+          ? firstResult.youtubeTags.trim()
+          : '';
+      const generatedSocialHashtags =
+        typeof genData?.socialHashtags === 'string'
+          ? genData.socialHashtags.trim()
+          : typeof firstResult?.socialHashtags === 'string'
+          ? firstResult.socialHashtags.trim()
           : '';
 
       if (!genData?.success || generatedDescription.length < 15) {
-        const errStatus = Number(genData?.status || genData?.results?.[0]?.status || 502);
+        const errStatus = Number(genData?.status || firstResult?.status || genPayload.httpStatus || 502);
         const errMsg =
           genData?.error ||
           (Array.isArray(genData?.errors) && genData.errors[0]) ||
-          genData?.results?.[0]?.error ||
-          'AI returned an empty description';
+          firstResult?.error ||
+          (genData === null ? genPayload.message : 'AI returned an empty description');
         const attempts = Array.isArray(genData?.attempts)
           ? genData.attempts.map(String)
-          : Array.isArray(genData?.results?.[0]?.attempts)
-          ? genData.results[0].attempts.map(String)
-          : undefined;
+          : Array.isArray(firstResult?.attempts)
+          ? firstResult.attempts.map(String)
+          : genPayload.attempts;
         setProgressMap((prev) => ({
           ...prev,
           [id]: {
@@ -355,15 +518,15 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
         return 'error';
       }
 
-      // Stage 2: Saving (strictly UPDATE products SET description = ? WHERE id = ? ONLY)
+      // Stage 2: Saving (strictly UPDATE products SET description = ? WHERE id = ? ONLY — never writes tags to D1)
       setProgressMap((prev) => ({
         ...prev,
         [id]: {
           status: 'saving',
           stage: 'save',
-          message: isKa ? 'ინახება D1 ბაზაში...' : 'Saving description to D1...',
-          modelUsed: genData?.modelUsed,
-          grounded: genData?.grounded,
+          message: isKa ? 'ინახება D1 ბაზაში...' : 'Saving English description to D1...',
+          modelUsed: genData?.modelUsed || firstResult?.modelUsed,
+          grounded: genData?.grounded ?? firstResult?.grounded,
         },
       }));
 
@@ -377,24 +540,27 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
         id
       );
 
+      const savePayload = await parseApiResponsePayload(saveResponse);
+
       if (!saveResponse.ok) {
-        const diag = await parseErrorResponse(saveResponse);
         setProgressMap((prev) => ({
           ...prev,
           [id]: {
             status: 'error',
             stage: 'save',
-            httpStatus: diag.httpStatus,
-            message: diag.message,
+            httpStatus: savePayload.httpStatus,
+            message: savePayload.message,
           },
         }));
         return 'error';
       }
 
-      const saveData = await saveResponse.json().catch(() => null);
+      const saveData = savePayload.parsed;
       if (!saveData?.success) {
-        const errStatus = Number(saveData?.status || 500);
-        const errMsg = saveData?.error || 'Failed to persist description to D1';
+        const errStatus = Number(saveData?.status || savePayload.httpStatus || 500);
+        const errMsg =
+          saveData?.error ||
+          (saveData === null ? savePayload.message : 'Failed to persist description to D1');
         setProgressMap((prev) => ({
           ...prev,
           [id]: {
@@ -411,25 +577,42 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
         ...prev,
         [id]: generatedDescription,
       }));
+
+      if (generatedYoutubeTags || generatedSocialHashtags) {
+        setTagsMap((prev) => {
+          const next: Record<string, ViralTagsData> = {
+            ...prev,
+            [id]: {
+              youtubeTags: generatedYoutubeTags,
+              socialHashtags: generatedSocialHashtags,
+              updatedAt: new Date().toISOString(),
+            },
+          };
+          saveViralTagsToStorage(next);
+          return next;
+        });
+      }
+
       setProgressMap((prev) => ({
         ...prev,
         [id]: {
           status: 'updated',
           httpStatus: 200,
-          message: isKa ? 'აღწერა განახლდა D1-ში' : 'Description saved to D1',
-          modelUsed: genData?.modelUsed,
-          grounded: genData?.grounded,
+          message: isKa ? 'ინგლისური აღწერა განახლდა D1-ში' : 'English description saved to D1',
+          modelUsed: genData?.modelUsed || firstResult?.modelUsed,
+          grounded: genData?.grounded ?? firstResult?.grounded,
         },
       }));
       return 'success';
     } catch (err: any) {
+      const errDetail = err?.name && err?.message ? `${err.name}: ${err.message}` : err?.message || 'Network request failed';
       setProgressMap((prev) => ({
         ...prev,
         [id]: {
           status: 'error',
           stage: 'generate',
           httpStatus: 0,
-          message: err?.message || (isKa ? 'ქსელის შეცდომა' : 'Network error'),
+          message: errDetail,
         },
       }));
       return 'error';
@@ -520,13 +703,15 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
                 <FileText className="w-6 h-6" />
               </span>
               <h2 className="text-xl sm:text-2xl font-black">
-                {isKa ? 'პროდუქტების აღწერების ტაბი (AI & Web Grounding)' : 'Admin Descriptions Studio (AI & Web Research)'}
+                {isKa
+                  ? 'პროდუქტების აღწერების სტუდია (English Only & Viral Tags)'
+                  : 'Admin Descriptions Studio (English Only & Viral Tags)'}
               </h2>
             </div>
             <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">
               {isKa
-                ? 'უსაფრთხოდ განაახლეთ მხოლოდ პროდუქტების description ველი (Cloudflare D1). გამოიყენეთ Google Gemini AI და ვებ ძიება (Web Grounding) ზუსტი სპეციფიკაციების, მასალებისა და ბრენდული აღწერებისთვის, სრულიად ხელუხლებლად დატოვეთ ID, სათაური, ფასი, სურათები და კატეგორიები.'
-                : 'Safely update ONLY the description field in Cloudflare D1 for selected products. Leverages Google Gemini AI and web search grounding to look up verified specs and write brand-grade descriptions while leaving ID, slug, title, price, images, and category 100% intact.'}
+                ? 'განაახლეთ მხოლოდ description ველი Cloudflare D1-ში მკაცრად ინგლისურ ენაზე (Google Gemini + Web Research) და მიიღეთ YouTube SEO & TikTok/Reels/Facebook Viral ტეგები თითოეული პროდუქტისთვის — ID, slug, სათაური, ფასი, სურათები და R2 სრულიად ხელუხლებელი რჩება.'
+                : 'Safely update ONLY the description column in Cloudflare D1 with strict English-only, conversion-focused copy powered by Gemini & Google Search grounding, while generating ready-to-copy YouTube SEO & Social Viral Tags per product. Product titles, IDs, slugs, prices, images, categories, and R2 media stay 100% untouched.'}
             </p>
           </div>
 
@@ -539,7 +724,7 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
               className="px-3 py-2.5 rounded-2xl bg-slate-800/90 border border-white/15 text-xs font-bold text-slate-100 cursor-pointer focus:outline-none disabled:opacity-50"
             >
               <option value={1}>{isKa ? '1x თანმიმდევრული (უსაფრთხო)' : '1x Sequential (Safest)'}</option>
-              <option value={2}>{isKa ? '2x პარალელური (სწრაფი)' : '2x Parallel (Max 2)'}</option>
+              <option value={2}>{isKa ? '2x პარალელური (მაქს. 2)' : '2x Parallel (Max 2)'}</option>
             </select>
 
             {failedRows.length > 0 && !isProcessing && (
@@ -623,8 +808,20 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
             onClick={handleToggleSelectAll}
             className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 transition-colors cursor-pointer text-xs font-bold text-slate-700 dark:text-slate-200 flex items-center space-x-1.5"
           >
-            {allFilteredSelected ? <CheckSquare className="w-3.5 h-3.5 text-blue-600" /> : <Square className="w-3.5 h-3.5 text-slate-400" />}
-            <span>{allFilteredSelected ? (isKa ? 'მონიშვნის მოხსნა' : 'Deselect All') : (isKa ? 'ყველას მონიშვნა' : 'Select All Filtered')}</span>
+            {allFilteredSelected ? (
+              <CheckSquare className="w-3.5 h-3.5 text-blue-600" />
+            ) : (
+              <Square className="w-3.5 h-3.5 text-slate-400" />
+            )}
+            <span>
+              {allFilteredSelected
+                ? isKa
+                  ? 'მონიშვნის მოხსნა'
+                  : 'Deselect All'
+                : isKa
+                ? 'ყველას მონიშვნა'
+                : 'Select All Filtered'}
+            </span>
           </button>
         </div>
       </div>
@@ -638,7 +835,7 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
               <p className="text-xs font-bold text-blue-900 dark:text-blue-200">
                 {isKa
                   ? `მიმდინარეობს აღწერების გენერაცია (${completedCount} / ${batchTotalCount})...`
-                  : `Processing descriptions (${completedCount} / ${batchTotalCount}, ${concurrency}x)...`}
+                  : `Processing English descriptions & viral tags (${completedCount} / ${batchTotalCount}, ${concurrency}x)...`}
               </p>
               <p className="text-[11px] text-blue-700 dark:text-blue-400">
                 {isKa
@@ -700,10 +897,12 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
                     className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer disabled:opacity-50"
                   />
                 </th>
-                <th className="p-3.5">{isKa ? 'პროდუქტი' : 'Product & Image'}</th>
+                <th className="p-3.5">{isKa ? 'პროდუქტი (სათაური უცვლელია)' : 'Product & Image (Verbatim Title)'}</th>
                 <th className="p-3.5">{isKa ? 'კატეგორია' : 'Category'}</th>
-                <th className="p-3.5">{isKa ? 'მიმდინარე აღწერა (Preview)' : 'Current Description Preview'}</th>
-                <th className="p-3.5 text-center min-w-[230px]">{isKa ? 'სტატუსი' : 'Status'}</th>
+                <th className="p-3.5 min-w-[380px]">
+                  {isKa ? 'აღწერა & Social / YouTube Viral ტეგები' : 'Description Preview & Social / YouTube Viral Tags'}
+                </th>
+                <th className="p-3.5 text-center min-w-[250px]">{isKa ? 'სტატუსი & დიაგნოსტიკა' : 'Status & Diagnostics'}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -721,6 +920,7 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
                   const isChecked = selectedIds.has(prod.id);
                   const statusInfo = progressMap[prod.id];
                   const displayedDescription = previewOverrides[prod.id] ?? prod.description;
+                  const rowTags = tagsMap[prod.id];
                   const isExpanded = expandedErrorIds.has(prod.id);
                   const fullTooltip =
                     statusInfo?.status === 'error'
@@ -733,14 +933,18 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
                         }`
                       : undefined;
 
+                  const combinedTagsClipboard = rowTags
+                    ? `YouTube SEO & Shorts Tags:\n${rowTags.youtubeTags}\n\nTikTok / Instagram Reels / Facebook Hashtags:\n${rowTags.socialHashtags}`
+                    : '';
+
                   return (
                     <tr
                       key={prod.id}
-                      className={`transition-colors ${
+                      className={`align-top transition-colors ${
                         isChecked ? 'bg-blue-50/50 dark:bg-blue-950/20' : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
                       }`}
                     >
-                      <td className="p-3.5 text-center">
+                      <td className="p-3.5 text-center pt-4">
                         <input
                           type="checkbox"
                           checked={isChecked}
@@ -773,28 +977,159 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
                         </span>
                       </td>
 
-                      <td className="p-3.5 max-w-md">
-                        <p className="text-slate-600 dark:text-slate-400 text-[11px] line-clamp-2 leading-relaxed" title={displayedDescription}>
-                          {displayedDescription || (isKa ? '(აღწერა ცარიელია)' : '(No description yet)')}
-                        </p>
+                      <td className="p-3.5 max-w-xl space-y-2.5">
+                        <div className="space-y-1">
+                          <p
+                            className={`text-slate-700 dark:text-slate-300 text-[11px] leading-relaxed whitespace-pre-line ${
+                              expandedDescIds.has(prod.id) ? '' : 'line-clamp-3'
+                            }`}
+                            title={displayedDescription}
+                          >
+                            {displayedDescription || (isKa ? '(აღწერა ცარიელია)' : '(No description yet)')}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {displayedDescription && displayedDescription.length > 180 && (
+                              <button
+                                type="button"
+                                onClick={() => toggleExpandedDesc(prod.id)}
+                                className="text-[10px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                              >
+                                {expandedDescIds.has(prod.id)
+                                  ? isKa
+                                    ? 'შეკეცვა'
+                                    : 'Collapse'
+                                  : isKa
+                                  ? 'სრული ტექსტი'
+                                  : 'Show full English description'}
+                              </button>
+                            )}
+                            {!rowTags && (
+                              <button
+                                type="button"
+                                disabled={isProcessing || generatingTagsId !== null}
+                                onClick={() => handleGenerateTagsOnly(prod.id)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/50 border border-indigo-200 dark:border-indigo-800/80 text-[10px] font-bold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 disabled:opacity-50 cursor-pointer transition-colors"
+                              >
+                                {generatingTagsId === prod.id ? (
+                                  <Loader2 className="w-2.5 h-2.5 animate-spin" />
+                                ) : (
+                                  <Hash className="w-2.5 h-2.5" />
+                                )}
+                                <span>{isKa ? 'Viral ტეგების გენერაცია' : 'Generate Viral Tags Only'}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {rowTags && (rowTags.youtubeTags || rowTags.socialHashtags) && (
+                          <div className="rounded-2xl border border-indigo-200/80 dark:border-indigo-900/70 bg-indigo-50/60 dark:bg-indigo-950/25 p-3 space-y-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5 text-[11px] font-black text-indigo-900 dark:text-indigo-200">
+                                <Hash className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                <span>{isKa ? 'Social & YouTube Viral ტეგები' : 'Social & YouTube Viral Tags'}</span>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                {rowTags.youtubeTags && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      copyToClipboard(rowTags.youtubeTags, `${prod.id}:yt`, 'YouTube SEO & Shorts Tags')
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-red-300 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors inline-flex items-center gap-1"
+                                  >
+                                    {copiedTagKey === `${prod.id}:yt` ? (
+                                      <Check className="w-3 h-3 text-emerald-600" />
+                                    ) : (
+                                      <Youtube className="w-3 h-3 text-red-500" />
+                                    )}
+                                    <span>{copiedTagKey === `${prod.id}:yt` ? 'Copied' : 'YT'}</span>
+                                  </button>
+                                )}
+                                {rowTags.socialHashtags && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      copyToClipboard(
+                                        rowTags.socialHashtags,
+                                        `${prod.id}:social`,
+                                        'TikTok / Reels / FB Hashtags'
+                                      )
+                                    }
+                                    className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-blue-300 text-[10px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer transition-colors inline-flex items-center gap-1"
+                                  >
+                                    {copiedTagKey === `${prod.id}:social` ? (
+                                      <Check className="w-3 h-3 text-emerald-600" />
+                                    ) : (
+                                      <Share2 className="w-3 h-3 text-blue-500" />
+                                    )}
+                                    <span>{copiedTagKey === `${prod.id}:social` ? 'Copied' : 'Social'}</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    copyToClipboard(combinedTagsClipboard, `${prod.id}:all`, 'Social & YouTube Viral Tags')
+                                  }
+                                  className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[10px] font-black cursor-pointer transition-colors inline-flex items-center gap-1 shadow-sm"
+                                >
+                                  {copiedTagKey === `${prod.id}:all` ? (
+                                    <>
+                                      <Check className="w-3 h-3" />
+                                      <span>{isKa ? 'დაკოპირდა!' : 'Copied!'}</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Copy className="w-3 h-3" />
+                                      <span>{isKa ? 'ტეგების კოპირება' : 'Copy Tags'}</span>
+                                    </>
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+
+                            {rowTags.youtubeTags && (
+                              <div className="space-y-0.5">
+                                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                  YouTube SEO &amp; Shorts Tags
+                                </p>
+                                <p className="text-[11px] text-slate-800 dark:text-slate-200 leading-relaxed select-all break-words">
+                                  {rowTags.youtubeTags}
+                                </p>
+                              </div>
+                            )}
+
+                            {rowTags.socialHashtags && (
+                              <div className="space-y-0.5">
+                                <p className="text-[10px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                                  TikTok / Instagram Reels / Facebook Hashtags
+                                </p>
+                                <p className="text-[11px] text-indigo-800 dark:text-indigo-300 font-medium leading-relaxed select-all break-words">
+                                  {rowTags.socialHashtags}
+                                </p>
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </td>
 
                       <td className="p-3.5 text-center align-middle">
                         {statusInfo?.status === 'updated' ? (
-                          <div className="inline-flex flex-col items-center gap-0.5">
+                          <div className="inline-flex flex-col items-center gap-1">
                             <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 font-bold text-[10px]">
                               <CheckCircle2 className="w-3 h-3" />
-                              <span>{isKa ? 'განახლდა' : 'Updated'}</span>
+                              <span>{isKa ? 'განახლდა (EN)' : 'Updated'}</span>
                             </span>
                             {statusInfo.modelUsed && (
-                              <span className="text-[9px] text-slate-400 font-mono">
-                                {statusInfo.modelUsed}{statusInfo.grounded ? ' + Search' : ''}
+                              <span className="text-[9px] text-slate-500 dark:text-slate-400 font-mono">
+                                {statusInfo.modelUsed}
+                                {statusInfo.grounded ? ' + Search' : ''}
                               </span>
                             )}
                           </div>
                         ) : statusInfo?.status === 'error' ? (
                           <div
-                            className="inline-flex flex-col items-center gap-1 max-w-[280px]"
+                            className="inline-flex flex-col items-center gap-1.5 max-w-[300px]"
                             title={fullTooltip}
                           >
                             <button
@@ -804,8 +1139,8 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
                             >
                               <AlertCircle className="w-3 h-3 shrink-0" />
                               <span>
-                                {isKa ? 'შეცდომა' : 'Error'}
-                                {statusInfo.httpStatus ? ` (HTTP ${statusInfo.httpStatus})` : ' (Network)'}
+                                {isKa ? 'შეცდომა' : 'Error'} ·{' '}
+                                {statusInfo.httpStatus ? `HTTP ${statusInfo.httpStatus}` : 'Network Error'}
                               </span>
                               {isExpanded ? (
                                 <ChevronUp className="w-3 h-3 shrink-0" />
@@ -814,19 +1149,16 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
                               )}
                             </button>
                             {statusInfo.message && (
-                              <span
-                                className={`text-[10px] leading-tight text-red-600 dark:text-red-400 break-words ${
-                                  isExpanded ? '' : 'line-clamp-2'
-                                }`}
-                              >
-                                <span className="font-mono font-semibold uppercase">
-                                  {statusInfo.stage === 'save' ? 'Save' : 'Gen'}:
+                              <span className="text-[10px] leading-snug text-red-700 dark:text-red-300 break-words text-left bg-red-50/80 dark:bg-red-950/40 px-2 py-1 rounded-lg border border-red-200/70 dark:border-red-900/60 w-full">
+                                <span className="font-mono font-bold uppercase">
+                                  [{statusInfo.stage === 'save' ? 'Save' : 'Gemini'}
+                                  {statusInfo.httpStatus ? ` · HTTP ${statusInfo.httpStatus}` : ''}]:
                                 </span>{' '}
                                 {statusInfo.message}
                               </span>
                             )}
                             {isExpanded && statusInfo.attempts && statusInfo.attempts.length > 0 && (
-                              <div className="mt-1 w-full text-left p-2 rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 text-[9px] font-mono text-red-800 dark:text-red-300 space-y-0.5 break-all">
+                              <div className="mt-0.5 w-full text-left p-2 rounded-lg bg-red-50 dark:bg-red-950/60 border border-red-200 dark:border-red-900 text-[9px] font-mono text-red-800 dark:text-red-300 space-y-0.5 break-all">
                                 {statusInfo.attempts.map((a, idx) => (
                                   <div key={idx}>{a}</div>
                                 ))}
@@ -878,12 +1210,12 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
               </div>
               <div>
                 <h3 className="text-lg font-black text-slate-900 dark:text-white">
-                  {isKa ? 'დადასტურება: AI აღწერების განახლება' : 'Confirm AI Description Update'}
+                  {isKa ? 'დადასტურება: ინგლისური აღწერების განახლება' : 'Confirm English-Only Description Update'}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {isKa
-                    ? `არჩეულია ${targetCount} პროდუქტი (${concurrency}x რეჟიმი). განახლდება მხოლოდ description ველი.`
-                    : `${targetCount} product${targetCount === 1 ? '' : 's'} queued (${concurrency}x mode). Only the description column will be updated.`}
+                    ? `არჩეულია ${targetCount} პროდუქტი (${concurrency}x რეჟიმი). განახლდება მხოლოდ description ველი ინგლისურად.`
+                    : `${targetCount} product${targetCount === 1 ? '' : 's'} queued (${concurrency}x mode). Generates English-only descriptions + Viral Tags.`}
                 </p>
               </div>
             </div>
@@ -894,9 +1226,21 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
                 <span>{isKa ? 'მკაცრი უსაფრთხოების გარანტია:' : 'Strict Database Safety Guaranteed:'}</span>
               </p>
               <ul className="list-disc list-inside space-y-1 pl-1 text-[11px]">
-                <li>{isKa ? 'არ შეიცვლება ID, სათაური, ფასი, სურათები და კატეგორია.' : 'ID, slug, title, price, images, category & stock remain untouched.'}</li>
-                <li>{isKa ? 'არცერთი ფაილი Cloudflare R2-ში არ იხსნება ან იცვლება.' : 'No R2 assets or search-indexed links are ever modified.'}</li>
-                <li>{isKa ? 'გამოიყენება ვებ ძიების დადასტურებული სპეციფიკაციები.' : 'Grounded web research with automatic model fallback and strict per-item isolation.'}</li>
+                <li>
+                  {isKa
+                    ? 'მხოლოდ ინგლისური description (UPDATE products SET description = ? WHERE id = ?).'
+                    : 'Runs strictly scoped UPDATE products SET description = ? WHERE id = ? (English-only enforced).'}
+                </li>
+                <li>
+                  {isKa
+                    ? 'ID, slug, სათაური, ფასი, სურათები, კატეგორია და R2 სრულიად ხელუხლებელია.'
+                    : 'ID, slug, verbatim title, price, images, category, users, analytics & R2 remain 100% untouched.'}
+                </li>
+                <li>
+                  {isKa
+                    ? 'YouTube და Social Viral ტეგები გამოჩნდება სტუდიაში კოპირებისთვის და არ ჩაიწერება სათაურში ან აღწერაში.'
+                    : 'Viral YouTube & Social tags display per row for 1-click copy without altering title or description.'}
+                </li>
               </ul>
             </div>
 

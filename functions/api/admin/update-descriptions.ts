@@ -93,12 +93,223 @@ function isModelDailyQuotaError(message: string): boolean {
   );
 }
 
+const ENGLISH_COPYWRITER_SYSTEM_INSTRUCTION = `You are a senior e-commerce conversion copywriter and viral social SEO strategist for DBUY Store.
+CRITICAL RULES:
+1. OUTPUT LANGUAGE: Write 100% in clean, natural, fluent, conversion-focused AMERICAN/GLOBAL ENGLISH ONLY.
+2. FORBIDDEN LANGUAGES: NEVER output Georgian script (Mkhedruli ა-ჰ, Asomtavruli, Mtavruli), Cyrillic, Armenian, Hebrew, Arabic, Greek, CJK, Hangul, Kana, or any non-English words or mixed-language text. Even if the product title or reference description contains Georgian or another language, extract factual specs only and write the entire response strictly in English.
+3. TITLE INTEGRITY: Never alter, rewrite, or suggest changing the product title. Never start the description by repeating the raw keyword-stuffed title, and never include SKU/price/shipping boilerplate.
+4. VERIFIED ACCURACY: Use Google Search grounding when available to verify real specs, materials, dimensions, compatibility, and features. Zero exaggerated or fabricated claims, zero generic template filler.
+5. STRICT OUTPUT FORMAT: Return ONLY the three exact delimited blocks (===DESCRIPTION_START===...===DESCRIPTION_END===, ===YOUTUBE_TAGS_START===...===YOUTUBE_TAGS_END===, ===SOCIAL_HASHTAGS_START===...===SOCIAL_HASHTAGS_END===) with no introductory or concluding conversational text.`;
+
+function buildDescriptionAndTagsPrompt(prodTitle: string, prodCategory: string, existingDesc: string): string {
+  const hasNonLatin = containsNonEnglishScript(existingDesc);
+  const referenceDesc = existingDesc
+    ? hasNonLatin
+      ? `[Reference specs in another language — translate factual specs ONLY and write 100% in English; NEVER output Georgian or non-English script]: ${existingDesc}`
+      : existingDesc
+    : '(None provided)';
+
+  return `Analyze the product below and use Google Search grounding when available to verify specifications, materials, dimensions, compatibility, and real-world benefits.
+
+Product Title (keep 100% verbatim in database, do NOT modify or rewrite): ${prodTitle}
+Category: ${prodCategory}
+Existing Description Reference: ${referenceDesc}
+
+Generate all three blocks below strictly in ENGLISH ONLY:
+
+===DESCRIPTION_START===
+Write 2 to 3 clean, persuasive, conversion-focused English paragraphs tailored strictly to this exact product. Emphasize real-world benefits, build quality, and verified specs like leading global e-commerce brands. English ONLY — zero Georgian or non-English characters, zero conversational filler.
+===DESCRIPTION_END===
+
+===YOUTUBE_TAGS_START===
+Provide 14 to 18 high-search-volume YouTube SEO & Shorts tags on one comma-separated line. Include exact product/model keywords, high-intent buyer search terms, plus viral discovery tags such as #Shorts and #TechFinds (or the strongest niche discovery tag for this category). English ONLY.
+===YOUTUBE_TAGS_END===
+
+===SOCIAL_HASHTAGS_START===
+Provide 14 to 18 high-converting TikTok, Instagram Reels, and Facebook hashtags on one space-separated line (each tag starting with #). Mix broad viral reach hashtags (#TikTokMadeMeBuyIt #MustHave #ViralProducts #Unboxing) with niche buyer-intent hashtags specific to this item. English ONLY.
+===SOCIAL_HASHTAGS_END===`;
+}
+
+function containsNonEnglishScript(text: string): boolean {
+  return /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F\u0400-\u04FF\u0530-\u058F\u0590-\u05FF\u0600-\u06FF\u0370-\u03FF\u0900-\u097F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/.test(
+    text
+  );
+}
+
+function stripMarkdownFences(raw: string): string {
+  return raw
+    .replace(/^```(?:json|markdown|text)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+}
+
+function extractDelimitedSection(raw: string, startMarker: string, endMarker: string): string {
+  const escStart = startMarker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escEnd = endMarker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exactMatch = raw.match(new RegExp(`${escStart}\\s*([\\s\\S]*?)\\s*${escEnd}`, 'i'));
+  if (exactMatch?.[1]) {
+    return stripMarkdownFences(exactMatch[1]).trim();
+  }
+  const fallbackMatch = raw.match(
+    new RegExp(`${escStart}\\s*([\\s\\S]*?)(?=\\s*===[A-Z0-9_]+_(?:START|END)===|$)`, 'i')
+  );
+  return fallbackMatch?.[1] ? stripMarkdownFences(fallbackMatch[1]).trim() : '';
+}
+
+function isTechOrientedProduct(title: string, category: string): boolean {
+  return /tech|gadget|electronic|audio|headphone|earbud|speaker|smart|gaming|usb|charger|watch|camera|led|lamp|keyboard|mouse|phone|computer|laptop|cable/i.test(
+    `${title} ${category}`
+  );
+}
+
+function normalizeYouTubeTags(raw: string, prodTitle = '', prodCategory = ''): string {
+  const cleaned = stripMarkdownFences(raw)
+    .replace(/\r?\n+/g, ', ')
+    .replace(/\s*,\s*/g, ', ')
+    .replace(/^,+|,+$/g, '')
+    .trim();
+  if (!cleaned) return '';
+  const parts = cleaned
+    .split(',')
+    .map((s) => s.replace(/^(?:[-*•]+|\d+[.)])\s*/, '').replace(/^["'`]+|["'`]+$/g, '').trim())
+    .filter(Boolean);
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const p of parts) {
+    const key = p.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      deduped.push(p);
+    }
+  }
+  if (!seen.has('#shorts') && !seen.has('shorts')) {
+    deduped.push('#Shorts');
+  }
+  if (isTechOrientedProduct(prodTitle, prodCategory) && !seen.has('#techfinds') && !seen.has('techfinds')) {
+    deduped.push('#TechFinds');
+  }
+  return deduped.join(', ');
+}
+
+function normalizeSocialHashtags(raw: string): string {
+  const cleaned = stripMarkdownFences(raw)
+    .replace(/,/g, ' ')
+    .replace(/\r?\n+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  const tokens = cleaned
+    .split(/\s+/)
+    .map((t) => t.replace(/^[-*•]+/, '').trim())
+    .filter(Boolean)
+    .map((t) => `#${t.replace(/^#+/, '').replace(/[^a-zA-Z0-9_]/g, '')}`)
+    .filter((t) => t.length > 1);
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const t of tokens) {
+    const key = t.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      deduped.push(t);
+    }
+  }
+  return deduped.join(' ');
+}
+
+function parseGeneratedDescriptionAndTags(
+  rawText: string,
+  prodTitle = '',
+  prodCategory = ''
+): {
+  ok: boolean;
+  description: string;
+  youtubeTags: string;
+  socialHashtags: string;
+  status?: number;
+  error?: string;
+} {
+  const raw = stripMarkdownFences(rawText || '');
+  if (!raw) {
+    return {
+      ok: false,
+      description: '',
+      youtubeTags: '',
+      socialHashtags: '',
+      status: 502,
+      error: 'Model returned empty output.',
+    };
+  }
+
+  let description = extractDelimitedSection(raw, '===DESCRIPTION_START===', '===DESCRIPTION_END===');
+  let youtubeTags = extractDelimitedSection(raw, '===YOUTUBE_TAGS_START===', '===YOUTUBE_TAGS_END===');
+  let socialHashtags = extractDelimitedSection(raw, '===SOCIAL_HASHTAGS_START===', '===SOCIAL_HASHTAGS_END===');
+
+  if (!description && raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.description === 'string') description = parsed.description.trim();
+      if (Array.isArray(parsed?.youtubeTags)) youtubeTags = parsed.youtubeTags.join(', ');
+      else if (typeof parsed?.youtubeTags === 'string') youtubeTags = parsed.youtubeTags.trim();
+      if (Array.isArray(parsed?.socialHashtags)) socialHashtags = parsed.socialHashtags.join(' ');
+      else if (typeof parsed?.socialHashtags === 'string') socialHashtags = parsed.socialHashtags.trim();
+    } catch {
+      // ignore invalid JSON fallback
+    }
+  }
+
+  description = description.trim();
+  youtubeTags = normalizeYouTubeTags(youtubeTags, prodTitle, prodCategory);
+  socialHashtags = normalizeSocialHashtags(socialHashtags);
+
+  if (description.length < 25) {
+    return {
+      ok: false,
+      description,
+      youtubeTags,
+      socialHashtags,
+      status: 502,
+      error: 'Model output missing structured English description block.',
+    };
+  }
+
+  if (
+    containsNonEnglishScript(description) ||
+    containsNonEnglishScript(youtubeTags) ||
+    containsNonEnglishScript(socialHashtags)
+  ) {
+    return {
+      ok: false,
+      description: '',
+      youtubeTags: '',
+      socialHashtags: '',
+      status: 422,
+      error: 'Rejected non-English output: generated copy contained Georgian or non-Latin characters.',
+    };
+  }
+
+  if (!youtubeTags || !socialHashtags) {
+    return {
+      ok: false,
+      description,
+      youtubeTags,
+      socialHashtags,
+      status: 502,
+      error: 'Model output missing YouTube SEO tags or Social hashtags block.',
+    };
+  }
+
+  return { ok: true, description, youtubeTags, socialHashtags };
+}
+
 async function generateDescriptionWithFallback(
   ai: GoogleGenAI,
-  prompt: string
+  prompt: string,
+  prodTitle: string,
+  prodCategory: string
 ): Promise<{
   ok: boolean;
   description?: string;
+  youtubeTags?: string;
+  socialHashtags?: string;
   modelUsed?: string;
   grounded?: boolean;
   status: number;
@@ -108,14 +319,13 @@ async function generateDescriptionWithFallback(
   const attempts: Array<{ model: string; useSearch: boolean }> = [
     { model: 'gemini-4-hydrogen', useSearch: true },
     { model: 'gemini-helium', useSearch: true },
-    { model: 'gemini-3.5-flash-lite', useSearch: true },
     { model: 'gemini-4-hydrogen', useSearch: false },
     { model: 'gemini-helium', useSearch: false },
     { model: 'gemini-3.5-flash-lite', useSearch: false },
   ];
 
   const startedAt = Date.now();
-  const TOTAL_BUDGET_MS = 22_000;
+  const TOTAL_BUDGET_MS = 26_000;
   let lastStatus = 500;
   let lastError = 'Gemini AI returned an empty description.';
   const exhaustedKeys = new Set<string>();
@@ -133,90 +343,76 @@ async function generateDescriptionWithFallback(
       break;
     }
 
-    const maxRetries = 1;
-    for (let retry = 0; retry <= maxRetries; retry++) {
-      const remForCall = TOTAL_BUDGET_MS - (Date.now() - startedAt);
-      if (remForCall < 2000) break;
+    try {
+      // maxRetries: 0 disables the SDK's hidden 33s internal retry loop so we stay well inside Cloudflare Worker limits
+      const interaction: any = await ai.interactions.create(
+        {
+          model: attempt.model,
+          input: prompt,
+          system_instruction: ENGLISH_COPYWRITER_SYSTEM_INSTRUCTION,
+          ...(attempt.useSearch ? { tools: [{ type: 'google_search' }] } : {}),
+          store: false,
+        },
+        {
+          maxRetries: 0,
+          timeout: Math.min(11_000, remainingMs),
+        } as any
+      );
 
-      try {
-        // maxRetries: 0 disables the SDK's hidden 33s internal retry loop so we stay well inside Cloudflare Worker limits
-        const interaction: any = await ai.interactions.create(
-          {
-            model: attempt.model,
-            input: prompt,
-            ...(attempt.useSearch ? { tools: [{ type: 'google_search' }] } : {}),
-            store: false,
-          },
-          {
-            maxRetries: 0,
-            timeout: Math.min(11_000, remForCall),
-          } as any
-        );
-
-        if (interaction?.status === 'failed' || interaction?.error) {
-          const diag = extractDiagnosticError(interaction?.error || interaction);
-          lastStatus = diag.status || 502;
-          lastError = `[${attempt.model}${attempt.useSearch ? '+search' : ''}] ${diag.message}`;
-          attemptTrace.push(`${attemptKey} -> HTTP ${lastStatus}: ${diag.message}`);
-          break;
-        }
-
-        const text = extractInteractionText(interaction);
-        if (text.length >= 15) {
-          return {
-            ok: true,
-            description: text,
-            modelUsed: attempt.model,
-            grounded: attempt.useSearch,
-            status: 200,
-            attempts: attemptTrace,
-          };
-        }
-
-        lastStatus = 502;
-        lastError = `[${attempt.model}${attempt.useSearch ? '+search' : ''}] Model returned empty or too-short output.`;
-        attemptTrace.push(`${attemptKey} -> HTTP 502: empty output`);
-        break;
-      } catch (err: any) {
-        const diag = extractDiagnosticError(err);
-        lastStatus = diag.status;
+      if (interaction?.status === 'failed' || interaction?.error) {
+        const diag = extractDiagnosticError(interaction?.error || interaction);
+        lastStatus = diag.status || 502;
         lastError = `[${attempt.model}${attempt.useSearch ? '+search' : ''}] ${diag.message}`;
-        attemptTrace.push(`${attemptKey} -> HTTP ${diag.status}: ${diag.message}`);
+        attemptTrace.push(`${attemptKey} -> HTTP ${lastStatus}: ${diag.message}`);
+        continue;
+      }
 
-        // Immediately stop on invalid API key / auth failure
-        if (diag.status === 401 || (diag.status === 403 && /api.?key|permission/i.test(diag.message))) {
-          return {
-            ok: false,
-            status: diag.status,
-            error: lastError,
-            attempts: attemptTrace,
-          };
-        }
+      const rawText = extractInteractionText(interaction);
+      const parsed = parseGeneratedDescriptionAndTags(rawText, prodTitle, prodCategory);
+      if (parsed.ok) {
+        return {
+          ok: true,
+          description: parsed.description,
+          youtubeTags: parsed.youtubeTags,
+          socialHashtags: parsed.socialHashtags,
+          modelUsed: attempt.model,
+          grounded: attempt.useSearch,
+          status: 200,
+          attempts: attemptTrace,
+        };
+      }
 
-        // If a model hit daily quota, skip both grounded and ungrounded for that model;
-        // if grounded search quota was exceeded, only skip grounded for that model so ungrounded can still run.
-        if (isHardQuotaError(diag.status, diag.message)) {
-          exhaustedKeys.add(attemptKey);
-          if (isModelDailyQuotaError(diag.message)) {
-            exhaustedKeys.add(`${attempt.model}:plain`);
-            exhaustedKeys.add(`${attempt.model}:search`);
-          }
-          break;
-        }
+      lastStatus = parsed.status || 502;
+      lastError = `[${attempt.model}${attempt.useSearch ? '+search' : ''}] ${parsed.error || 'Invalid output format.'}`;
+      attemptTrace.push(`${attemptKey} -> HTTP ${lastStatus}: ${parsed.error || 'invalid output'}`);
+    } catch (err: any) {
+      const diag = extractDiagnosticError(err);
+      lastStatus = diag.status;
+      lastError = `[${attempt.model}${attempt.useSearch ? '+search' : ''}] ${diag.message}`;
+      attemptTrace.push(`${attemptKey} -> HTTP ${diag.status}: ${diag.message}`);
 
-        // Non-retryable tool/model 400/404 -> immediately fall back
-        if (diag.status === 400 || diag.status === 404) {
-          exhaustedKeys.add(attemptKey);
-          break;
-        }
+      // Immediately stop on invalid API key / auth failure
+      if (diag.status === 401 || (diag.status === 403 && /api.?key|permission/i.test(diag.message))) {
+        return {
+          ok: false,
+          status: diag.status,
+          error: lastError,
+          attempts: attemptTrace,
+        };
+      }
 
-        const remAfterErr = TOTAL_BUDGET_MS - (Date.now() - startedAt);
-        if (isTransientStatus(diag.status) && retry < maxRetries && remAfterErr > 5000) {
-          const delayMs = 600 + Math.floor(Math.random() * 250);
-          await sleep(delayMs);
-          continue;
+      // If a model hit daily quota, skip both grounded and ungrounded for that model;
+      // if grounded search quota was exceeded, only skip grounded for that model so ungrounded can still run.
+      if (isHardQuotaError(diag.status, diag.message)) {
+        exhaustedKeys.add(attemptKey);
+        if (isModelDailyQuotaError(diag.message)) {
+          exhaustedKeys.add(`${attempt.model}:plain`);
+          exhaustedKeys.add(`${attempt.model}:search`);
         }
-        break;
+      } else if (diag.status === 400 || diag.status === 404) {
+        exhaustedKeys.add(attemptKey);
+      } else if (isTransientStatus(diag.status) && TOTAL_BUDGET_MS - (Date.now() - startedAt) > 4000) {
+        await sleep(350);
       }
     }
   }
@@ -316,6 +512,17 @@ export const onRequestPost = async (context: { request: Request; env: any }) => 
           400
         );
       }
+      if (containsNonEnglishScript(description)) {
+        return jsonResponse(
+          {
+            success: false,
+            status: 422,
+            error: 'Rejected non-English description: Georgian or non-Latin characters are not permitted.',
+          },
+          corsHeaders,
+          422
+        );
+      }
 
       const lookup = await fetchProductForDescription(db, cleanId);
       if (lookup.error) {
@@ -392,7 +599,10 @@ export const onRequestPost = async (context: { request: Request; env: any }) => 
       return jsonResponse({ success: false, status: 400, error: 'No product IDs provided' }, corsHeaders, 400);
     }
 
-    const procEnv = typeof process !== 'undefined' ? process.env : undefined;
+    const procEnv: Record<string, string | undefined> | undefined =
+      typeof process !== 'undefined' && process?.env
+        ? (process.env as Record<string, string | undefined>)
+        : undefined;
     const rawKey =
       env?.GEMINI_API_KEY ||
       env?.GOOGLE_API_KEY ||
@@ -416,7 +626,7 @@ export const onRequestPost = async (context: { request: Request; env: any }) => 
 
     const ai = new GoogleGenAI({
       apiKey,
-      httpOptions: { timeout: 12000, headers: { 'User-Agent': 'aistudio-build' } },
+      httpOptions: { timeout: 14000, headers: { 'User-Agent': 'aistudio-build' } },
     });
 
     let successCount = 0;
@@ -426,6 +636,8 @@ export const onRequestPost = async (context: { request: Request; env: any }) => 
       ok: boolean;
       status: number;
       description?: string;
+      youtubeTags?: string;
+      socialHashtags?: string;
       modelUsed?: string;
       grounded?: boolean;
       error?: string;
@@ -456,17 +668,9 @@ export const onRequestPost = async (context: { request: Request; env: any }) => 
       const prodCategory = productRow.category || 'general';
       const existingDesc = productRow.description || '';
 
-      const prompt = `You are an expert e-commerce copywriter. Analyze the product title and category, and use web search grounding (Google Search) when available to verify specifications, materials, dimensions, compatibility, and real-world features for this exact item.
-Product Title: ${prodTitle}
-Category: ${prodCategory}
-Existing Description: ${existingDesc}
+      const prompt = buildDescriptionAndTagsPrompt(prodTitle, prodCategory, existingDesc);
 
-Strict Instructions:
-1. Write an individualized, natural, brand-grade product description tailored strictly to this specific item.
-2. Clean, persuasive, human-sounding like leading global e-commerce brands (zero generic template filler, zero exaggerated or unverified claims, zero keyword-stuffed title dumps).
-3. Do NOT include any introductory or concluding conversational filler. Return only the polished product description paragraphs.`;
-
-      const genResult = await generateDescriptionWithFallback(ai, prompt);
+      const genResult = await generateDescriptionWithFallback(ai, prompt, prodTitle, prodCategory);
       if (!genResult.ok || !genResult.description) {
         const msg = genResult.error || `AI generation failed for product ${cleanId}`;
         errors.push(msg);
@@ -487,6 +691,8 @@ Strict Instructions:
           ok: true,
           status: 200,
           description: genResult.description,
+          youtubeTags: genResult.youtubeTags,
+          socialHashtags: genResult.socialHashtags,
           modelUsed: genResult.modelUsed,
           grounded: genResult.grounded,
         });
@@ -521,6 +727,8 @@ Strict Instructions:
           ok: true,
           status: 200,
           description: genResult.description,
+          youtubeTags: genResult.youtubeTags,
+          socialHashtags: genResult.socialHashtags,
           modelUsed: genResult.modelUsed,
           grounded: genResult.grounded,
         });
@@ -548,6 +756,8 @@ Strict Instructions:
         status: responseStatus,
         successCount,
         description: results.length === 1 && results[0].ok ? results[0].description : undefined,
+        youtubeTags: results.length === 1 && results[0].ok ? results[0].youtubeTags : undefined,
+        socialHashtags: results.length === 1 && results[0].ok ? results[0].socialHashtags : undefined,
         modelUsed: results.length === 1 && results[0].ok ? results[0].modelUsed : undefined,
         grounded: results.length === 1 && results[0].ok ? results[0].grounded : undefined,
         error: firstFailure?.error,

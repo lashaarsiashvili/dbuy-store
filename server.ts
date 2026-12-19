@@ -6558,6 +6558,215 @@ function extractExpressInteractionText(interaction: any): string {
   return '';
 }
 
+const EXPRESS_DESC_SYSTEM_INSTRUCTION = `You are a senior e-commerce conversion copywriter and viral social SEO strategist for DBUY Store.
+CRITICAL RULES:
+1. OUTPUT LANGUAGE: Write 100% in clean, natural, fluent, conversion-focused AMERICAN/GLOBAL ENGLISH ONLY.
+2. FORBIDDEN LANGUAGES: NEVER output Georgian script (Mkhedruli ა-ჰ, Asomtavruli, Mtavruli), Cyrillic, Armenian, Hebrew, Arabic, Greek, CJK, Hangul, Kana, or any non-English words or mixed-language text. Even if the product title or reference description contains Georgian or another language, extract factual specs only and write the entire response strictly in English.
+3. TITLE INTEGRITY: Never alter, rewrite, or suggest changing the product title. Never start the description by repeating the raw keyword-stuffed title, and never include SKU/price/shipping boilerplate.
+4. VERIFIED ACCURACY: Use Google Search grounding when available to verify real specs, materials, dimensions, compatibility, and features. Zero exaggerated or fabricated claims, zero generic template filler.
+5. STRICT OUTPUT FORMAT: Return ONLY the three exact delimited blocks (===DESCRIPTION_START===...===DESCRIPTION_END===, ===YOUTUBE_TAGS_START===...===YOUTUBE_TAGS_END===, ===SOCIAL_HASHTAGS_START===...===SOCIAL_HASHTAGS_END===) with no introductory or concluding conversational text.`;
+
+function expressContainsNonEnglishScript(text: string): boolean {
+  return /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F\u0400-\u04FF\u0530-\u058F\u0590-\u05FF\u0600-\u06FF\u0370-\u03FF\u0900-\u097F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/.test(
+    text
+  );
+}
+
+function buildExpressDescriptionAndTagsPrompt(
+  prodTitle: string,
+  prodCategory: string,
+  existingDesc: string
+): string {
+  const hasNonLatin = expressContainsNonEnglishScript(existingDesc);
+  const referenceDesc = existingDesc
+    ? hasNonLatin
+      ? `[Reference specs in another language — translate factual specs ONLY and write 100% in English; NEVER output Georgian or non-English script]: ${existingDesc}`
+      : existingDesc
+    : '(None provided)';
+
+  return `Analyze the product below and use Google Search grounding when available to verify specifications, materials, dimensions, compatibility, and real-world benefits.
+
+Product Title (keep 100% verbatim in database, do NOT modify or rewrite): ${prodTitle}
+Category: ${prodCategory}
+Existing Description Reference: ${referenceDesc}
+
+Generate all three blocks below strictly in ENGLISH ONLY:
+
+===DESCRIPTION_START===
+Write 2 to 3 clean, persuasive, conversion-focused English paragraphs tailored strictly to this exact product. Emphasize real-world benefits, build quality, and verified specs like leading global e-commerce brands. English ONLY — zero Georgian or non-English characters, zero conversational filler.
+===DESCRIPTION_END===
+
+===YOUTUBE_TAGS_START===
+Provide 14 to 18 high-search-volume YouTube SEO & Shorts tags on one comma-separated line. Include exact product/model keywords, high-intent buyer search terms, plus viral discovery tags such as #Shorts and #TechFinds (or the strongest niche discovery tag for this category). English ONLY.
+===YOUTUBE_TAGS_END===
+
+===SOCIAL_HASHTAGS_START===
+Provide 14 to 18 high-converting TikTok, Instagram Reels, and Facebook hashtags on one space-separated line (each tag starting with #). Mix broad viral reach hashtags (#TikTokMadeMeBuyIt #MustHave #ViralProducts #Unboxing) with niche buyer-intent hashtags specific to this item. English ONLY.
+===SOCIAL_HASHTAGS_END===`;
+}
+
+function stripExpressFences(raw: string): string {
+  return raw
+    .replace(/^```(?:json|markdown|text)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+}
+
+function extractExpressSection(raw: string, startMarker: string, endMarker: string): string {
+  const escStart = startMarker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const escEnd = endMarker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exactMatch = raw.match(new RegExp(`${escStart}\\s*([\\s\\S]*?)\\s*${escEnd}`, 'i'));
+  if (exactMatch?.[1]) {
+    return stripExpressFences(exactMatch[1]).trim();
+  }
+  const fallbackMatch = raw.match(
+    new RegExp(`${escStart}\\s*([\\s\\S]*?)(?=\\s*===[A-Z0-9_]+_(?:START|END)===|$)`, 'i')
+  );
+  return fallbackMatch?.[1] ? stripExpressFences(fallbackMatch[1]).trim() : '';
+}
+
+function isExpressTechProduct(title: string, category: string): boolean {
+  return /tech|gadget|electronic|audio|headphone|earbud|speaker|smart|gaming|usb|charger|watch|camera|led|lamp|keyboard|mouse|phone|computer|laptop|cable/i.test(
+    `${title} ${category}`
+  );
+}
+
+function normalizeExpressYouTubeTags(raw: string, prodTitle = '', prodCategory = ''): string {
+  const cleaned = stripExpressFences(raw)
+    .replace(/\r?\n+/g, ', ')
+    .replace(/\s*,\s*/g, ', ')
+    .replace(/^,+|,+$/g, '')
+    .trim();
+  if (!cleaned) return '';
+  const parts = cleaned
+    .split(',')
+    .map((s) => s.replace(/^(?:[-*•]+|\d+[.)])\s*/, '').replace(/^["'`]+|["'`]+$/g, '').trim())
+    .filter(Boolean);
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const p of parts) {
+    const key = p.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      deduped.push(p);
+    }
+  }
+  if (!seen.has('#shorts') && !seen.has('shorts')) {
+    deduped.push('#Shorts');
+  }
+  if (isExpressTechProduct(prodTitle, prodCategory) && !seen.has('#techfinds') && !seen.has('techfinds')) {
+    deduped.push('#TechFinds');
+  }
+  return deduped.join(', ');
+}
+
+function normalizeExpressSocialHashtags(raw: string): string {
+  const cleaned = stripExpressFences(raw)
+    .replace(/,/g, ' ')
+    .replace(/\r?\n+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  const tokens = cleaned
+    .split(/\s+/)
+    .map((t) => t.replace(/^[-*•]+/, '').trim())
+    .filter(Boolean)
+    .map((t) => `#${t.replace(/^#+/, '').replace(/[^a-zA-Z0-9_]/g, '')}`)
+    .filter((t) => t.length > 1);
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const t of tokens) {
+    const key = t.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      deduped.push(t);
+    }
+  }
+  return deduped.join(' ');
+}
+
+function parseExpressGeneratedContent(
+  rawText: string,
+  prodTitle = '',
+  prodCategory = ''
+): {
+  ok: boolean;
+  description: string;
+  youtubeTags: string;
+  socialHashtags: string;
+  status?: number;
+  error?: string;
+} {
+  const raw = stripExpressFences(rawText || '');
+  if (!raw) {
+    return {
+      ok: false,
+      description: '',
+      youtubeTags: '',
+      socialHashtags: '',
+      status: 502,
+      error: 'Model returned empty output.',
+    };
+  }
+
+  let description = extractExpressSection(raw, '===DESCRIPTION_START===', '===DESCRIPTION_END===');
+  let youtubeTags = extractExpressSection(raw, '===YOUTUBE_TAGS_START===', '===YOUTUBE_TAGS_END===');
+  let socialHashtags = extractExpressSection(raw, '===SOCIAL_HASHTAGS_START===', '===SOCIAL_HASHTAGS_END===');
+
+  if (!description && raw.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (typeof parsed?.description === 'string') description = parsed.description.trim();
+      if (Array.isArray(parsed?.youtubeTags)) youtubeTags = parsed.youtubeTags.join(', ');
+      else if (typeof parsed?.youtubeTags === 'string') youtubeTags = parsed.youtubeTags.trim();
+      if (Array.isArray(parsed?.socialHashtags)) socialHashtags = parsed.socialHashtags.join(' ');
+      else if (typeof parsed?.socialHashtags === 'string') socialHashtags = parsed.socialHashtags.trim();
+    } catch {}
+  }
+
+  description = description.trim();
+  youtubeTags = normalizeExpressYouTubeTags(youtubeTags, prodTitle, prodCategory);
+  socialHashtags = normalizeExpressSocialHashtags(socialHashtags);
+
+  if (description.length < 25) {
+    return {
+      ok: false,
+      description,
+      youtubeTags,
+      socialHashtags,
+      status: 502,
+      error: 'Model output missing structured English description block.',
+    };
+  }
+
+  if (
+    expressContainsNonEnglishScript(description) ||
+    expressContainsNonEnglishScript(youtubeTags) ||
+    expressContainsNonEnglishScript(socialHashtags)
+  ) {
+    return {
+      ok: false,
+      description: '',
+      youtubeTags: '',
+      socialHashtags: '',
+      status: 422,
+      error: 'Rejected non-English output: generated copy contained Georgian or non-Latin characters.',
+    };
+  }
+
+  if (!youtubeTags || !socialHashtags) {
+    return {
+      ok: false,
+      description,
+      youtubeTags,
+      socialHashtags,
+      status: 502,
+      error: 'Model output missing YouTube SEO tags or Social hashtags block.',
+    };
+  }
+
+  return { ok: true, description, youtubeTags, socialHashtags };
+}
+
 app.post('/api/admin/update-descriptions', async (req, res) => {
   try {
     res.setHeader('Cache-Control', 'no-store');
@@ -6580,6 +6789,13 @@ app.post('/api/admin/update-descriptions', async (req, res) => {
       }
       if (!description || description.length < 15) {
         return res.status(400).json({ success: false, status: 400, error: 'Generated description is empty or too short to save' });
+      }
+      if (expressContainsNonEnglishScript(description)) {
+        return res.status(422).json({
+          success: false,
+          status: 422,
+          error: 'Rejected non-English description: Georgian or non-Latin characters are not permitted.',
+        });
       }
       const product = storeDb.products.find(
         (p: any) => String(p.id) === cleanId || String(p.customSlug) === cleanId || String(p.slug) === cleanId
@@ -6614,7 +6830,7 @@ app.post('/api/admin/update-descriptions', async (req, res) => {
 
     const ai = new GoogleGenAI({
       apiKey,
-      httpOptions: { timeout: 12000, headers: { 'User-Agent': 'aistudio-build' } },
+      httpOptions: { timeout: 14000, headers: { 'User-Agent': 'aistudio-build' } },
     });
 
     let successCount = 0;
@@ -6624,6 +6840,8 @@ app.post('/api/admin/update-descriptions', async (req, res) => {
       ok: boolean;
       status: number;
       description?: string;
+      youtubeTags?: string;
+      socialHashtags?: string;
       modelUsed?: string;
       grounded?: boolean;
       error?: string;
@@ -6633,7 +6851,6 @@ app.post('/api/admin/update-descriptions', async (req, res) => {
     const attempts: Array<{ model: string; useSearch: boolean }> = [
       { model: 'gemini-4-hydrogen', useSearch: true },
       { model: 'gemini-helium', useSearch: true },
-      { model: 'gemini-3.5-flash-lite', useSearch: true },
       { model: 'gemini-4-hydrogen', useSearch: false },
       { model: 'gemini-helium', useSearch: false },
       { model: 'gemini-3.5-flash-lite', useSearch: false },
@@ -6657,19 +6874,13 @@ app.post('/api/admin/update-descriptions', async (req, res) => {
       const prodCategory = product.category || 'general';
       const existingDesc = product.description || '';
 
-      const prompt = `You are an expert e-commerce copywriter. Analyze the product title and category, and use web search grounding (Google Search) when available to verify specifications, materials, dimensions, compatibility, and real-world features for this exact item.
-Product Title: ${prodTitle}
-Category: ${prodCategory}
-Existing Description: ${existingDesc}
-
-Strict Instructions:
-1. Write an individualized, natural, brand-grade product description tailored strictly to this specific item.
-2. Clean, persuasive, human-sounding like leading global e-commerce brands (zero generic template filler, zero exaggerated or unverified claims, zero keyword-stuffed title dumps).
-3. Do NOT include any introductory or concluding conversational filler. Return only the polished product description paragraphs.`;
+      const prompt = buildExpressDescriptionAndTagsPrompt(prodTitle, prodCategory, existingDesc);
 
       const startedAt = Date.now();
-      const TOTAL_BUDGET_MS = 22_000;
+      const TOTAL_BUDGET_MS = 26_000;
       let generatedDescription = '';
+      let generatedYoutubeTags = '';
+      let generatedSocialHashtags = '';
       let modelUsed = '';
       let grounded = false;
       let lastStatus = 500;
@@ -6684,74 +6895,71 @@ Strict Instructions:
         const remainingMs = TOTAL_BUDGET_MS - (Date.now() - startedAt);
         if (remainingMs < 2500) break;
 
-        let shouldStop = false;
-        for (let retry = 0; retry <= 1; retry++) {
-          const remForCall = TOTAL_BUDGET_MS - (Date.now() - startedAt);
-          if (remForCall < 2000) break;
+        try {
+          const interaction: any = await ai.interactions.create(
+            {
+              model: attempt.model,
+              input: prompt,
+              system_instruction: EXPRESS_DESC_SYSTEM_INSTRUCTION,
+              ...(attempt.useSearch ? { tools: [{ type: 'google_search' }] } : {}),
+              store: false,
+            },
+            {
+              maxRetries: 0,
+              timeout: Math.min(11_000, remainingMs),
+            } as any
+          );
 
-          try {
-            const interaction: any = await ai.interactions.create(
-              {
-                model: attempt.model,
-                input: prompt,
-                ...(attempt.useSearch ? { tools: [{ type: 'google_search' }] } : {}),
-                store: false,
-              },
-              {
-                maxRetries: 0,
-                timeout: Math.min(11_000, remForCall),
-              } as any
-            );
-            const text = extractExpressInteractionText(interaction);
-            if (text.length >= 15) {
-              generatedDescription = text;
-              modelUsed = attempt.model;
-              grounded = attempt.useSearch;
-              break;
-            }
-            lastStatus = 502;
-            lastError = `[${attempt.model}${attempt.useSearch ? '+search' : ''}] Model returned empty output.`;
-            attemptTrace.push(`${attemptKey} -> HTTP 502: empty output`);
-            break;
-          } catch (aiErr: any) {
-            const diag = extractExpressGeminiDiagnostic(aiErr);
-            lastStatus = diag.status;
+          if (interaction?.status === 'failed' || interaction?.error) {
+            const diag = extractExpressGeminiDiagnostic(interaction?.error || interaction);
+            lastStatus = diag.status || 502;
             lastError = `[${attempt.model}${attempt.useSearch ? '+search' : ''}] ${diag.message}`;
-            attemptTrace.push(`${attemptKey} -> HTTP ${diag.status}: ${diag.message}`);
-            console.warn(`[AI-DESC-GEN] ${lastError}`);
-            if (diag.status === 401 || (diag.status === 403 && /api.?key|permission/i.test(diag.message))) {
-              shouldStop = true;
-              break;
-            }
-            if (
-              diag.status === 429 &&
-              /exceeded your current quota|billing|plan and billing|requests per day|rate limit exceeded for model|please retry in \d+[hm]/i.test(
-                diag.message
-              )
-            ) {
-              exhaustedKeys.add(attemptKey);
-              if (/rate limit exceeded for model|requests per day|per day on free tier|please retry in \d+h/i.test(diag.message)) {
-                exhaustedKeys.add(`${attempt.model}:plain`);
-                exhaustedKeys.add(`${attempt.model}:search`);
-              }
-              break;
-            }
-            if (diag.status === 400 || diag.status === 404) {
-              exhaustedKeys.add(attemptKey);
-              break;
-            }
-            if (
-              (diag.status === 429 || diag.status === 500 || diag.status === 502 || diag.status === 503 || diag.status === 504) &&
-              retry < 1 &&
-              TOTAL_BUDGET_MS - (Date.now() - startedAt) > 5000
-            ) {
-              await new Promise((r) => setTimeout(r, 650));
-              continue;
-            }
+            attemptTrace.push(`${attemptKey} -> HTTP ${lastStatus}: ${diag.message}`);
+            continue;
+          }
+
+          const rawText = extractExpressInteractionText(interaction);
+          const parsed = parseExpressGeneratedContent(rawText, prodTitle, prodCategory);
+          if (parsed.ok) {
+            generatedDescription = parsed.description;
+            generatedYoutubeTags = parsed.youtubeTags;
+            generatedSocialHashtags = parsed.socialHashtags;
+            modelUsed = attempt.model;
+            grounded = attempt.useSearch;
             break;
           }
+          lastStatus = parsed.status || 502;
+          lastError = `[${attempt.model}${attempt.useSearch ? '+search' : ''}] ${parsed.error || 'Invalid output format.'}`;
+          attemptTrace.push(`${attemptKey} -> HTTP ${lastStatus}: ${parsed.error || 'invalid output'}`);
+        } catch (aiErr: any) {
+          const diag = extractExpressGeminiDiagnostic(aiErr);
+          lastStatus = diag.status;
+          lastError = `[${attempt.model}${attempt.useSearch ? '+search' : ''}] ${diag.message}`;
+          attemptTrace.push(`${attemptKey} -> HTTP ${diag.status}: ${diag.message}`);
+          console.warn(`[AI-DESC-GEN] ${lastError}`);
+          if (diag.status === 401 || (diag.status === 403 && /api.?key|permission/i.test(diag.message))) {
+            break;
+          }
+          if (
+            diag.status === 429 &&
+            /exceeded your current quota|billing|plan and billing|requests per day|rate limit exceeded for model|please retry in \d+[hm]/i.test(
+              diag.message
+            )
+          ) {
+            exhaustedKeys.add(attemptKey);
+            if (/rate limit exceeded for model|requests per day|per day on free tier|please retry in \d+h/i.test(diag.message)) {
+              exhaustedKeys.add(`${attempt.model}:plain`);
+              exhaustedKeys.add(`${attempt.model}:search`);
+            }
+          } else if (diag.status === 400 || diag.status === 404) {
+            exhaustedKeys.add(attemptKey);
+          } else if (
+            (diag.status === 429 || diag.status === 500 || diag.status === 502 || diag.status === 503 || diag.status === 504) &&
+            TOTAL_BUDGET_MS - (Date.now() - startedAt) > 4000
+          ) {
+            await new Promise((r) => setTimeout(r, 350));
+          }
         }
-        if (generatedDescription || shouldStop) break;
       }
 
       if (!generatedDescription || generatedDescription.length < 15) {
@@ -6770,6 +6978,8 @@ Strict Instructions:
         ok: true,
         status: 200,
         description: generatedDescription,
+        youtubeTags: generatedYoutubeTags,
+        socialHashtags: generatedSocialHashtags,
         modelUsed,
         grounded,
       });
@@ -6787,6 +6997,8 @@ Strict Instructions:
       status: responseStatus,
       successCount,
       description: results.length === 1 && results[0].ok ? results[0].description : undefined,
+      youtubeTags: results.length === 1 && results[0].ok ? results[0].youtubeTags : undefined,
+      socialHashtags: results.length === 1 && results[0].ok ? results[0].socialHashtags : undefined,
       modelUsed: results.length === 1 && results[0].ok ? results[0].modelUsed : undefined,
       grounded: results.length === 1 && results[0].ok ? results[0].grounded : undefined,
       error: firstFailure?.error,
