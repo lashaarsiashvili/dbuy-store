@@ -1,7 +1,8 @@
 // Cloudflare Pages Function: /api/collages
-// GET: Public read-only list of saved homepage collages from additive `homepage_collages` table.
-// POST: Authenticated admin save/publish to additive `homepage_collages` table.
-// STRICT SAFETY: Never modifies `products`, `orders`, `billboards`, `users`, analytics, or R2.
+// GET: Public read-only list of homepage campaigns (supports ?status=active).
+// POST: Authenticated admin create/update in additive `homepage_collages` table.
+// MULTI-CAMPAIGN: Saving or publishing one campaign NEVER deactivates other active campaigns.
+// STRICT SAFETY: Never modifies `products`, `orders`, `billboards`, `users`, analytics, or existing R2 product media.
 
 import { verifyAdminRequestDetailed, getOrderCorsHeaders } from '../../_helpers/ordersDb';
 import {
@@ -10,6 +11,7 @@ import {
   listCollagesFromD1,
   parseRequestJsonSafely,
   sanitizeCollagePayload,
+  upsertCollageToD1,
 } from '../../_helpers/collagesDb';
 
 interface Env {
@@ -32,7 +34,10 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
         source: 'no-d1-binding',
       });
     }
-    const collages = await listCollagesFromD1(env.DB);
+    const url = new URL(request.url);
+    const statusParam = (url.searchParams.get('status') || '').trim().toLowerCase();
+    const activeOnly = statusParam === 'active';
+    const collages = await listCollagesFromD1(env.DB, { activeOnly });
     return jsonCollageResponse(request, {
       success: true,
       collages,
@@ -45,7 +50,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
       {
         success: false,
         collages: [],
-        error: err?.message || 'Failed to load homepage collages from D1.',
+        error: err?.message || 'Failed to load homepage campaigns from D1.',
       },
       500
     );
@@ -86,7 +91,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     if (!collage) {
       return jsonCollageResponse(
         request,
-        { success: false, error: 'Invalid collage payload.' },
+        { success: false, error: 'Invalid campaign payload.' },
         400
       );
     }
@@ -96,60 +101,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         request,
         {
           success: false,
-          error: 'Please select at least 2 real catalog products before saving a collage.',
+          error: 'Please select at least 2 real catalog products before saving a campaign.',
         },
         400
       );
     }
 
     await ensureHomepageCollagesTable(env.DB);
-
-    if (collage.isActive) {
-      await env.DB.prepare('UPDATE homepage_collages SET is_active = 0 WHERE is_active = 1').run();
-    }
-
-    await env.DB.prepare(
-      `INSERT INTO homepage_collages (
-        id, title, hero_title, hero_subtitle, promo_badge, promo_title,
-        promo_code, cta_text, spotlight_title, layout_style,
-        cards_json, selected_product_ids_json, theme_accent,
-        is_active, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        title = excluded.title,
-        hero_title = excluded.hero_title,
-        hero_subtitle = excluded.hero_subtitle,
-        promo_badge = excluded.promo_badge,
-        promo_title = excluded.promo_title,
-        promo_code = excluded.promo_code,
-        cta_text = excluded.cta_text,
-        spotlight_title = excluded.spotlight_title,
-        layout_style = excluded.layout_style,
-        cards_json = excluded.cards_json,
-        selected_product_ids_json = excluded.selected_product_ids_json,
-        theme_accent = excluded.theme_accent,
-        is_active = excluded.is_active,
-        updated_at = excluded.updated_at`
-    )
-      .bind(
-        collage.id,
-        collage.title,
-        collage.heroTitle,
-        collage.heroSubtitle,
-        collage.promoBadge,
-        collage.promoTitle,
-        collage.promoCode,
-        collage.ctaText,
-        collage.spotlightTitle,
-        collage.layoutStyle,
-        JSON.stringify(collage.cards),
-        JSON.stringify(collage.selectedProductIds),
-        collage.themeAccent,
-        collage.isActive ? 1 : 0,
-        collage.createdAt,
-        collage.updatedAt
-      )
-      .run();
+    // Preserve other active campaigns — multi-campaign support never resets siblings to 0.
+    await upsertCollageToD1(env.DB, collage);
 
     const collages = await listCollagesFromD1(env.DB);
     return jsonCollageResponse(request, {
@@ -163,7 +123,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       request,
       {
         success: false,
-        error: err?.message || 'Failed to save collage to D1.',
+        error: err?.message || 'Failed to save campaign to D1.',
       },
       500
     );

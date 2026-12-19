@@ -1,6 +1,6 @@
-// Safe additive D1 helper for homepage_collages
+// Safe additive D1 helper for multi-campaign homepage_collages
 // STRICT SAFETY: Only touches the additive `homepage_collages` table.
-// Never modifies, deletes, or alters `products`, `orders`, `billboards`, `users`, analytics, or R2.
+// Never modifies, deletes, or alters `products`, `orders`, `billboards`, `users`, analytics, or existing R2 product media.
 
 import { getOrderCorsHeaders } from './ordersDb';
 
@@ -9,6 +9,14 @@ export type CollageLayoutStyle =
   | 'diagonal-action'
   | 'split-bundle'
   | 'spotlight-grid';
+
+export type CampaignStatus = 'active' | 'draft' | 'paused';
+export type CoverAspectRatio = '16:9' | '4:3' | '9:16';
+export type CoverPaletteId =
+  | 'crimson-navy'
+  | 'frosted-ice'
+  | 'midnight-luxury'
+  | 'electric-slate';
 
 export interface CollageCardLayout {
   productId: string;
@@ -27,17 +35,34 @@ export interface CollageCardLayout {
 export interface StoredCollage {
   id: string;
   title: string;
+  status: CampaignStatus;
+  displayOrder: number;
+  display_order: number;
+  layoutType: CollageLayoutStyle;
+  layout_type: CollageLayoutStyle;
+  layoutStyle: CollageLayoutStyle;
+  coverImageUrl: string;
+  cover_image_url: string;
+  coverAspectRatio: CoverAspectRatio;
+  cover_aspect_ratio: CoverAspectRatio;
+  coverPalette: CoverPaletteId;
+  cover_palette: CoverPaletteId;
+  headline: string;
   heroTitle: string;
+  subheadline: string;
   heroSubtitle: string;
+  badgeText: string;
   promoBadge: string;
   promoTitle: string;
   promoCode: string;
   ctaText: string;
   spotlightTitle: string;
-  layoutStyle: CollageLayoutStyle;
   cards: CollageCardLayout[];
   selectedProductIds: string[];
+  selected_product_ids: string[];
   themeAccent: string;
+  endsAt: string;
+  ends_at: string;
   isActive: boolean;
   is_active: boolean;
   createdAt: string;
@@ -99,6 +124,53 @@ export function normalizeLayoutStyle(raw: unknown): CollageLayoutStyle {
   return 'hero-pedestal';
 }
 
+export function normalizeCampaignStatus(
+  raw: unknown,
+  legacyIsActive?: unknown
+): CampaignStatus {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'active' || val === 'live' || val === 'published') return 'active';
+  if (val === 'paused' || val === 'inactive') return 'paused';
+  if (val === 'draft') return 'draft';
+  if (legacyIsActive === true || legacyIsActive === 1 || legacyIsActive === '1') {
+    return 'active';
+  }
+  return 'draft';
+}
+
+export function normalizeCoverAspectRatio(raw: unknown): CoverAspectRatio {
+  const val = String(raw || '').trim();
+  if (val === '4:3' || val === '9:16' || val === '16:9') return val;
+  return '16:9';
+}
+
+export function normalizeCoverPalette(raw: unknown): CoverPaletteId {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'frosted-ice' || val.includes('ice') || val.includes('cyan') || val.includes('frost')) {
+    return 'frosted-ice';
+  }
+  if (val === 'midnight-luxury' || val.includes('luxury') || val.includes('gold') || val.includes('midnight')) {
+    return 'midnight-luxury';
+  }
+  if (val === 'electric-slate' || val.includes('electric') || val.includes('blue') || val.includes('slate')) {
+    return 'electric-slate';
+  }
+  return 'crimson-navy';
+}
+
+export function sanitizeSafeCoverUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2_000_000) return '';
+  if (/^javascript:/i.test(trimmed) || /^vbscript:/i.test(trimmed)) return '';
+  if (trimmed.startsWith('/')) {
+    return trimmed.startsWith('//') ? '' : trimmed;
+  }
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) return trimmed;
+  return '';
+}
+
 function clamp(num: number, min: number, max: number, fallback: number): number {
   const n = Number(num);
   if (!Number.isFinite(n)) return fallback;
@@ -153,27 +225,85 @@ export function sanitizeProductIds(raw: unknown): string[] {
   return out;
 }
 
+export function sanitizeSafeId(raw: unknown, prefix = 'campaign'): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+    .slice(0, 100);
+  if (cleaned) return cleaned;
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${prefix}_${Date.now()}_${rand}`;
+}
+
 export function sanitizeCollagePayload(body: any): StoredCollage | null {
   if (!body || typeof body !== 'object') return null;
-  const rawId = cleanText(String(body.id || `collage_${Date.now()}`), 120);
-  const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) || `collage_${Date.now()}`;
+  const safeId = sanitizeSafeId(body.id, 'campaign');
   const nowIso = new Date().toISOString();
-  const isActive = Boolean(body.isActive ?? body.is_active ?? false);
+  const status = normalizeCampaignStatus(body.status, body.isActive ?? body.is_active);
+  const isActive = status === 'active';
+  const layoutStyle = normalizeLayoutStyle(
+    body.layoutType ?? body.layout_type ?? body.layoutStyle ?? body.layout_style
+  );
   const selectedProductIds = sanitizeProductIds(
     body.selectedProductIds ?? body.selected_product_ids
   );
   const cards = sanitizeCards(body.cards);
+  const headline = cleanText(
+    body.headline ?? body.heroTitle ?? body.hero_title,
+    120,
+    'Curated Gear, Built to Perform'
+  );
+  const subheadline = cleanText(
+    body.subheadline ?? body.heroSubtitle ?? body.hero_subtitle,
+    220,
+    'Selected directly from our catalog with fast tracked global shipping.'
+  );
+  const badgeText = cleanText(
+    body.badgeText ?? body.badge_text ?? body.promoBadge ?? body.promo_badge,
+    48,
+    'Featured Selection'
+  );
+  const coverImageUrl = sanitizeSafeCoverUrl(body.coverImageUrl ?? body.cover_image_url);
+  const coverAspectRatio = normalizeCoverAspectRatio(
+    body.coverAspectRatio ?? body.cover_aspect_ratio
+  );
+  const coverPalette = normalizeCoverPalette(
+    body.coverPalette ?? body.cover_palette ?? body.themeAccent ?? body.theme_accent
+  );
+  const displayOrder = Math.max(
+    0,
+    Math.min(10000, Math.round(Number(body.displayOrder ?? body.display_order ?? 0) || 0))
+  );
+  const endsAtRaw = cleanText(body.endsAt ?? body.ends_at, 64, '');
+  let endsAt = '';
+  if (endsAtRaw) {
+    const parsedTime = Date.parse(endsAtRaw);
+    if (Number.isFinite(parsedTime)) {
+      endsAt = new Date(parsedTime).toISOString();
+    }
+  }
 
   return {
     id: safeId,
-    title: cleanText(body.title, 160, 'Curated Product Showcase'),
-    heroTitle: cleanText(body.heroTitle ?? body.hero_title, 120, 'Curated Gear, Built to Perform'),
-    heroSubtitle: cleanText(
-      body.heroSubtitle ?? body.hero_subtitle,
-      200,
-      'Selected directly from our catalog with fast tracked global shipping.'
-    ),
-    promoBadge: cleanText(body.promoBadge ?? body.promo_badge, 48, 'Featured Selection'),
+    title: cleanText(body.title, 160, headline || 'Curated Product Showcase'),
+    status,
+    displayOrder,
+    display_order: displayOrder,
+    layoutType: layoutStyle,
+    layout_type: layoutStyle,
+    layoutStyle,
+    coverImageUrl,
+    cover_image_url: coverImageUrl,
+    coverAspectRatio,
+    cover_aspect_ratio: coverAspectRatio,
+    coverPalette,
+    cover_palette: coverPalette,
+    headline,
+    heroTitle: headline,
+    subheadline,
+    heroSubtitle: subheadline,
+    badgeText,
+    promoBadge: badgeText,
     promoTitle: cleanText(
       body.promoTitle ?? body.promo_title,
       140,
@@ -186,10 +316,12 @@ export function sanitizeCollagePayload(body: any): StoredCollage | null {
       80,
       'Featured Lineup'
     ),
-    layoutStyle: normalizeLayoutStyle(body.layoutStyle ?? body.layout_style),
     cards,
     selectedProductIds,
-    themeAccent: cleanText(body.themeAccent ?? body.theme_accent, 32, 'crimson'),
+    selected_product_ids: selectedProductIds,
+    themeAccent: coverPalette,
+    endsAt,
+    ends_at: endsAt,
     isActive,
     is_active: isActive,
     createdAt: cleanText(body.createdAt ?? body.created_at, 64, nowIso),
@@ -197,28 +329,82 @@ export function sanitizeCollagePayload(body: any): StoredCollage | null {
   };
 }
 
+const ADDITIVE_COLUMNS: { name: string; ddl: string }[] = [
+  { name: 'status', ddl: "TEXT NOT NULL DEFAULT 'draft'" },
+  { name: 'display_order', ddl: 'INTEGER NOT NULL DEFAULT 0' },
+  { name: 'layout_type', ddl: "TEXT NOT NULL DEFAULT 'hero-pedestal'" },
+  { name: 'cover_image_url', ddl: "TEXT NOT NULL DEFAULT ''" },
+  { name: 'cover_aspect_ratio', ddl: "TEXT NOT NULL DEFAULT '16:9'" },
+  { name: 'cover_palette', ddl: "TEXT NOT NULL DEFAULT 'crimson-navy'" },
+  { name: 'headline', ddl: "TEXT NOT NULL DEFAULT ''" },
+  { name: 'subheadline', ddl: "TEXT NOT NULL DEFAULT ''" },
+  { name: 'badge_text', ddl: "TEXT NOT NULL DEFAULT ''" },
+  { name: 'selected_product_ids', ddl: "TEXT NOT NULL DEFAULT '[]'" },
+  { name: 'ends_at', ddl: "TEXT NOT NULL DEFAULT ''" },
+];
+
 export async function ensureHomepageCollagesTable(db: any): Promise<void> {
   if (!db || typeof db.prepare !== 'function') return;
-  await db.prepare(`
-    CREATE TABLE IF NOT EXISTS homepage_collages (
-      id TEXT PRIMARY KEY,
-      title TEXT NOT NULL DEFAULT '',
-      hero_title TEXT NOT NULL DEFAULT '',
-      hero_subtitle TEXT NOT NULL DEFAULT '',
-      promo_badge TEXT NOT NULL DEFAULT '',
-      promo_title TEXT NOT NULL DEFAULT '',
-      promo_code TEXT NOT NULL DEFAULT 'DBUY10',
-      cta_text TEXT NOT NULL DEFAULT 'Shop All Deals',
-      spotlight_title TEXT NOT NULL DEFAULT '',
-      layout_style TEXT NOT NULL DEFAULT 'hero-pedestal',
-      cards_json TEXT NOT NULL DEFAULT '[]',
-      selected_product_ids_json TEXT NOT NULL DEFAULT '[]',
-      theme_accent TEXT NOT NULL DEFAULT 'crimson',
-      is_active INTEGER NOT NULL DEFAULT 0,
-      created_at TEXT NOT NULL DEFAULT '',
-      updated_at TEXT NOT NULL DEFAULT ''
+  await db
+    .prepare(
+      `CREATE TABLE IF NOT EXISTS homepage_collages (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'draft',
+        display_order INTEGER NOT NULL DEFAULT 0,
+        layout_type TEXT NOT NULL DEFAULT 'hero-pedestal',
+        layout_style TEXT NOT NULL DEFAULT 'hero-pedestal',
+        cover_image_url TEXT NOT NULL DEFAULT '',
+        cover_aspect_ratio TEXT NOT NULL DEFAULT '16:9',
+        cover_palette TEXT NOT NULL DEFAULT 'crimson-navy',
+        headline TEXT NOT NULL DEFAULT '',
+        hero_title TEXT NOT NULL DEFAULT '',
+        subheadline TEXT NOT NULL DEFAULT '',
+        hero_subtitle TEXT NOT NULL DEFAULT '',
+        badge_text TEXT NOT NULL DEFAULT '',
+        promo_badge TEXT NOT NULL DEFAULT '',
+        promo_title TEXT NOT NULL DEFAULT '',
+        promo_code TEXT NOT NULL DEFAULT 'DBUY10',
+        cta_text TEXT NOT NULL DEFAULT 'Shop All Deals',
+        spotlight_title TEXT NOT NULL DEFAULT '',
+        cards_json TEXT NOT NULL DEFAULT '[]',
+        selected_product_ids TEXT NOT NULL DEFAULT '[]',
+        selected_product_ids_json TEXT NOT NULL DEFAULT '[]',
+        theme_accent TEXT NOT NULL DEFAULT 'crimson-navy',
+        ends_at TEXT NOT NULL DEFAULT '',
+        is_active INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT '',
+        updated_at TEXT NOT NULL DEFAULT ''
+      )`
     )
-  `).run();
+    .run();
+
+  // Safely add any missing additive columns on an existing production homepage_collages table
+  try {
+    const info = await db.prepare('PRAGMA table_info(homepage_collages)').all();
+    const existingCols = new Set(
+      (Array.isArray(info?.results) ? info.results : []).map((col: any) =>
+        String(col?.name || '').toLowerCase()
+      )
+    );
+    for (const col of ADDITIVE_COLUMNS) {
+      if (!existingCols.has(col.name.toLowerCase())) {
+        await db
+          .prepare(`ALTER TABLE homepage_collages ADD COLUMN ${col.name} ${col.ddl}`)
+          .run();
+      }
+    }
+    // One-time safe sync for legacy rows where status wasn't populated yet
+    await db
+      .prepare(
+        `UPDATE homepage_collages
+         SET status = 'active'
+         WHERE (status IS NULL OR status = 'draft') AND is_active = 1`
+      )
+      .run();
+  } catch (err) {
+    console.warn('[COLLAGES-MIGRATE-SAFE]', err);
+  }
 }
 
 export function mapCollageRow(row: any): StoredCollage {
@@ -229,27 +415,61 @@ export function mapCollageRow(row: any): StoredCollage {
   } catch {
     cards = [];
   }
+  const rawIdsJson =
+    row.selected_product_ids && String(row.selected_product_ids).trim() !== '[]'
+      ? row.selected_product_ids
+      : row.selected_product_ids_json || row.selected_product_ids || '[]';
   try {
-    selectedProductIds = sanitizeProductIds(JSON.parse(row.selected_product_ids_json || '[]'));
+    selectedProductIds = sanitizeProductIds(JSON.parse(rawIdsJson));
   } catch {
     selectedProductIds = [];
   }
-  const active = Number(row.is_active) === 1;
+
+  const status = normalizeCampaignStatus(row.status, row.is_active);
+  const active = status === 'active';
+  const layoutStyle = normalizeLayoutStyle(row.layout_type || row.layout_style);
+  const headline = String(row.headline || row.hero_title || '').trim();
+  const subheadline = String(row.subheadline || row.hero_subtitle || '').trim();
+  const badgeText = String(row.badge_text || row.promo_badge || '').trim();
+  const coverImageUrl = sanitizeSafeCoverUrl(row.cover_image_url);
+  const coverAspectRatio = normalizeCoverAspectRatio(row.cover_aspect_ratio);
+  const coverPalette = normalizeCoverPalette(row.cover_palette || row.theme_accent);
+  const displayOrder = Number.isFinite(Number(row.display_order))
+    ? Number(row.display_order)
+    : 0;
+  const endsAt = String(row.ends_at || '').trim();
 
   return {
     id: String(row.id || ''),
-    title: String(row.title || ''),
-    heroTitle: String(row.hero_title || ''),
-    heroSubtitle: String(row.hero_subtitle || ''),
-    promoBadge: String(row.promo_badge || ''),
+    title: String(row.title || headline || 'Untitled Campaign'),
+    status,
+    displayOrder,
+    display_order: displayOrder,
+    layoutType: layoutStyle,
+    layout_type: layoutStyle,
+    layoutStyle,
+    coverImageUrl,
+    cover_image_url: coverImageUrl,
+    coverAspectRatio,
+    cover_aspect_ratio: coverAspectRatio,
+    coverPalette,
+    cover_palette: coverPalette,
+    headline,
+    heroTitle: headline,
+    subheadline,
+    heroSubtitle: subheadline,
+    badgeText,
+    promoBadge: badgeText,
     promoTitle: String(row.promo_title || ''),
     promoCode: String(row.promo_code || 'DBUY10'),
     ctaText: String(row.cta_text || 'Shop All Deals'),
     spotlightTitle: String(row.spotlight_title || ''),
-    layoutStyle: normalizeLayoutStyle(row.layout_style),
     cards,
     selectedProductIds,
-    themeAccent: String(row.theme_accent || 'crimson'),
+    selected_product_ids: selectedProductIds,
+    themeAccent: coverPalette,
+    endsAt,
+    ends_at: endsAt,
     isActive: active,
     is_active: active,
     createdAt: String(row.created_at || ''),
@@ -257,16 +477,93 @@ export function mapCollageRow(row: any): StoredCollage {
   };
 }
 
-export async function listCollagesFromD1(db: any): Promise<StoredCollage[]> {
+export async function listCollagesFromD1(
+  db: any,
+  opts?: { activeOnly?: boolean }
+): Promise<StoredCollage[]> {
   await ensureHomepageCollagesTable(db);
-  const res = await db
-    .prepare(
-      `SELECT * FROM homepage_collages
-       ORDER BY is_active DESC, updated_at DESC, created_at DESC`
-    )
-    .all();
+  const sql = opts?.activeOnly
+    ? `SELECT * FROM homepage_collages
+       WHERE status = 'active' OR is_active = 1
+       ORDER BY display_order ASC, updated_at DESC, created_at DESC`
+    : `SELECT * FROM homepage_collages
+       ORDER BY display_order ASC, updated_at DESC, created_at DESC`;
+  const res = await db.prepare(sql).all();
   const rows = Array.isArray(res?.results) ? res.results : [];
-  return rows.map(mapCollageRow);
+  const mapped = rows.map(mapCollageRow);
+  return opts?.activeOnly ? mapped.filter((c: StoredCollage) => c.status === 'active') : mapped;
+}
+
+export async function upsertCollageToD1(db: any, collage: StoredCollage): Promise<void> {
+  await ensureHomepageCollagesTable(db);
+  await db
+    .prepare(
+      `INSERT INTO homepage_collages (
+        id, title, status, display_order, layout_type, layout_style,
+        cover_image_url, cover_aspect_ratio, cover_palette,
+        headline, hero_title, subheadline, hero_subtitle,
+        badge_text, promo_badge, promo_title, promo_code,
+        cta_text, spotlight_title, cards_json,
+        selected_product_ids, selected_product_ids_json,
+        theme_accent, ends_at, is_active, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        title = excluded.title,
+        status = excluded.status,
+        display_order = excluded.display_order,
+        layout_type = excluded.layout_type,
+        layout_style = excluded.layout_style,
+        cover_image_url = excluded.cover_image_url,
+        cover_aspect_ratio = excluded.cover_aspect_ratio,
+        cover_palette = excluded.cover_palette,
+        headline = excluded.headline,
+        hero_title = excluded.hero_title,
+        subheadline = excluded.subheadline,
+        hero_subtitle = excluded.hero_subtitle,
+        badge_text = excluded.badge_text,
+        promo_badge = excluded.promo_badge,
+        promo_title = excluded.promo_title,
+        promo_code = excluded.promo_code,
+        cta_text = excluded.cta_text,
+        spotlight_title = excluded.spotlight_title,
+        cards_json = excluded.cards_json,
+        selected_product_ids = excluded.selected_product_ids,
+        selected_product_ids_json = excluded.selected_product_ids_json,
+        theme_accent = excluded.theme_accent,
+        ends_at = excluded.ends_at,
+        is_active = excluded.is_active,
+        updated_at = excluded.updated_at`
+    )
+    .bind(
+      collage.id,
+      collage.title,
+      collage.status,
+      collage.displayOrder,
+      collage.layoutType,
+      collage.layoutStyle,
+      collage.coverImageUrl,
+      collage.coverAspectRatio,
+      collage.coverPalette,
+      collage.headline,
+      collage.heroTitle,
+      collage.subheadline,
+      collage.heroSubtitle,
+      collage.badgeText,
+      collage.promoBadge,
+      collage.promoTitle,
+      collage.promoCode,
+      collage.ctaText,
+      collage.spotlightTitle,
+      JSON.stringify(collage.cards),
+      JSON.stringify(collage.selectedProductIds),
+      JSON.stringify(collage.selectedProductIds),
+      collage.themeAccent,
+      collage.endsAt,
+      collage.isActive ? 1 : 0,
+      collage.createdAt,
+      collage.updatedAt
+    )
+    .run();
 }
 
 export async function parseRequestJsonSafely(

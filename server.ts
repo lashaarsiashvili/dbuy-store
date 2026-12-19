@@ -11848,12 +11848,121 @@ function extractExpressJsonObject(raw: string): Record<string, any> | null {
   }
 }
 
-app.get('/api/collages', (_req, res) => {
+function normalizeExpressCampaignStatus(raw: unknown, legacyIsActive?: unknown): 'active' | 'draft' | 'paused' {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'active' || val === 'live' || val === 'published') return 'active';
+  if (val === 'paused' || val === 'inactive') return 'paused';
+  if (val === 'draft') return 'draft';
+  if (legacyIsActive === true || legacyIsActive === 1 || legacyIsActive === '1') return 'active';
+  return 'draft';
+}
+
+function normalizeExpressCoverAspect(raw: unknown): '16:9' | '4:3' | '9:16' {
+  const val = String(raw || '').trim();
+  if (val === '4:3' || val === '9:16' || val === '16:9') return val;
+  return '16:9';
+}
+
+function normalizeExpressCoverPalette(raw: unknown): 'crimson-navy' | 'frosted-ice' | 'midnight-luxury' | 'electric-slate' {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'frosted-ice' || val.includes('ice') || val.includes('cyan') || val.includes('frost')) return 'frosted-ice';
+  if (val === 'midnight-luxury' || val.includes('luxury') || val.includes('gold') || val.includes('midnight')) return 'midnight-luxury';
+  if (val === 'electric-slate' || val.includes('electric') || val.includes('blue') || val.includes('slate')) return 'electric-slate';
+  return 'crimson-navy';
+}
+
+function sanitizeExpressSafeCoverUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2_000_000) return '';
+  if (/^javascript:/i.test(trimmed) || /^vbscript:/i.test(trimmed)) return '';
+  if (trimmed.startsWith('/')) return trimmed.startsWith('//') ? '' : trimmed;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(trimmed)) return trimmed;
+  return '';
+}
+
+function sortExpressCollages(list: any[]): any[] {
+  return [...list].sort((a, b) => {
+    const orderDiff = Number(a?.displayOrder ?? a?.display_order ?? 0) - Number(b?.displayOrder ?? b?.display_order ?? 0);
+    if (orderDiff !== 0) return orderDiff;
+    return String(b?.updatedAt || '').localeCompare(String(a?.updatedAt || ''));
+  });
+}
+
+function writeExpressCampaignCoverFile(fileName: string, buffer: Buffer): string {
+  const safeFile = fileName.replace(/[^a-zA-Z0-9._-]/g, '');
+  const dataDir = path.resolve(UPLOADS_DIR, 'campaigns', 'covers');
+  const publicDir = path.resolve(PUBLIC_UPLOADS_DIR, 'campaigns', 'covers');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(publicDir, { recursive: true });
+
+  const resolvedData = path.resolve(dataDir, safeFile);
+  const resolvedPublic = path.resolve(publicDir, safeFile);
+  if (!resolvedData.startsWith(dataDir + path.sep) || !resolvedPublic.startsWith(publicDir + path.sep)) {
+    throw new Error('Invalid campaign cover path.');
+  }
+  fs.writeFileSync(resolvedData, buffer);
+  fs.writeFileSync(resolvedPublic, buffer);
+  return `/uploads/campaigns/covers/${safeFile}`;
+}
+
+function normalizeExpressCampaignRow(raw: any): any {
+  const status = normalizeExpressCampaignStatus(raw?.status, raw?.isActive ?? raw?.is_active);
+  const layoutStyle = normalizeExpressCollageStyle(raw?.layoutType ?? raw?.layout_type ?? raw?.layoutStyle ?? raw?.layout_style);
+  const headline = String(raw?.headline ?? raw?.heroTitle ?? raw?.hero_title ?? '').trim().slice(0, 120);
+  const subheadline = String(raw?.subheadline ?? raw?.heroSubtitle ?? raw?.hero_subtitle ?? '').trim().slice(0, 220);
+  const badgeText = String(raw?.badgeText ?? raw?.badge_text ?? raw?.promoBadge ?? raw?.promo_badge ?? '').trim().slice(0, 48);
+  const selectedIds = Array.isArray(raw?.selectedProductIds)
+    ? raw.selectedProductIds
+    : Array.isArray(raw?.selected_product_ids)
+    ? raw.selected_product_ids
+    : [];
+  const cleanIds = Array.from(new Set(selectedIds.map((x: any) => String(x || '').trim()).filter(Boolean))).slice(0, 6);
+  const displayOrder = Math.max(0, Math.min(10000, Math.round(Number(raw?.displayOrder ?? raw?.display_order ?? 0) || 0)));
+  const coverImageUrl = sanitizeExpressSafeCoverUrl(raw?.coverImageUrl ?? raw?.cover_image_url);
+  const coverAspectRatio = normalizeExpressCoverAspect(raw?.coverAspectRatio ?? raw?.cover_aspect_ratio);
+  const coverPalette = normalizeExpressCoverPalette(raw?.coverPalette ?? raw?.cover_palette ?? raw?.themeAccent ?? raw?.theme_accent);
+
+  return {
+    ...raw,
+    status,
+    displayOrder,
+    display_order: displayOrder,
+    layoutType: layoutStyle,
+    layout_type: layoutStyle,
+    layoutStyle,
+    coverImageUrl,
+    cover_image_url: coverImageUrl,
+    coverAspectRatio,
+    cover_aspect_ratio: coverAspectRatio,
+    coverPalette,
+    cover_palette: coverPalette,
+    headline,
+    heroTitle: headline,
+    subheadline,
+    heroSubtitle: subheadline,
+    badgeText,
+    promoBadge: badgeText,
+    selectedProductIds: cleanIds,
+    selected_product_ids: cleanIds,
+    themeAccent: coverPalette,
+    endsAt: String(raw?.endsAt ?? raw?.ends_at ?? '').trim(),
+    ends_at: String(raw?.endsAt ?? raw?.ends_at ?? '').trim(),
+    isActive: status === 'active',
+    is_active: status === 'active',
+  };
+}
+
+app.get('/api/collages', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (!Array.isArray((storeDb as any).homepageCollages)) {
     (storeDb as any).homepageCollages = [];
   }
-  res.json({ success: true, collages: (storeDb as any).homepageCollages, source: 'local-sandbox' });
+  const normalized = sortExpressCollages((storeDb as any).homepageCollages.map(normalizeExpressCampaignRow));
+  const activeOnly = String(req.query?.status || '').trim().toLowerCase() === 'active';
+  const list = activeOnly ? normalized.filter((c: any) => c.status === 'active') : normalized;
+  res.json({ success: true, collages: list, source: 'local-sandbox' });
 });
 
 app.post('/api/collages', (req, res) => {
@@ -11866,55 +11975,87 @@ app.post('/api/collages', (req, res) => {
       (storeDb as any).homepageCollages = [];
     }
     const body = req.body || {};
-    const selectedProductIds = Array.isArray(body.selectedProductIds)
-      ? Array.from(new Set(body.selectedProductIds.map((x: any) => String(x || '').trim()).filter(Boolean))).slice(0, 6)
+    const rawIds = Array.isArray(body.selectedProductIds)
+      ? body.selectedProductIds
+      : Array.isArray(body.selected_product_ids)
+      ? body.selected_product_ids
       : [];
+    const selectedProductIds = Array.from(
+      new Set(rawIds.map((x: any) => String(x || '').trim()).filter(Boolean))
+    ).slice(0, 6);
     if (selectedProductIds.length < 2) {
       return res.status(400).json({
         success: false,
-        error: 'Please select at least 2 real catalog products before saving a collage.',
+        error: 'Please select at least 2 real catalog products before saving a campaign.',
       });
     }
 
     const nowIso = new Date().toISOString();
-    const isActive = Boolean(body.isActive ?? body.is_active ?? false);
-    const safeId = String(body.id || `collage_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) || `collage_${Date.now()}`;
+    const safeId =
+      String(body.id || `campaign_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`)
+        .replace(/[^a-zA-Z0-9_-]/g, '')
+        .slice(0, 100) || `campaign_${Date.now()}`;
+    const status = normalizeExpressCampaignStatus(body.status, body.isActive ?? body.is_active);
+    const layoutStyle = normalizeExpressCollageStyle(body.layoutType ?? body.layout_type ?? body.layoutStyle);
+    const headline = String(body.headline ?? body.heroTitle ?? 'Curated Gear, Built to Perform').trim().slice(0, 120);
+    const subheadline = String(body.subheadline ?? body.heroSubtitle ?? 'Selected directly from our catalog with fast tracked global shipping.').trim().slice(0, 220);
+    const badgeText = String(body.badgeText ?? body.promoBadge ?? 'Featured Selection').trim().slice(0, 48);
+    const coverImageUrl = sanitizeExpressSafeCoverUrl(body.coverImageUrl ?? body.cover_image_url);
+    const coverAspectRatio = normalizeExpressCoverAspect(body.coverAspectRatio ?? body.cover_aspect_ratio);
+    const coverPalette = normalizeExpressCoverPalette(body.coverPalette ?? body.cover_palette ?? body.themeAccent);
+    const displayOrder = Math.max(0, Math.min(10000, Math.round(Number(body.displayOrder ?? body.display_order ?? 0) || 0)));
+    const rawEndsAt = String(body.endsAt ?? body.ends_at ?? '').trim();
+    const endsAt = rawEndsAt && Number.isFinite(Date.parse(rawEndsAt)) ? new Date(Date.parse(rawEndsAt)).toISOString() : '';
+
     const newCollage = {
       id: safeId,
-      title: String(body.title || 'Curated Product Showcase').trim().slice(0, 160),
-      heroTitle: String(body.heroTitle || 'Curated Gear, Built to Perform').trim().slice(0, 120),
-      heroSubtitle: String(body.heroSubtitle || 'Selected directly from our catalog with fast tracked global shipping.').trim().slice(0, 200),
-      promoBadge: String(body.promoBadge || 'Featured Selection').trim().slice(0, 48),
+      title: String(body.title || headline || 'Curated Product Showcase').trim().slice(0, 160),
+      status,
+      displayOrder,
+      display_order: displayOrder,
+      layoutType: layoutStyle,
+      layout_type: layoutStyle,
+      layoutStyle,
+      coverImageUrl,
+      cover_image_url: coverImageUrl,
+      coverAspectRatio,
+      cover_aspect_ratio: coverAspectRatio,
+      coverPalette,
+      cover_palette: coverPalette,
+      headline,
+      heroTitle: headline,
+      subheadline,
+      heroSubtitle: subheadline,
+      badgeText,
+      promoBadge: badgeText,
       promoTitle: String(body.promoTitle || 'Save more when you shop the featured setup').trim().slice(0, 140),
       promoCode: String(body.promoCode || 'DBUY10').trim().toUpperCase().slice(0, 32) || 'DBUY10',
       ctaText: String(body.ctaText || 'Shop All Deals').trim().slice(0, 40),
       spotlightTitle: String(body.spotlightTitle || 'Featured Lineup').trim().slice(0, 80),
-      layoutStyle: normalizeExpressCollageStyle(body.layoutStyle),
       cards: sanitizeExpressCollageCards(body.cards),
       selectedProductIds,
-      themeAccent: String(body.themeAccent || 'crimson').trim().slice(0, 32),
-      isActive,
-      is_active: isActive,
+      selected_product_ids: selectedProductIds,
+      themeAccent: coverPalette,
+      endsAt,
+      ends_at: endsAt,
+      isActive: status === 'active',
+      is_active: status === 'active',
       createdAt: String(body.createdAt || nowIso),
       updatedAt: nowIso,
     };
 
-    if (newCollage.isActive) {
-      (storeDb as any).homepageCollages.forEach((c: any) => {
-        c.isActive = false;
-        c.is_active = false;
-      });
-    }
+    // Multi-campaign: NEVER deactivate other active campaigns when saving/publishing one.
     const idx = (storeDb as any).homepageCollages.findIndex((c: any) => c.id === newCollage.id);
     if (idx >= 0) {
       (storeDb as any).homepageCollages[idx] = newCollage;
     } else {
-      (storeDb as any).homepageCollages.unshift(newCollage);
+      (storeDb as any).homepageCollages.push(newCollage);
     }
+    (storeDb as any).homepageCollages = sortExpressCollages((storeDb as any).homepageCollages.map(normalizeExpressCampaignRow));
     saveStoreDatabase();
     res.json({ success: true, collage: newCollage, collages: (storeDb as any).homepageCollages });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Failed to save collage.' });
+    res.status(500).json({ success: false, error: err?.message || 'Failed to save campaign.' });
   }
 });
 
@@ -11929,22 +12070,143 @@ app.post('/api/collages/activate', (req, res) => {
     }
     const id = String(req.body?.id || '').trim();
     if (!id) {
-      return res.status(400).json({ success: false, error: 'Collage ID is required.' });
+      return res.status(400).json({ success: false, error: 'Campaign ID is required.' });
     }
     let found = false;
-    (storeDb as any).homepageCollages.forEach((c: any) => {
-      const active = c.id === id;
-      if (active) found = true;
-      c.isActive = active;
-      c.is_active = active;
+    (storeDb as any).homepageCollages = (storeDb as any).homepageCollages.map((c: any) => {
+      if (c.id === id) {
+        found = true;
+        return normalizeExpressCampaignRow({ ...c, status: 'active', isActive: true, is_active: true, updatedAt: new Date().toISOString() });
+      }
+      return normalizeExpressCampaignRow(c);
     });
     if (!found) {
-      return res.status(404).json({ success: false, error: 'Collage not found.' });
+      return res.status(404).json({ success: false, error: 'Campaign not found.' });
     }
+    (storeDb as any).homepageCollages = sortExpressCollages((storeDb as any).homepageCollages);
     saveStoreDatabase();
     res.json({ success: true, activeId: id, collages: (storeDb as any).homepageCollages });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Failed to activate collage.' });
+    res.status(500).json({ success: false, error: err?.message || 'Failed to activate campaign.' });
+  }
+});
+
+app.post('/api/collages/status', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    if (!verifyExpressAdmin(req)) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Admin access required.' });
+    }
+    if (!Array.isArray((storeDb as any).homepageCollages)) {
+      (storeDb as any).homepageCollages = [];
+    }
+    const id = String(req.body?.id || '').trim();
+    const rawStatus = String(req.body?.status || '').trim().toLowerCase();
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'Campaign ID is required.' });
+    }
+    if (!['active', 'draft', 'paused'].includes(rawStatus)) {
+      return res.status(400).json({ success: false, error: "Status must be 'active', 'draft', or 'paused'." });
+    }
+    let found = false;
+    (storeDb as any).homepageCollages = (storeDb as any).homepageCollages.map((c: any) => {
+      if (c.id === id) {
+        found = true;
+        return normalizeExpressCampaignRow({
+          ...c,
+          status: rawStatus,
+          isActive: rawStatus === 'active',
+          is_active: rawStatus === 'active',
+          updatedAt: new Date().toISOString(),
+        });
+      }
+      return normalizeExpressCampaignRow(c);
+    });
+    if (!found) {
+      return res.status(404).json({ success: false, error: 'Campaign not found.' });
+    }
+    (storeDb as any).homepageCollages = sortExpressCollages((storeDb as any).homepageCollages);
+    saveStoreDatabase();
+    res.json({ success: true, id, status: rawStatus, collages: (storeDb as any).homepageCollages });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to update campaign status.' });
+  }
+});
+
+app.post('/api/collages/reorder', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    if (!verifyExpressAdmin(req)) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Admin access required.' });
+    }
+    if (!Array.isArray((storeDb as any).homepageCollages)) {
+      (storeDb as any).homepageCollages = [];
+    }
+    const orderedIds: string[] = Array.isArray(req.body?.orderedIds)
+      ? req.body.orderedIds.map((x: any) => String(x || '').trim()).filter(Boolean)
+      : [];
+    if (orderedIds.length === 0) {
+      return res.status(400).json({ success: false, error: 'orderedIds array is required.' });
+    }
+    const orderMap = new Map<string, number>();
+    orderedIds.forEach((id, idx) => orderMap.set(id, idx));
+    const nowIso = new Date().toISOString();
+    (storeDb as any).homepageCollages = sortExpressCollages(
+      (storeDb as any).homepageCollages.map((c: any) => {
+        if (orderMap.has(c.id)) {
+          const ord = orderMap.get(c.id)!;
+          return normalizeExpressCampaignRow({ ...c, displayOrder: ord, display_order: ord, updatedAt: nowIso });
+        }
+        return normalizeExpressCampaignRow(c);
+      })
+    );
+    saveStoreDatabase();
+    res.json({ success: true, collages: (storeDb as any).homepageCollages });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to reorder campaigns.' });
+  }
+});
+
+app.post('/api/collages/duplicate', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    if (!verifyExpressAdmin(req)) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Admin access required.' });
+    }
+    if (!Array.isArray((storeDb as any).homepageCollages)) {
+      (storeDb as any).homepageCollages = [];
+    }
+    const id = String(req.body?.id || '').trim();
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'Campaign ID is required.' });
+    }
+    const orig = (storeDb as any).homepageCollages.find((c: any) => c.id === id);
+    if (!orig) {
+      return res.status(404).json({ success: false, error: 'Campaign not found.' });
+    }
+    const nowIso = new Date().toISOString();
+    const maxOrder = (storeDb as any).homepageCollages.reduce(
+      (m: number, c: any) => Math.max(m, Number(c?.displayOrder ?? c?.display_order ?? 0) + 1),
+      0
+    );
+    const copy = normalizeExpressCampaignRow({
+      ...orig,
+      id: `campaign_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      title: `${orig.title || orig.headline || 'Campaign'} (Copy)`.slice(0, 160),
+      status: 'draft',
+      isActive: false,
+      is_active: false,
+      displayOrder: maxOrder,
+      display_order: maxOrder,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    (storeDb as any).homepageCollages.push(copy);
+    (storeDb as any).homepageCollages = sortExpressCollages((storeDb as any).homepageCollages);
+    saveStoreDatabase();
+    res.json({ success: true, campaign: copy, collages: (storeDb as any).homepageCollages });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to duplicate campaign.' });
   }
 });
 
@@ -11959,13 +12221,163 @@ app.post('/api/collages/delete', (req, res) => {
     }
     const id = String(req.body?.id || '').trim();
     if (!id) {
-      return res.status(400).json({ success: false, error: 'Collage ID is required.' });
+      return res.status(400).json({ success: false, error: 'Campaign ID is required.' });
     }
     (storeDb as any).homepageCollages = (storeDb as any).homepageCollages.filter((c: any) => c.id !== id);
     saveStoreDatabase();
-    res.json({ success: true, deletedId: id, collages: (storeDb as any).homepageCollages });
+    res.json({ success: true, deletedId: id, collages: sortExpressCollages((storeDb as any).homepageCollages.map(normalizeExpressCampaignRow)) });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Failed to delete collage.' });
+    res.status(500).json({ success: false, error: err?.message || 'Failed to delete campaign.' });
+  }
+});
+
+app.post('/api/collages/upload-cover', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    if (!verifyExpressAdmin(req)) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Admin access required.' });
+    }
+    const body = req.body || {};
+    const mimeType = String(body.mimeType || '').toLowerCase();
+    const ext =
+      mimeType === 'image/png'
+        ? 'png'
+        : mimeType === 'image/jpeg' || mimeType === 'image/jpg'
+        ? 'jpg'
+        : mimeType === 'image/webp'
+        ? 'webp'
+        : '';
+    if (!ext) {
+      return res.status(400).json({ success: false, error: 'Only PNG, JPG, and WebP images are supported.' });
+    }
+    const rawBase64 = String(body.base64Data || '').replace(/^data:image\/[a-z+]+;base64,/i, '').trim();
+    if (!rawBase64) {
+      return res.status(400).json({ success: false, error: 'Image data is empty.' });
+    }
+    const buffer = Buffer.from(rawBase64, 'base64');
+    if (buffer.length > 8 * 1024 * 1024) {
+      return res.status(413).json({ success: false, error: 'Image must be 8 MB or smaller.' });
+    }
+    const safeCampaignId = String(body.campaignId || 'campaign').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'campaign';
+    const fileName = `cover-${safeCampaignId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext}`;
+    const url = writeExpressCampaignCoverFile(fileName, buffer);
+    res.json({ success: true, url, key: `campaigns/covers/${fileName}`, storage: 'local-sandbox' });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to upload cover image.' });
+  }
+});
+
+app.post('/api/ai/generate-campaign-cover', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    if (!verifyExpressAdmin(req)) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Admin access required.' });
+    }
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        success: false,
+        error: 'Gemini API key is not configured on the server (Settings > Secrets).',
+      });
+    }
+
+    const body = req.body || {};
+    const campaignId = String(body.campaignId || 'campaign').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'campaign';
+    const title = String(body.title || body.headline || 'Featured Tech Campaign').trim().slice(0, 140);
+    const headline = String(body.headline || '').trim().slice(0, 120);
+    const subheadline = String(body.subheadline || '').trim().slice(0, 180);
+    const layoutType = String(body.layoutType || 'hero-pedestal').trim().slice(0, 40);
+    const palette = normalizeExpressCoverPalette(body.palette);
+    const aspectRatio = normalizeExpressCoverAspect(body.aspectRatio);
+    const customPrompt = String(body.customPrompt || '').trim().slice(0, 500);
+    const selectedProducts = Array.isArray(body.selectedProducts)
+      ? body.selectedProducts.slice(0, 6).map((p: any) => ({
+          title: String(p?.title || '').trim().slice(0, 80),
+          category: String(p?.category || '').trim().slice(0, 40),
+        })).filter((p: { title: string }) => Boolean(p.title))
+      : [];
+
+    const palettePrompts: Record<string, string> = {
+      'crimson-navy':
+        'deep obsidian navy (#090d16) and rich crimson red (#8B0D1F to #C81E2B) architectural studio lighting with subtle cool rim highlights',
+      'frosted-ice':
+        'sleek frosted glass slate navy (#07131f), crisp electric cyan (#22d3ee), and diffused translucent studio light beams (modern minimalist tech aesthetic — zero snow, zero snowflakes, zero winter themes)',
+      'midnight-luxury':
+        'matte charcoal black (#0b0b0f), brushed champagne gold (#d4a843) metallic reflections, and dramatic luxury studio chiaroscuro lighting',
+      'electric-slate':
+        'deep graphite slate (#0a1020), electric cobalt blue (#2563eb), and sleek aerodynamic sky-blue horizon highlights',
+    };
+
+    const productContext =
+      selectedProducts.length > 0
+        ? `Featured product categories/themes to harmonize visually with: ${selectedProducts
+            .map((p: { title: string; category: string }) => (p.category ? `${p.title} (${p.category})` : p.title))
+            .join(', ')}.`
+        : 'Modern consumer electronics, wellness gear, and everyday carry lifestyle aesthetic.';
+
+    const prompt = [
+      'Design a high-resolution, ultra-clean e-commerce promotional campaign cover backdrop for a premium online storefront.',
+      `Campaign theme: "${title}"${headline ? ` — "${headline}"` : ''}${subheadline ? `. Mood: ${subheadline}` : ''}.`,
+      `Layout style: ${layoutType}. Leave balanced dark negative space so overlaid UI headlines and product cards remain sharply legible.`,
+      `Color palette & lighting: ${palettePrompts[palette]}.`,
+      productContext,
+      customPrompt ? `Additional art direction: ${customPrompt}.` : '',
+      `Composition: architectural studio stage, brushed glass and anodized metal surfaces, soft volumetric depth, subtle specular light streaks, modern flagship commercial photography aesthetic, ${aspectRatio} framing.`,
+      'STRICT RULES: NO text, NO words, NO letters, NO numbers, NO watermarks, NO logos, NO prices, NO Christmas or holiday imagery, NO snowflakes, NO gift boxes, NO ribbons, NO ornaments, NO religious or seasonal references.',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('Gemini campaign cover generation timed out after 45s.')), 45000);
+    });
+
+    const interaction: any = await Promise.race([
+      ai.interactions.create({
+        model: 'gemini-3.1-flash-lite-image',
+        input: prompt,
+        response_format: {
+          type: 'image',
+          aspect_ratio: aspectRatio,
+        },
+        store: false,
+      }),
+      timeoutPromise,
+    ]);
+
+    const img = interaction?.output_image;
+    if (!img?.data) {
+      return res.status(502).json({
+        success: false,
+        error: 'Image generator returned no image data. Please refine your prompt and try again.',
+      });
+    }
+
+    const mimeType = String(img.mime_type || 'image/png').toLowerCase();
+    const ext = mimeType.includes('jpeg') || mimeType.includes('jpg') ? 'jpg' : mimeType.includes('webp') ? 'webp' : 'png';
+    const fileName = `cover-${campaignId}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext}`;
+    const url = writeExpressCampaignCoverFile(fileName, Buffer.from(img.data, 'base64'));
+
+    res.json({
+      success: true,
+      url,
+      key: `campaigns/covers/${fileName}`,
+      mimeType,
+      aspectRatio,
+      palette,
+      storage: 'local-sandbox',
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || err || 'AI cover image generation failed.');
+    const lower = msg.toLowerCase();
+    const status = lower.includes('timed out')
+      ? 504
+      : lower.includes('429') || lower.includes('resource_exhausted')
+      ? 429
+      : lower.includes('403') || lower.includes('permission_denied') || lower.includes('api_key_invalid')
+      ? 403
+      : 500;
+    res.status(status).json({ success: false, error: msg });
   }
 });
 

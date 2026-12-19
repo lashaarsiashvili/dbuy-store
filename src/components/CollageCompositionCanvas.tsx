@@ -1,14 +1,18 @@
-import React, { useState } from 'react';
-import { ArrowRight, Check, Copy, Layers, Tag } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowRight, Check, Copy, Layers, Tag, Timer } from 'lucide-react';
 import { Product } from '../types';
 import {
   CollageCardLayout,
   CollageLayoutStyle,
+  CoverPaletteId,
   computeBundlePricing,
+  getPaletteOption,
   getProductPricing,
   getProductTitle,
   getRealProductImage,
   normalizeCollageStyle,
+  resolveCampaignProduct,
+  sanitizeSafeImageUrl,
 } from '../utils/collageTypes';
 
 interface CollageCompositionCanvasProps {
@@ -20,15 +24,21 @@ interface CollageCompositionCanvasProps {
   promoCode?: string;
   ctaText?: string;
   spotlightTitle?: string;
+  coverImageUrl?: string;
+  coverPalette?: CoverPaletteId | string;
+  endsAt?: string;
   cards?: CollageCardLayout[];
   products: Product[];
   previewMode?: 'desktop' | 'mobile';
-  onProductClick?: (product: Product) => void;
+  openLinksInNewTab?: boolean;
+  onProductClick?: (productId: string, href: string, product: Product) => void;
   onCtaClick?: () => void;
 }
 
 interface ResolvedSlot {
   product: Product;
+  productId: string;
+  href: string;
   card: CollageCardLayout | null;
   imageUrl: string;
   title: string;
@@ -36,43 +46,46 @@ interface ResolvedSlot {
   badgeLabel: string;
 }
 
-function resolveSlots(products: Product[], cards: CollageCardLayout[] | undefined): ResolvedSlot[] {
+function resolveSlots(
+  products: Product[],
+  cards: CollageCardLayout[] | undefined
+): ResolvedSlot[] {
   const safeCards = Array.isArray(cards) ? cards : [];
-  const productById = new Map<string, Product>();
-  for (const p of products) {
-    if (p?.id) productById.set(String(p.id), p);
-  }
-
   const slots: ResolvedSlot[] = [];
   const used = new Set<string>();
 
   for (const c of safeCards) {
-    const prod = productById.get(String(c.productId));
-    if (!prod || used.has(String(prod.id))) continue;
-    used.add(String(prod.id));
-    const pricing = getProductPricing(prod);
+    const resolved = resolveCampaignProduct(c.productId, products);
+    if (!resolved || used.has(resolved.id)) continue;
+    used.add(resolved.id);
+    const pricing = getProductPricing(resolved.product);
     const badgeLabel =
       c.badgeText?.trim() ||
       (pricing.discountPercent > 0 ? `-${pricing.discountPercent}%` : '');
     slots.push({
-      product: prod,
+      product: resolved.product,
+      productId: resolved.id,
+      href: resolved.href,
       card: c,
-      imageUrl: getRealProductImage(prod),
-      title: c.cardTitle?.trim() || getProductTitle(prod),
+      imageUrl: getRealProductImage(resolved.product),
+      title: c.cardTitle?.trim() || getProductTitle(resolved.product),
       pricing,
       badgeLabel,
     });
   }
 
   for (const prod of products) {
-    if (!prod?.id || used.has(String(prod.id))) continue;
-    used.add(String(prod.id));
-    const pricing = getProductPricing(prod);
+    const resolved = resolveCampaignProduct(prod?.id, [prod]);
+    if (!resolved || used.has(resolved.id)) continue;
+    used.add(resolved.id);
+    const pricing = getProductPricing(resolved.product);
     slots.push({
-      product: prod,
+      product: resolved.product,
+      productId: resolved.id,
+      href: resolved.href,
       card: null,
-      imageUrl: getRealProductImage(prod),
-      title: getProductTitle(prod),
+      imageUrl: getRealProductImage(resolved.product),
+      title: getProductTitle(resolved.product),
       pricing,
       badgeLabel: pricing.discountPercent > 0 ? `-${pricing.discountPercent}%` : '',
     });
@@ -89,7 +102,7 @@ const ProductThumb: React.FC<{
   if (!src) {
     return (
       <div
-        className={`flex items-center justify-center bg-slate-900 text-slate-400 text-[11px] font-medium px-2 text-center ${className}`}
+        className={`flex items-center justify-center bg-slate-900 text-slate-300 text-[11px] font-medium px-2 text-center ${className}`}
       >
         <span className="line-clamp-2">{alt}</span>
       </div>
@@ -102,9 +115,26 @@ const ProductThumb: React.FC<{
       referrerPolicy="no-referrer"
       className={className}
       loading="lazy"
+      draggable={false}
     />
   );
 };
+
+function formatCountdown(targetIso: string): string | null {
+  const ts = Date.parse(targetIso);
+  if (!Number.isFinite(ts)) return null;
+  const diff = ts - Date.now();
+  if (diff <= 0) return null;
+  const totalSec = Math.floor(diff / 1000);
+  const days = Math.floor(totalSec / 86400);
+  const hours = Math.floor((totalSec % 86400) / 3600);
+  const minutes = Math.floor((totalSec % 3600) / 60);
+  const seconds = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return days > 0
+    ? `${days}d ${pad(hours)}:${pad(minutes)}:${pad(seconds)}`
+    : `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
+}
 
 export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> = ({
   layoutStyle,
@@ -115,14 +145,35 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
   promoCode = 'DBUY10',
   ctaText = 'Shop All Deals',
   spotlightTitle,
+  coverImageUrl,
+  coverPalette = 'crimson-navy',
+  endsAt,
   cards,
   products,
   previewMode = 'desktop',
+  openLinksInNewTab = false,
   onProductClick,
   onCtaClick,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [countdownLabel, setCountdownLabel] = useState<string | null>(() =>
+    endsAt ? formatCountdown(endsAt) : null
+  );
+
+  useEffect(() => {
+    if (!endsAt) {
+      setCountdownLabel(null);
+      return;
+    }
+    const tick = () => setCountdownLabel(formatCountdown(endsAt));
+    tick();
+    const timer = setInterval(tick, 1000);
+    return () => clearInterval(timer);
+  }, [endsAt]);
+
   const style = normalizeCollageStyle(layoutStyle);
+  const palette = getPaletteOption(coverPalette);
+  const safeCoverUrl = sanitizeSafeImageUrl(coverImageUrl);
   const slots = resolveSlots(products, cards);
   const bundle = computeBundlePricing(slots.map((s) => s.product));
   const isMobile = previewMode === 'mobile';
@@ -138,12 +189,32 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
     }
   };
 
+  /**
+   * Standard SPA link click handler:
+   * - Preserves native browser behavior for middle-click, Ctrl/Cmd+click, Shift+click, Alt+click,
+   *   and when `openLinksInNewTab` is true (Admin Preview verification).
+   * - Otherwise triggers SPA navigation using exact `slot.productId` (string).
+   */
+  const handleProductAnchorClick = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    slot: ResolvedSlot
+  ) => {
+    if (openLinksInNewTab) return;
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    if (onProductClick) {
+      e.preventDefault();
+      onProductClick(slot.productId, slot.href, slot.product);
+    }
+  };
+
   if (slots.length === 0) {
     return (
       <div className="rounded-2xl border border-dashed border-slate-700 bg-[#0b101d] px-6 py-12 text-center">
         <Layers className="w-7 h-7 text-slate-500 mx-auto mb-3" />
         <p className="text-sm font-medium text-slate-300">
-          Select 2–6 real products from the catalog to preview your composition.
+          Select 2–6 real products from the catalog to preview this campaign.
         </p>
       </div>
     );
@@ -151,14 +222,31 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
 
   return (
     <div
-      className={`relative overflow-hidden rounded-2xl border border-red-900/50 bg-[#090d16] text-white shadow-2xl ${
+      className={`relative overflow-hidden rounded-2xl border ${palette.borderClass} ${palette.panelBgClass} text-white shadow-2xl ${
         isMobile ? 'max-w-[390px] mx-auto' : 'w-full'
       }`}
     >
-      {/* Ambient studio lighting — strictly deep obsidian + crimson + subtle cool rim */}
+      {/* Optional Campaign Cover Backdrop (always pointer-events-none so links stay 100% clickable) */}
+      {safeCoverUrl && (
+        <>
+          <img
+            src={safeCoverUrl}
+            alt=""
+            aria-hidden="true"
+            referrerPolicy="no-referrer"
+            className="pointer-events-none select-none absolute inset-0 h-full w-full object-cover opacity-55"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#060913]/92 via-[#060913]/72 to-[#060913]/50"
+          />
+        </>
+      )}
+
+      {/* Ambient studio lighting — strictly pointer-events-none */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute -top-24 -right-20 h-72 w-72 rounded-full bg-red-600/20 blur-3xl"
+        className={`pointer-events-none absolute -top-24 -right-20 h-72 w-72 rounded-full ${palette.glowClass} blur-3xl`}
       />
       <div
         aria-hidden="true"
@@ -166,28 +254,37 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
       />
 
       {/* Shared Top Promo Meta Strip */}
-      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 sm:px-6 py-3 text-xs">
-        <div className="flex items-center gap-2 min-w-0 text-slate-300">
-          <span className="font-semibold text-red-300 whitespace-nowrap">
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-black/25 backdrop-blur-sm px-4 sm:px-6 py-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 text-slate-200">
+          <span className={`font-semibold ${palette.accentTextClass} whitespace-nowrap`}>
             {promoBadge || 'Featured Selection'}
           </span>
-          <span aria-hidden="true" className="text-slate-600">·</span>
-          <span className="truncate text-slate-300">
+          <span aria-hidden="true" className="text-slate-500">·</span>
+          <span className="truncate text-slate-200">
             {spotlightTitle || `${slots.length} Curated Items`}
           </span>
+          {countdownLabel && (
+            <>
+              <span aria-hidden="true" className="text-slate-500 hidden sm:inline">·</span>
+              <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-amber-300 tabular-nums whitespace-nowrap">
+                <Timer className="w-3 h-3" />
+                {countdownLabel}
+              </span>
+            </>
+          )}
         </div>
 
         <button
           type="button"
           onClick={handleCopyCode}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          className="relative z-20 pointer-events-auto inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-black/35 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-white/15 transition-colors cursor-pointer whitespace-nowrap shrink-0"
         >
-          <Tag className="w-3 h-3 text-red-300" />
+          <Tag className={`w-3 h-3 ${palette.accentTextClass}`} />
           <span className="font-mono tracking-wide">{(promoCode || 'DBUY10').toUpperCase()}</span>
           {copied ? (
             <Check className="w-3 h-3 text-emerald-400" />
           ) : (
-            <Copy className="w-3 h-3 text-slate-400" />
+            <Copy className="w-3 h-3 text-slate-300" />
           )}
         </button>
       </div>
@@ -200,9 +297,9 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
           }`}
         >
           {/* Copy Column */}
-          <div className={`${isMobile ? '' : 'lg:col-span-5'} space-y-4`}>
+          <div className={`${isMobile ? '' : 'lg:col-span-5'} relative z-20 space-y-4`}>
             <h3
-              className="font-bold tracking-tight text-white leading-[1.12]"
+              className="font-bold tracking-tight text-white leading-[1.12] drop-shadow-sm"
               style={{
                 fontSize: isMobile ? '1.5rem' : 'clamp(1.65rem, 2.6vw, 2.35rem)',
                 textWrap: 'balance',
@@ -210,20 +307,20 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
             >
               {heroTitle}
             </h3>
-            <p className="text-sm text-slate-300 leading-relaxed max-w-md">
+            <p className="text-sm text-slate-200 leading-relaxed max-w-md">
               {heroSubtitle}
             </p>
 
             {bundle.totalSavings > 0 && (
-              <div className="flex items-baseline gap-2.5 text-sm pt-1">
-                <span className="text-slate-400">Combined set</span>
+              <div className="flex flex-wrap items-baseline gap-2.5 text-sm pt-1">
+                <span className="text-slate-300">Combined set</span>
                 <span className="font-mono font-bold text-white tabular-nums">
                   ${bundle.totalPrice.toFixed(2)}
                 </span>
                 <span className="font-mono text-xs text-slate-400 line-through tabular-nums">
                   ${bundle.totalOriginalPrice.toFixed(2)}
                 </span>
-                <span className="text-xs font-semibold text-red-300 tabular-nums">
+                <span className={`text-xs font-semibold ${palette.accentTextClass} tabular-nums`}>
                   Save ${bundle.totalSavings.toFixed(2)}
                 </span>
               </div>
@@ -233,13 +330,13 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
               <button
                 type="button"
                 onClick={onCtaClick}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#C81E2B] hover:bg-[#A21226] px-5 py-2.5 text-xs sm:text-sm font-bold text-white transition-colors cursor-pointer whitespace-nowrap"
+                className={`pointer-events-auto inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shadow-lg ${palette.ctaBgClass}`}
               >
                 <span>{ctaText}</span>
                 <ArrowRight className="w-4 h-4" />
               </button>
               {promoTitle && (
-                <span className="text-xs text-slate-300 max-w-[220px] leading-snug">
+                <span className="text-xs text-slate-200 max-w-[240px] leading-snug">
                   {promoTitle}
                 </span>
               )}
@@ -247,14 +344,16 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
           </div>
 
           {/* Elevated Pedestal Stage */}
-          <div className={`${isMobile ? 'min-h-[290px]' : 'lg:col-span-7 min-h-[340px] sm:min-h-[370px]'} relative flex items-end justify-center pt-6 pb-4`}>
-            {/* Subtle horizontal studio stage glow */}
+          <div
+            className={`${
+              isMobile ? 'min-h-[290px]' : 'lg:col-span-7 min-h-[340px] sm:min-h-[370px]'
+            } relative z-10 flex items-end justify-center pt-6 pb-4`}
+          >
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-4 bottom-3 h-24 rounded-full bg-gradient-to-t from-red-700/35 via-red-600/15 to-transparent blur-xl"
+              className="pointer-events-none absolute inset-x-4 bottom-3 h-24 rounded-full bg-gradient-to-t from-black/50 via-white/5 to-transparent blur-xl"
             />
 
-            {/* Rear Companion Podiums */}
             <div className="relative flex w-full items-end justify-center gap-2 sm:gap-4 px-1">
               {(() => {
                 const hero = slots[0];
@@ -263,63 +362,81 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
                 const rightCompanions = companions.filter((_, i) => i % 2 === 1);
 
                 const renderCompanion = (slot: ResolvedSlot, key: string, offsetClass: string) => (
-                  <button
+                  <a
                     key={key}
-                    type="button"
-                    onClick={() => onProductClick?.(slot.product)}
-                    className={`group relative flex flex-col items-center cursor-pointer transition-transform duration-200 hover:-translate-y-1.5 ${offsetClass}`}
+                    href={slot.href}
+                    target={openLinksInNewTab ? '_blank' : undefined}
+                    rel={openLinksInNewTab ? 'noopener noreferrer' : undefined}
+                    onClick={(e) => handleProductAnchorClick(e, slot)}
+                    data-product-id={slot.productId}
+                    aria-label={`View ${slot.title}`}
+                    className={`group relative z-10 hover:z-30 pointer-events-auto flex flex-col items-center cursor-pointer transition-transform duration-200 hover:-translate-y-1.5 no-underline ${offsetClass}`}
                   >
-                    <div className="relative w-20 sm:w-28 aspect-square rounded-2xl overflow-hidden border border-white/20 bg-white shadow-xl">
+                    <div className="relative w-20 sm:w-28 aspect-square rounded-2xl overflow-hidden border border-white/25 bg-white shadow-xl">
                       <ProductThumb
                         src={slot.imageUrl}
                         alt={slot.title}
                         className="w-full h-full object-contain p-1.5 group-hover:scale-105 transition-transform duration-200"
                       />
                       {slot.badgeLabel && (
-                        <span className="absolute top-1.5 left-1.5 rounded bg-[#C81E2B] px-1.5 py-0.5 text-[10px] font-bold text-white shadow">
+                        <span
+                          className={`absolute top-1.5 left-1.5 rounded px-1.5 py-0.5 text-[10px] font-bold shadow ${palette.badgeBgClass}`}
+                        >
                           {slot.badgeLabel}
                         </span>
                       )}
                     </div>
-                    {/* Glowing dark/crimson podium disc */}
-                    <div className="mt-2 h-3 w-20 sm:w-28 rounded-[100%] bg-gradient-to-r from-[#2c0b12] via-[#8B0D1F] to-[#2c0b12] border border-red-400/30 shadow-[0_6px_18px_rgba(200,30,43,0.45)]" />
-                    <span className="mt-1.5 max-w-[96px] truncate text-[11px] font-medium text-slate-200">
+                    <div
+                      className={`mt-2 h-3 w-20 sm:w-28 rounded-[100%] bg-gradient-to-r border opacity-90 ${palette.pedestalClass}`}
+                    />
+                    <span className="mt-1.5 max-w-[96px] truncate text-[11px] font-medium text-slate-100 group-hover:text-white">
                       {slot.title}
                     </span>
                     <span className="font-mono text-[11px] font-semibold text-white tabular-nums">
                       ${slot.pricing.price.toFixed(2)}
                     </span>
-                  </button>
+                  </a>
                 );
 
                 return (
                   <>
-                    <div className="flex items-end gap-2 sm:gap-3 -mr-2 sm:-mr-3 pb-4 opacity-95">
+                    <div className="flex items-end gap-2 sm:gap-3 pb-4 opacity-95">
                       {leftCompanions.map((slot, i) =>
-                        renderCompanion(slot, `l-${slot.product.id}-${i}`, i === 0 ? 'translate-y-0' : '-translate-y-3')
+                        renderCompanion(
+                          slot,
+                          `l-${slot.productId}-${i}`,
+                          i === 0 ? 'translate-y-0' : '-translate-y-3'
+                        )
                       )}
                     </div>
 
                     {/* Foreground Hero Pedestal */}
-                    <button
-                      type="button"
-                      onClick={() => onProductClick?.(hero.product)}
-                      className="group relative z-20 flex flex-col items-center shrink-0 cursor-pointer transition-transform duration-200 hover:-translate-y-1.5"
+                    <a
+                      href={hero.href}
+                      target={openLinksInNewTab ? '_blank' : undefined}
+                      rel={openLinksInNewTab ? 'noopener noreferrer' : undefined}
+                      onClick={(e) => handleProductAnchorClick(e, hero)}
+                      data-product-id={hero.productId}
+                      aria-label={`View ${hero.title}`}
+                      className="group relative z-20 hover:z-30 pointer-events-auto flex flex-col items-center shrink-0 cursor-pointer transition-transform duration-200 hover:-translate-y-1.5 no-underline"
                     >
-                      <div className="relative w-36 sm:w-48 aspect-square rounded-2xl overflow-hidden border-2 border-white/80 bg-white shadow-[0_24px_55px_rgba(0,0,0,0.65)]">
+                      <div className="relative w-36 sm:w-48 aspect-square rounded-2xl overflow-hidden border-2 border-white/85 bg-white shadow-[0_24px_55px_rgba(0,0,0,0.65)]">
                         <ProductThumb
                           src={hero.imageUrl}
                           alt={hero.title}
                           className="w-full h-full object-contain p-2.5 group-hover:scale-105 transition-transform duration-200"
                         />
                         {hero.badgeLabel && (
-                          <span className="absolute top-2 left-2 rounded-md bg-[#C81E2B] px-2 py-0.5 text-[11px] font-bold text-white shadow">
+                          <span
+                            className={`absolute top-2 left-2 rounded-md px-2 py-0.5 text-[11px] font-bold shadow ${palette.badgeBgClass}`}
+                          >
                             {hero.badgeLabel}
                           </span>
                         )}
                       </div>
-                      {/* Main crimson rim pedestal */}
-                      <div className="mt-2.5 h-5 w-40 sm:w-52 rounded-[100%] bg-gradient-to-r from-[#3a0910] via-[#C81E2B] to-[#3a0910] border border-red-300/60 shadow-[0_12px_30px_rgba(200,30,43,0.65)]" />
+                      <div
+                        className={`mt-2.5 h-5 w-40 sm:w-52 rounded-[100%] bg-gradient-to-r border ${palette.pedestalClass}`}
+                      />
                       <span className="mt-2 max-w-[180px] truncate text-xs font-bold text-white">
                         {hero.title}
                       </span>
@@ -328,16 +445,20 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
                           ${hero.pricing.price.toFixed(2)}
                         </span>
                         {hero.pricing.originalPrice && (
-                          <span className="font-mono text-xs text-slate-400 line-through tabular-nums">
+                          <span className="font-mono text-xs text-slate-300 line-through tabular-nums">
                             ${hero.pricing.originalPrice.toFixed(2)}
                           </span>
                         )}
                       </div>
-                    </button>
+                    </a>
 
-                    <div className="flex items-end gap-2 sm:gap-3 -ml-2 sm:-ml-3 pb-4 opacity-95">
+                    <div className="flex items-end gap-2 sm:gap-3 pb-4 opacity-95">
                       {rightCompanions.map((slot, i) =>
-                        renderCompanion(slot, `r-${slot.product.id}-${i}`, i === 0 ? 'translate-y-0' : '-translate-y-3')
+                        renderCompanion(
+                          slot,
+                          `r-${slot.productId}-${i}`,
+                          i === 0 ? 'translate-y-0' : '-translate-y-3'
+                        )
                       )}
                     </div>
                   </>
@@ -355,10 +476,9 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
             isMobile ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-12'
           }`}
         >
-          {/* Crisp diagonal motion stripes */}
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute -right-12 top-0 h-full w-2/3 -skew-x-12 bg-gradient-to-br from-[#8B0D1F]/35 via-transparent to-cyan-500/15"
+            className="pointer-events-none absolute -right-12 top-0 h-full w-2/3 -skew-x-12 bg-gradient-to-br from-white/10 via-transparent to-cyan-500/15"
           />
           <div
             aria-hidden="true"
@@ -369,7 +489,7 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
             className="pointer-events-none absolute right-40 top-0 h-full w-px -skew-x-12 bg-white/15"
           />
 
-          <div className={`${isMobile ? '' : 'lg:col-span-5'} relative z-10 space-y-4`}>
+          <div className={`${isMobile ? '' : 'lg:col-span-5'} relative z-20 space-y-4`}>
             <h3
               className="font-bold tracking-tight text-white leading-[1.12]"
               style={{
@@ -379,13 +499,13 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
             >
               {heroTitle}
             </h3>
-            <p className="text-sm text-slate-300 leading-relaxed">{heroSubtitle}</p>
+            <p className="text-sm text-slate-200 leading-relaxed">{heroSubtitle}</p>
 
             <div className="pt-1 flex flex-wrap items-center gap-3">
               <button
                 type="button"
                 onClick={onCtaClick}
-                className="inline-flex items-center gap-2 rounded-xl bg-white hover:bg-slate-100 px-5 py-2.5 text-xs sm:text-sm font-bold text-[#090d16] transition-colors cursor-pointer whitespace-nowrap"
+                className="pointer-events-auto inline-flex items-center gap-2 rounded-xl bg-white hover:bg-slate-100 px-5 py-2.5 text-xs sm:text-sm font-bold text-[#090d16] transition-colors cursor-pointer whitespace-nowrap shadow-lg"
               >
                 <span>{ctaText}</span>
                 <ArrowRight className="w-4 h-4" />
@@ -398,13 +518,12 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
             </div>
           </div>
 
-          {/* Overlapping tilted card deck */}
           <div
             className={`${
               isMobile ? 'min-h-[250px]' : 'lg:col-span-7 min-h-[300px]'
             } relative z-10 flex items-center justify-center py-4`}
           >
-            <div className="flex items-center justify-center -space-x-5 sm:-space-x-7 px-2">
+            <div className="flex flex-wrap sm:flex-nowrap items-center justify-center gap-2 sm:gap-0 sm:-space-x-5 px-2">
               {slots.slice(0, isMobile ? 3 : 5).map((slot, idx) => {
                 const defaultTilt = [-7, -2, 3, -4, 6][idx % 5];
                 const rotation = slot.card?.rotation
@@ -416,15 +535,19 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
                     ? 'border-2 border-white shadow-[0_18px_40px_rgba(0,0,0,0.65)]'
                     : 'border-2 border-cyan-300 shadow-[0_18px_40px_rgba(6,182,212,0.28)]';
                 return (
-                  <button
-                    key={slot.product.id}
-                    type="button"
-                    onClick={() => onProductClick?.(slot.product)}
+                  <a
+                    key={slot.productId}
+                    href={slot.href}
+                    target={openLinksInNewTab ? '_blank' : undefined}
+                    rel={openLinksInNewTab ? 'noopener noreferrer' : undefined}
+                    onClick={(e) => handleProductAnchorClick(e, slot)}
+                    data-product-id={slot.productId}
+                    aria-label={`View ${slot.title}`}
                     style={{
                       transform: `translateY(${yShift}) rotate(${rotation}deg)`,
                       zIndex: slot.card?.zIndex || idx + 1,
                     }}
-                    className={`group relative w-28 sm:w-36 rounded-2xl bg-white overflow-hidden cursor-pointer transition-transform duration-200 hover:scale-105 hover:!z-30 ${outlineClass}`}
+                    className={`group relative pointer-events-auto w-28 sm:w-36 rounded-2xl bg-white overflow-hidden cursor-pointer transition-transform duration-200 hover:scale-105 hover:!z-30 no-underline ${outlineClass}`}
                   >
                     <div className="relative aspect-square bg-white p-2">
                       <ProductThumb
@@ -433,7 +556,9 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
                         className="w-full h-full object-contain"
                       />
                       {slot.badgeLabel && (
-                        <span className="absolute top-1.5 left-1.5 rounded bg-[#C81E2B] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        <span
+                          className={`absolute top-1.5 left-1.5 rounded px-1.5 py-0.5 text-[10px] font-bold ${palette.badgeBgClass}`}
+                        >
                           {slot.badgeLabel}
                         </span>
                       )}
@@ -444,7 +569,7 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
                         ${slot.pricing.price.toFixed(2)}
                       </p>
                     </div>
-                  </button>
+                  </a>
                 );
               })}
             </div>
@@ -459,14 +584,15 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
             isMobile ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-12'
           }`}
         >
-          {/* Left Side: Value Summary & CTA */}
           <div
             className={`${
               isMobile ? '' : 'lg:col-span-5'
-            } flex flex-col justify-between gap-5 bg-gradient-to-br from-[#8B0D1F] via-[#7A0B1B] to-[#3B0812] p-5 sm:p-7`}
+            } relative z-20 flex flex-col justify-between gap-5 bg-gradient-to-br ${palette.splitCardBgClass} ${
+              safeCoverUrl ? 'bg-opacity-90 backdrop-blur-sm' : ''
+            } p-5 sm:p-7`}
           >
             <div className="space-y-3">
-              <p className="text-xs font-semibold text-red-100/90">
+              <p className="text-xs font-semibold text-white/85">
                 Complete Setup · Best Value Bundle
               </p>
               <h3
@@ -478,19 +604,19 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
               >
                 {heroTitle}
               </h3>
-              <p className="text-sm text-red-100/90 leading-relaxed">{heroSubtitle}</p>
+              <p className="text-sm text-white/85 leading-relaxed">{heroSubtitle}</p>
             </div>
 
             <div className="space-y-3 border-t border-white/20 pt-4">
               <div className="flex items-end justify-between gap-3">
                 <div>
-                  <span className="block text-[11px] text-red-100/80">Bundle Total</span>
+                  <span className="block text-[11px] text-white/75">Bundle Total</span>
                   <div className="flex items-baseline gap-2">
                     <span className="font-mono text-2xl font-bold text-white tabular-nums">
                       ${bundle.totalPrice.toFixed(2)}
                     </span>
                     {bundle.totalSavings > 0 && (
-                      <span className="font-mono text-xs text-red-200 line-through tabular-nums">
+                      <span className="font-mono text-xs text-white/70 line-through tabular-nums">
                         ${bundle.totalOriginalPrice.toFixed(2)}
                       </span>
                     )}
@@ -498,7 +624,7 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
                 </div>
                 {bundle.totalSavings > 0 && (
                   <div className="text-right">
-                    <span className="block text-[11px] text-red-100/80">You Save</span>
+                    <span className="block text-[11px] text-white/75">You Save</span>
                     <span className="font-mono text-base font-bold text-white tabular-nums">
                       ${bundle.totalSavings.toFixed(2)}
                     </span>
@@ -509,7 +635,7 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
               <button
                 type="button"
                 onClick={onCtaClick}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-white hover:bg-slate-100 px-5 py-3 text-xs sm:text-sm font-bold text-[#7A0B1B] transition-colors cursor-pointer"
+                className="pointer-events-auto w-full inline-flex items-center justify-center gap-2 rounded-xl bg-white hover:bg-slate-100 px-5 py-3 text-xs sm:text-sm font-bold text-slate-950 transition-colors cursor-pointer"
               >
                 <span>{ctaText}</span>
                 <ArrowRight className="w-4 h-4" />
@@ -517,13 +643,12 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
             </div>
           </div>
 
-          {/* Right Side: Balanced Side-by-Side Products */}
           <div
             className={`${
               isMobile ? '' : 'lg:col-span-7'
-            } p-5 sm:p-6 bg-[#0d1424] flex flex-col justify-center`}
+            } relative z-10 p-5 sm:p-6 bg-[#0d1424]/85 backdrop-blur-sm flex flex-col justify-center`}
           >
-            <div className="flex items-center justify-between text-xs text-slate-400 mb-3">
+            <div className="flex items-center justify-between text-xs text-slate-300 mb-3">
               <span>Included in this lineup</span>
               <span className="tabular-nums">{slots.slice(0, 4).length} items</span>
             </div>
@@ -533,11 +658,15 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
               }`}
             >
               {slots.slice(0, 4).map((slot, idx) => (
-                <button
-                  key={slot.product.id}
-                  type="button"
-                  onClick={() => onProductClick?.(slot.product)}
-                  className="group flex flex-col rounded-xl border border-slate-700/80 bg-[#131d33] hover:border-cyan-400/60 overflow-hidden text-left transition-colors cursor-pointer"
+                <a
+                  key={slot.productId}
+                  href={slot.href}
+                  target={openLinksInNewTab ? '_blank' : undefined}
+                  rel={openLinksInNewTab ? 'noopener noreferrer' : undefined}
+                  onClick={(e) => handleProductAnchorClick(e, slot)}
+                  data-product-id={slot.productId}
+                  aria-label={`View ${slot.title}`}
+                  className="group pointer-events-auto flex flex-col rounded-xl border border-slate-700/80 bg-[#131d33] hover:border-cyan-400/70 overflow-hidden text-left transition-colors cursor-pointer no-underline"
                 >
                   <div className="relative aspect-square w-full bg-white p-2.5">
                     <ProductThumb
@@ -546,7 +675,9 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
                       className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-200"
                     />
                     {slot.badgeLabel && (
-                      <span className="absolute top-2 left-2 rounded bg-[#C81E2B] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                      <span
+                        className={`absolute top-2 left-2 rounded px-1.5 py-0.5 text-[10px] font-bold ${palette.badgeBgClass}`}
+                      >
                         {slot.badgeLabel}
                       </span>
                     )}
@@ -556,7 +687,7 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
                       <p className="text-[11px] text-slate-400">
                         {idx === 0 ? 'Primary Pick' : 'Companion'}
                       </p>
-                      <p className="text-xs font-semibold text-white line-clamp-2 leading-snug">
+                      <p className="text-xs font-semibold text-white line-clamp-2 leading-snug group-hover:text-cyan-200">
                         {slot.title}
                       </p>
                     </div>
@@ -571,7 +702,7 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
                       )}
                     </div>
                   </div>
-                </button>
+                </a>
               ))}
             </div>
           </div>
@@ -585,14 +716,13 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
             isMobile ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-12'
           }`}
         >
-          {/* Crimson Hero Promo Tile */}
           <div
             className={`${
               isMobile ? '' : 'lg:col-span-4'
-            } flex flex-col justify-between rounded-2xl bg-gradient-to-br from-[#8B0D1F] via-[#A21226] to-[#C81E2B] p-5 sm:p-6 text-white shadow-xl`}
+            } relative z-20 flex flex-col justify-between rounded-2xl bg-gradient-to-br ${palette.splitCardBgClass} p-5 sm:p-6 text-white shadow-xl`}
           >
             <div className="space-y-3">
-              <p className="text-xs font-semibold text-red-100">
+              <p className="text-xs font-semibold text-white/90">
                 {promoBadge || 'Mega Deals Spotlight'}
               </p>
               <h3
@@ -604,7 +734,7 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
               >
                 {heroTitle}
               </h3>
-              <p className="text-sm text-red-100/90 leading-relaxed">{heroSubtitle}</p>
+              <p className="text-sm text-white/85 leading-relaxed">{heroSubtitle}</p>
             </div>
 
             <div className="pt-5 space-y-3">
@@ -616,7 +746,7 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
               <button
                 type="button"
                 onClick={onCtaClick}
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-white hover:bg-slate-100 px-4 py-2.5 text-xs sm:text-sm font-bold text-[#8B0D1F] transition-colors cursor-pointer"
+                className="pointer-events-auto w-full inline-flex items-center justify-center gap-2 rounded-xl bg-white hover:bg-slate-100 px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-950 transition-colors cursor-pointer"
               >
                 <span>{ctaText}</span>
                 <ArrowRight className="w-4 h-4" />
@@ -624,9 +754,8 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
             </div>
           </div>
 
-          {/* 2x2 or 3x2 Real Product Spotlight Tiles */}
           <div
-            className={`${isMobile ? '' : 'lg:col-span-8'} grid gap-3 ${
+            className={`${isMobile ? '' : 'lg:col-span-8'} relative z-10 grid gap-3 ${
               isMobile
                 ? 'grid-cols-2'
                 : slots.length > 4
@@ -635,11 +764,15 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
             }`}
           >
             {slots.slice(0, 6).map((slot) => (
-              <button
-                key={slot.product.id}
-                type="button"
-                onClick={() => onProductClick?.(slot.product)}
-                className="group flex flex-col rounded-xl border border-red-900/50 bg-[#12192a] hover:border-red-500/80 overflow-hidden text-left transition-colors cursor-pointer"
+              <a
+                key={slot.productId}
+                href={slot.href}
+                target={openLinksInNewTab ? '_blank' : undefined}
+                rel={openLinksInNewTab ? 'noopener noreferrer' : undefined}
+                onClick={(e) => handleProductAnchorClick(e, slot)}
+                data-product-id={slot.productId}
+                aria-label={`View ${slot.title}`}
+                className={`group pointer-events-auto flex flex-col rounded-xl border ${palette.borderClass} bg-[#12192a]/90 backdrop-blur-sm hover:border-white/50 overflow-hidden text-left transition-colors cursor-pointer no-underline`}
               >
                 <div className="relative aspect-[4/3] w-full bg-white p-2.5">
                   <ProductThumb
@@ -648,13 +781,17 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
                     className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-200"
                   />
                   {slot.badgeLabel && (
-                    <span className="absolute top-2 left-2 rounded-full bg-[#C81E2B] px-2 py-0.5 text-[10px] font-bold text-white shadow">
+                    <span
+                      className={`absolute top-2 left-2 rounded-full px-2 py-0.5 text-[10px] font-bold shadow ${palette.badgeBgClass}`}
+                    >
                       {slot.badgeLabel}
                     </span>
                   )}
                 </div>
                 <div className="p-3 flex flex-col justify-between gap-1.5 flex-1">
-                  <p className="text-xs font-semibold text-white line-clamp-1">{slot.title}</p>
+                  <p className="text-xs font-semibold text-white line-clamp-1 group-hover:text-cyan-200">
+                    {slot.title}
+                  </p>
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-baseline gap-1.5">
                       <span className="font-mono text-sm font-bold text-white tabular-nums">
@@ -666,12 +803,14 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
                         </span>
                       )}
                     </div>
-                    <span className="text-[11px] font-semibold text-red-300 group-hover:text-white transition-colors whitespace-nowrap">
+                    <span
+                      className={`text-[11px] font-semibold ${palette.accentTextClass} group-hover:text-white transition-colors whitespace-nowrap`}
+                    >
                       {slot.card?.ctaText || 'View'}
                     </span>
                   </div>
                 </div>
-              </button>
+              </a>
             ))}
           </div>
         </div>

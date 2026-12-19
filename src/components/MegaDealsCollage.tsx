@@ -1,16 +1,22 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useStore } from '../context/StoreContext';
 import { ArrowRight, Tag, Sparkles, Timer, Truck, Flame, Check } from 'lucide-react';
-import { HomepageCollage, safeFetchJson } from '../utils/collageTypes';
+import {
+  HomepageCollage,
+  getCampaignProductHref,
+  normalizeCampaignRecord,
+  resolveCampaignProduct,
+  safeFetchJson,
+} from '../utils/collageTypes';
 import { CollageCompositionCanvas } from './CollageCompositionCanvas';
 
 export const MegaDealsCollage: React.FC = () => {
   const { products, setCurrentPage, navigateToProduct } = useStore();
   const [timeLeft, setTimeLeft] = useState({ hours: 14, minutes: 42, seconds: 18 });
-  const [activeCollageConfig, setActiveCollageConfig] = useState<HomepageCollage | null>(null);
+  const [activeCampaigns, setActiveCampaigns] = useState<HomepageCollage[]>([]);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  // Countdown timer effect
+  // Countdown timer effect for default fallback promo bar
   useEffect(() => {
     const timer = setInterval(() => {
       setTimeLeft(prev => {
@@ -27,18 +33,28 @@ export const MegaDealsCollage: React.FC = () => {
     return () => clearInterval(timer);
   }, []);
 
-  // Safely fetch active custom collage if configured via Admin Banner / Collage Generator
+  // Safely fetch ALL active custom campaigns ordered by display_order
   useEffect(() => {
     let cancelled = false;
-    safeFetchJson<{ success: boolean; collages?: HomepageCollage[] }>('/api/collages', {
-      method: 'GET',
-      credentials: 'include',
-    }).then((result) => {
+    safeFetchJson<{ success: boolean; collages?: HomepageCollage[] }>(
+      '/api/collages?status=active',
+      {
+        method: 'GET',
+        credentials: 'include',
+      }
+    ).then((result) => {
       if (cancelled || !result.ok || !result.data?.success || !Array.isArray(result.data.collages)) {
         return;
       }
-      const active = result.data.collages.find((c) => c.is_active || c.isActive);
-      if (active) setActiveCollageConfig(active);
+      const actives = result.data.collages
+        .map(normalizeCampaignRecord)
+        .filter((c) => c.status === 'active' || c.isActive || c.is_active)
+        .sort((a, b) => {
+          const orderDiff = (a.displayOrder ?? 0) - (b.displayOrder ?? 0);
+          if (orderDiff !== 0) return orderDiff;
+          return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+        });
+      setActiveCampaigns(actives);
     });
     return () => {
       cancelled = true;
@@ -51,33 +67,57 @@ export const MegaDealsCollage: React.FC = () => {
     [products]
   );
 
-  const customCollageProducts = useMemo(() => {
-    if (!activeCollageConfig) return [];
-    const byId = new Map(activeProducts.map((p) => [String(p.id), p]));
-    const ids = Array.isArray(activeCollageConfig.selectedProductIds)
-      ? activeCollageConfig.selectedProductIds
-      : [];
-    return ids.map((id) => byId.get(String(id))).filter(Boolean) as typeof activeProducts;
-  }, [activeCollageConfig, activeProducts]);
+  // Resolve each active campaign's product links against the live catalog
+  const renderableCampaigns = useMemo(() => {
+    return activeCampaigns
+      .map((campaign) => {
+        const ids = Array.isArray(campaign.selectedProductIds)
+          ? campaign.selectedProductIds
+          : [];
+        const matchedProducts = ids
+          .map((id) => resolveCampaignProduct(id, activeProducts)?.product)
+          .filter((p): p is (typeof activeProducts)[number] => Boolean(p));
+        return { campaign, matchedProducts };
+      })
+      .filter((entry) => entry.matchedProducts.length >= 2);
+  }, [activeCampaigns, activeProducts]);
 
-  // Render published multi-product composition when active and matched to real catalog items
-  if (activeCollageConfig && customCollageProducts.length >= 2) {
+  // Helper that ensures native middle-click / Ctrl+click new-tab works and passes string ID (never Product object)
+  const handleProductAnchorClick = (
+    e: React.MouseEvent<HTMLAnchorElement>,
+    productId: string
+  ) => {
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) {
+      return;
+    }
+    e.preventDefault();
+    navigateToProduct(String(productId));
+  };
+
+  // Render ALL published active campaigns stacked cleanly in display_order
+  if (renderableCampaigns.length > 0) {
     return (
-      <section className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        <CollageCompositionCanvas
-          layoutStyle={activeCollageConfig.layoutStyle}
-          heroTitle={activeCollageConfig.heroTitle}
-          heroSubtitle={activeCollageConfig.heroSubtitle}
-          promoBadge={activeCollageConfig.promoBadge}
-          promoTitle={activeCollageConfig.promoTitle}
-          promoCode={activeCollageConfig.promoCode || 'DBUY10'}
-          ctaText={activeCollageConfig.ctaText || 'Shop All Deals'}
-          spotlightTitle={activeCollageConfig.spotlightTitle}
-          cards={activeCollageConfig.cards}
-          products={customCollageProducts}
-          onProductClick={(product) => navigateToProduct(product)}
-          onCtaClick={() => setCurrentPage('category')}
-        />
+      <section className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {renderableCampaigns.map(({ campaign, matchedProducts }) => (
+          <CollageCompositionCanvas
+            key={campaign.id}
+            layoutStyle={campaign.layoutType || campaign.layoutStyle}
+            heroTitle={campaign.headline || campaign.heroTitle || campaign.title}
+            heroSubtitle={campaign.subheadline || campaign.heroSubtitle}
+            promoBadge={campaign.badgeText || campaign.promoBadge}
+            promoTitle={campaign.promoTitle}
+            promoCode={campaign.promoCode || 'DBUY10'}
+            ctaText={campaign.ctaText || 'Shop All Deals'}
+            spotlightTitle={campaign.spotlightTitle}
+            coverImageUrl={campaign.coverImageUrl}
+            coverPalette={campaign.coverPalette}
+            endsAt={campaign.endsAt}
+            cards={campaign.cards}
+            products={matchedProducts}
+            onProductClick={(productId) => navigateToProduct(String(productId))}
+            onCtaClick={() => setCurrentPage('category')}
+          />
+        ))}
       </section>
     );
   }
@@ -108,7 +148,7 @@ export const MegaDealsCollage: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 px-4 py-1.5 rounded-xl bg-[#0f172a] border border-slate-700/80 text-xs font-semibold text-white shadow-inner">
-            <Timer className="w-4 h-4 text-amber-400 animate-spin" />
+            <Timer className="w-4 h-4 text-amber-400" />
             <span className="text-slate-400">Ends in:</span>
             <span className="font-mono font-bold text-amber-400 tracking-wider">{formatCountdown}</span>
           </div>
@@ -119,17 +159,17 @@ export const MegaDealsCollage: React.FC = () => {
           
           {/* Card 1: Hero Promo (Vibrant Crimson Red Gradient #8B0D1F → #C81E2B) */}
           <div className="lg:col-span-1 bg-gradient-to-br from-[#8B0D1F] via-[#A21226] to-[#C81E2B] rounded-2xl p-5 flex flex-col justify-between text-white shadow-xl relative overflow-hidden group">
-            <div className="absolute -right-8 -bottom-8 w-36 h-36 bg-white/10 rounded-full blur-2xl group-hover:scale-125 transition-transform" />
+            <div className="pointer-events-none absolute -right-8 -bottom-8 w-36 h-36 bg-white/10 rounded-full blur-2xl group-hover:scale-125 transition-transform" />
             
             <div className="space-y-3 relative z-10">
               <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-black/30 backdrop-blur-md text-amber-300 text-[11px] font-bold tracking-wide">
                 <Sparkles className="w-3 h-3" /> LIMITED TIME SALE
               </div>
               <h3 className="text-xl sm:text-2xl font-extrabold tracking-tight leading-snug">
-                {activeCollageConfig?.heroTitle || 'Mega Sale is live! Score up to 45% off on trending tech'}
+                Mega Sale is live! Score up to 45% off on trending tech
               </h3>
               <p className="text-red-100/90 text-xs font-medium">
-                {activeCollageConfig?.heroSubtitle || 'Fast Global Delivery • Verified Top Quality • Lowest Prices'}
+                Fast Global Delivery • Verified Top Quality • Lowest Prices
               </p>
             </div>
 
@@ -153,31 +193,41 @@ export const MegaDealsCollage: React.FC = () => {
                 <span className="text-[10px] bg-cyan-500/20 text-cyan-300 px-2 py-0.5 rounded-full font-semibold">Top Pick</span>
               </div>
               <div className="grid grid-cols-2 gap-2.5">
-                {gridProducts1.map((p, idx) => (
-                  <div
-                    key={p.id || idx}
-                    onClick={() => navigateToProduct(p)}
-                    className="bg-[#0b2230] hover:bg-[#13354a] border border-cyan-800/40 rounded-xl p-2.5 flex flex-col items-center text-center cursor-pointer transition-all group"
-                  >
-                    <div className="relative w-full h-16 rounded-lg bg-slate-900/80 mb-2 overflow-hidden">
-                      <img
-                        src={p.image || (p.images && p.images[0]) || ''}
-                        alt={p.title || p.name}
-                        className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
-                        loading="lazy"
-                      />
-                      <span className="absolute top-1 left-1 bg-red-600 text-white text-[9px] font-extrabold px-1.5 py-0.5 rounded shadow">
-                        -{15 + idx * 7}%
+                {gridProducts1.map((p, idx) => {
+                  const href = getCampaignProductHref(p);
+                  const productId = String(p.id);
+                  const img = p.image || (p.images && p.images[0]) || '';
+                  return (
+                    <a
+                      key={productId || idx}
+                      href={href}
+                      onClick={(e) => handleProductAnchorClick(e, productId)}
+                      data-product-id={productId}
+                      className="bg-[#0b2230] hover:bg-[#13354a] border border-cyan-800/40 rounded-xl p-2.5 flex flex-col items-center text-center cursor-pointer transition-all group no-underline"
+                    >
+                      <div className="relative w-full h-16 rounded-lg bg-slate-900/80 mb-2 overflow-hidden">
+                        {img ? (
+                          <img
+                            src={img}
+                            alt={p.title || p.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
+                            loading="lazy"
+                          />
+                        ) : null}
+                        <span className="absolute top-1 left-1 bg-red-600 text-white text-[9px] font-extrabold px-1.5 py-0.5 rounded shadow">
+                          -{15 + idx * 7}%
+                        </span>
+                      </div>
+                      <span className="text-[11px] font-medium text-slate-200 line-clamp-1 w-full">
+                        {p.title || p.name}
                       </span>
-                    </div>
-                    <span className="text-[11px] font-medium text-slate-200 line-clamp-1 w-full">
-                      {p.title || p.name}
-                    </span>
-                    <span className="text-xs font-bold text-cyan-300 mt-0.5">
-                      ${Number(p.price || 49).toFixed(2)}
-                    </span>
-                  </div>
-                ))}
+                      <span className="text-xs font-bold text-cyan-300 mt-0.5">
+                        ${Number(p.price || 49).toFixed(2)}
+                      </span>
+                    </a>
+                  );
+                })}
               </div>
             </div>
             <button
@@ -197,31 +247,41 @@ export const MegaDealsCollage: React.FC = () => {
                 <span className="text-[10px] bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded-full font-semibold">Premium</span>
               </div>
               <div className="grid grid-cols-2 gap-2.5">
-                {gridProducts2.map((p, idx) => (
-                  <div
-                    key={p.id || idx}
-                    onClick={() => navigateToProduct(p)}
-                    className="bg-[#0b2230] hover:bg-[#13354a] border border-cyan-800/40 rounded-xl p-2.5 flex flex-col items-center text-center cursor-pointer transition-all group"
-                  >
-                    <div className="relative w-full h-16 rounded-lg bg-slate-900/80 mb-2 overflow-hidden">
-                      <img
-                        src={p.image || (p.images && p.images[0]) || ''}
-                        alt={p.title || p.name}
-                        className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
-                        loading="lazy"
-                      />
-                      <span className="absolute top-1 left-1 bg-amber-600 text-white text-[9px] font-extrabold px-1.5 py-0.5 rounded shadow">
-                        Save $100
+                {gridProducts2.map((p, idx) => {
+                  const href = getCampaignProductHref(p);
+                  const productId = String(p.id);
+                  const img = p.image || (p.images && p.images[0]) || '';
+                  return (
+                    <a
+                      key={productId || idx}
+                      href={href}
+                      onClick={(e) => handleProductAnchorClick(e, productId)}
+                      data-product-id={productId}
+                      className="bg-[#0b2230] hover:bg-[#13354a] border border-cyan-800/40 rounded-xl p-2.5 flex flex-col items-center text-center cursor-pointer transition-all group no-underline"
+                    >
+                      <div className="relative w-full h-16 rounded-lg bg-slate-900/80 mb-2 overflow-hidden">
+                        {img ? (
+                          <img
+                            src={img}
+                            alt={p.title || p.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-300"
+                            loading="lazy"
+                          />
+                        ) : null}
+                        <span className="absolute top-1 left-1 bg-amber-600 text-white text-[9px] font-extrabold px-1.5 py-0.5 rounded shadow">
+                          Save $100
+                        </span>
+                      </div>
+                      <span className="text-[11px] font-medium text-slate-200 line-clamp-1 w-full">
+                        {p.title || p.name}
                       </span>
-                    </div>
-                    <span className="text-[11px] font-medium text-slate-200 line-clamp-1 w-full">
-                      {p.title || p.name}
-                    </span>
-                    <span className="text-xs font-bold text-amber-300 mt-0.5">
-                      ${Number(p.price || 129).toFixed(2)}
-                    </span>
-                  </div>
-                ))}
+                      <span className="text-xs font-bold text-amber-300 mt-0.5">
+                        ${Number(p.price || 129).toFixed(2)}
+                      </span>
+                    </a>
+                  );
+                })}
               </div>
             </div>
             <button
@@ -240,7 +300,7 @@ export const MegaDealsCollage: React.FC = () => {
                 <Tag className="w-5 h-5" />
               </div>
               <h4 className="text-base font-bold tracking-tight">
-                {activeCollageConfig?.promoTitle || 'Get $10 off your first order'}
+                Get $10 off your first order
               </h4>
               <p className="text-xs text-red-100/80">
                 Use code at checkout for instant savings on any order store-wide.

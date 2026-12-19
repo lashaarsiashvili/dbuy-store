@@ -1,5 +1,5 @@
 // Cloudflare Pages Function: /api/collages/activate
-// Marks one collage in the additive `homepage_collages` table as active.
+// Activates a single campaign WITHOUT deactivating other active campaigns (multi-campaign mode).
 // STRICT SAFETY: Never touches `products`, `orders`, `billboards`, `users`, analytics, or R2.
 
 import { verifyAdminRequestDetailed, getOrderCorsHeaders } from '../../_helpers/ordersDb';
@@ -47,7 +47,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
     const id = String(parsedBody.data?.id || '').trim();
     if (!id) {
-      return jsonCollageResponse(request, { success: false, error: 'Collage ID is required.' }, 400);
+      return jsonCollageResponse(request, { success: false, error: 'Campaign ID is required.' }, 400);
     }
 
     await ensureHomepageCollagesTable(env.DB);
@@ -55,12 +55,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       .bind(id)
       .first();
     if (!existing) {
-      return jsonCollageResponse(request, { success: false, error: 'Collage not found.' }, 404);
+      return jsonCollageResponse(request, { success: false, error: 'Campaign not found.' }, 404);
     }
 
     const nowIso = new Date().toISOString();
-    await env.DB.prepare('UPDATE homepage_collages SET is_active = 0 WHERE is_active = 1').run();
-    await env.DB.prepare('UPDATE homepage_collages SET is_active = 1, updated_at = ? WHERE id = ?')
+    await env.DB.prepare(
+      "UPDATE homepage_collages SET status = 'active', is_active = 1, updated_at = ? WHERE id = ?"
+    )
       .bind(nowIso, id)
       .run();
 
@@ -70,7 +71,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     console.error('[CF-COLLAGES-ACTIVATE]', err);
     return jsonCollageResponse(
       request,
-      { success: false, error: err?.message || 'Failed to activate collage.' },
+      { success: false, error: err?.message || 'Failed to activate campaign.' },
       500
     );
   }
