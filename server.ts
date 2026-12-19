@@ -11788,117 +11788,385 @@ Return JSON with keys: headline, subheadline, badge.`;
   }
 });
 
+// Homepage Collages API & AI Generator (must be registered BEFORE the /api/* JSON 404 handler)
+function normalizeExpressCollageStyle(raw: unknown): 'hero-pedestal' | 'diagonal-action' | 'split-bundle' | 'spotlight-grid' {
+  const value = String(raw || '').trim().toLowerCase();
+  if (value === 'hero-pedestal' || value.includes('pedestal') || value.includes('podium')) return 'hero-pedestal';
+  if (value === 'diagonal-action' || value.includes('diagonal') || value.includes('action')) return 'diagonal-action';
+  if (value === 'split-bundle' || value.includes('split') || value.includes('bundle')) return 'split-bundle';
+  if (value === 'spotlight-grid' || value.includes('spotlight') || value.includes('grid') || value.includes('2x2') || value.includes('3x2') || value.includes('5-column')) return 'spotlight-grid';
+  return 'hero-pedestal';
+}
+
+function clampCollageNum(num: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(num);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+function sanitizeExpressCollageCards(rawCards: unknown) {
+  if (!Array.isArray(rawCards)) return [];
+  return rawCards.slice(0, 6).map((item: any, idx: number) => {
+    const rawRole = String(item?.role || '').toLowerCase();
+    const role: 'hero' | 'companion' | 'tile' =
+      rawRole === 'hero' || idx === 0 ? 'hero' : rawRole === 'tile' ? 'tile' : 'companion';
+    return {
+      productId: String(item?.productId ?? item?.product_id ?? '').trim().slice(0, 120),
+      role,
+      cardTitle: String(item?.cardTitle ?? item?.title ?? '').trim().slice(0, 80),
+      cardSubtitle: String(item?.cardSubtitle ?? item?.subtitle ?? '').trim().slice(0, 100),
+      badgeText: String(item?.badgeText ?? item?.badge ?? '').trim().slice(0, 36),
+      ctaText: String(item?.ctaText ?? item?.cta ?? 'View Deal').trim().slice(0, 32) || 'View Deal',
+      x: clampCollageNum(item?.x, 0, 100, idx === 0 ? 50 : 20 + idx * 14),
+      y: clampCollageNum(item?.y, 0, 100, idx === 0 ? 52 : 42),
+      scale: clampCollageNum(item?.scale, 0.55, 1.35, idx === 0 ? 1.08 : 0.86),
+      rotation: clampCollageNum(item?.rotation, -14, 14, 0),
+      zIndex: Math.round(clampCollageNum(item?.zIndex ?? item?.z_index, 1, 10, idx === 0 ? 6 : 3)),
+    };
+  });
+}
+
+function extractExpressJsonObject(raw: string): Record<string, any> | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return null;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced?.[1]) {
+      try {
+        return JSON.parse(fenced[1].trim());
+      } catch {}
+    }
+    const objMatch = trimmed.match(/\{[\s\S]*\}/);
+    if (objMatch?.[0]) {
+      try {
+        return JSON.parse(objMatch[0]);
+      } catch {}
+    }
+    return null;
+  }
+}
+
+app.get('/api/collages', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!Array.isArray((storeDb as any).homepageCollages)) {
+    (storeDb as any).homepageCollages = [];
+  }
+  res.json({ success: true, collages: (storeDb as any).homepageCollages, source: 'local-sandbox' });
+});
+
+app.post('/api/collages', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    if (!verifyExpressAdmin(req)) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Admin access required.' });
+    }
+    if (!Array.isArray((storeDb as any).homepageCollages)) {
+      (storeDb as any).homepageCollages = [];
+    }
+    const body = req.body || {};
+    const selectedProductIds = Array.isArray(body.selectedProductIds)
+      ? Array.from(new Set(body.selectedProductIds.map((x: any) => String(x || '').trim()).filter(Boolean))).slice(0, 6)
+      : [];
+    if (selectedProductIds.length < 2) {
+      return res.status(400).json({
+        success: false,
+        error: 'Please select at least 2 real catalog products before saving a collage.',
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const isActive = Boolean(body.isActive ?? body.is_active ?? false);
+    const safeId = String(body.id || `collage_${Date.now()}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120) || `collage_${Date.now()}`;
+    const newCollage = {
+      id: safeId,
+      title: String(body.title || 'Curated Product Showcase').trim().slice(0, 160),
+      heroTitle: String(body.heroTitle || 'Curated Gear, Built to Perform').trim().slice(0, 120),
+      heroSubtitle: String(body.heroSubtitle || 'Selected directly from our catalog with fast tracked global shipping.').trim().slice(0, 200),
+      promoBadge: String(body.promoBadge || 'Featured Selection').trim().slice(0, 48),
+      promoTitle: String(body.promoTitle || 'Save more when you shop the featured setup').trim().slice(0, 140),
+      promoCode: String(body.promoCode || 'DBUY10').trim().toUpperCase().slice(0, 32) || 'DBUY10',
+      ctaText: String(body.ctaText || 'Shop All Deals').trim().slice(0, 40),
+      spotlightTitle: String(body.spotlightTitle || 'Featured Lineup').trim().slice(0, 80),
+      layoutStyle: normalizeExpressCollageStyle(body.layoutStyle),
+      cards: sanitizeExpressCollageCards(body.cards),
+      selectedProductIds,
+      themeAccent: String(body.themeAccent || 'crimson').trim().slice(0, 32),
+      isActive,
+      is_active: isActive,
+      createdAt: String(body.createdAt || nowIso),
+      updatedAt: nowIso,
+    };
+
+    if (newCollage.isActive) {
+      (storeDb as any).homepageCollages.forEach((c: any) => {
+        c.isActive = false;
+        c.is_active = false;
+      });
+    }
+    const idx = (storeDb as any).homepageCollages.findIndex((c: any) => c.id === newCollage.id);
+    if (idx >= 0) {
+      (storeDb as any).homepageCollages[idx] = newCollage;
+    } else {
+      (storeDb as any).homepageCollages.unshift(newCollage);
+    }
+    saveStoreDatabase();
+    res.json({ success: true, collage: newCollage, collages: (storeDb as any).homepageCollages });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to save collage.' });
+  }
+});
+
+app.post('/api/collages/activate', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    if (!verifyExpressAdmin(req)) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Admin access required.' });
+    }
+    if (!Array.isArray((storeDb as any).homepageCollages)) {
+      (storeDb as any).homepageCollages = [];
+    }
+    const id = String(req.body?.id || '').trim();
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'Collage ID is required.' });
+    }
+    let found = false;
+    (storeDb as any).homepageCollages.forEach((c: any) => {
+      const active = c.id === id;
+      if (active) found = true;
+      c.isActive = active;
+      c.is_active = active;
+    });
+    if (!found) {
+      return res.status(404).json({ success: false, error: 'Collage not found.' });
+    }
+    saveStoreDatabase();
+    res.json({ success: true, activeId: id, collages: (storeDb as any).homepageCollages });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to activate collage.' });
+  }
+});
+
+app.post('/api/collages/delete', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    if (!verifyExpressAdmin(req)) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Admin access required.' });
+    }
+    if (!Array.isArray((storeDb as any).homepageCollages)) {
+      (storeDb as any).homepageCollages = [];
+    }
+    const id = String(req.body?.id || '').trim();
+    if (!id) {
+      return res.status(400).json({ success: false, error: 'Collage ID is required.' });
+    }
+    (storeDb as any).homepageCollages = (storeDb as any).homepageCollages.filter((c: any) => c.id !== id);
+    saveStoreDatabase();
+    res.json({ success: true, deletedId: id, collages: (storeDb as any).homepageCollages });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to delete collage.' });
+  }
+});
+
+app.post('/api/ai/generate-collage', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    if (!verifyExpressAdmin(req)) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Admin access required.' });
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        success: false,
+        error: 'Gemini API key is not configured on the server (Settings > Secrets).',
+      });
+    }
+
+    const body = req.body || {};
+    const layoutStyle = normalizeExpressCollageStyle(body.layoutStyle);
+    const campaignGoal = String(body.campaignGoal || 'Featured multi-product value showcase').trim().slice(0, 240);
+    const promoCode = String(body.promoCode || 'DBUY10').trim().toUpperCase().slice(0, 32) || 'DBUY10';
+    const rawProducts = Array.isArray(body.selectedProducts) ? body.selectedProducts.slice(0, 6) : [];
+
+    if (rawProducts.length < 2) {
+      return res.status(400).json({
+        success: false,
+        error: 'Select at least 2 real catalog products (2–6 recommended) to generate a multi-product composition.',
+      });
+    }
+
+    const normalizedProducts = rawProducts.map((p: any, idx: number) => ({
+      id: String(p?.id || '').trim(),
+      title: String(p?.title || p?.name || `Product ${idx + 1}`).trim().slice(0, 120),
+      category: String(p?.category || '').trim().slice(0, 60),
+      price: Number.isFinite(Number(p?.price)) ? Number(p.price) : 0,
+      originalPrice:
+        Number.isFinite(Number(p?.originalPrice ?? p?.origPrice)) && Number(p?.originalPrice ?? p?.origPrice) > Number(p?.price || 0)
+          ? Number(p?.originalPrice ?? p?.origPrice)
+          : null,
+      isHero: idx === 0,
+    }));
+
+    const styleGuidance: Record<string, string> = {
+      'hero-pedestal':
+        'Hero Pedestal Showcase: item 0 is the dominant foreground hero product (role="hero", x=50, y=54, scale=1.08-1.16, zIndex=6). Companion items sit symmetrically behind it on glowing podiums (x staggered 16-84, y=38-50, scale=0.76-0.92, zIndex=2-4).',
+      'diagonal-action':
+        'Diagonal Action Collage: overlapping tilted product cards cascading diagonally across the stage with subtle rotation (-8 to +8 degrees), crisp outlines, and layered zIndex (2-6).',
+      'split-bundle':
+        'Split Bundle Comparison: balanced side-by-side layout highlighting Complete Setup / Best Value Bundle with combined savings callout. Arrange cards cleanly across x=18-82, rotation=0.',
+      'spotlight-grid':
+        '2x2 / 3x2 Spotlight Grid: crisp Amazon-style crimson mega-deals tile composition with punchy short card titles and individual discount or highlight badges.',
+    };
+
+    const prompt = `You are a senior e-commerce art director and copywriter for www.dbuystore.com.
+Design a cohesive, high-converting promotional banner composition for this exact set of real catalog products.
+
+Composition Style: ${layoutStyle}
+Layout Guidance: ${styleGuidance[layoutStyle]}
+Campaign Goal: ${campaignGoal}
+Promo Code: ${promoCode}
+
+Selected Real Products (preserve exact productId values):
+${JSON.stringify(normalizedProducts, null, 2)}
+
+Strict Rules:
+- Strictly English only.
+- ZERO seasonal, holiday, Christmas, winter, snowflake, gift-box, ornament, or religious references.
+- Do NOT invent fake prices or fake discounts. Only reference a percentage off if originalPrice > price is actually provided above.
+- Keep heroTitle punchy (4-9 words), heroSubtitle crisp (10-18 words), promoBadge short (2-4 words), ctaText direct (2-4 words).
+- Return one entry in "cards" for every selected product, using its exact "productId". Keep product 0 as role "hero" unless another item clearly fits better.
+
+Return JSON matching the schema.`;
+
+    const responseSchema = {
+      type: 'object',
+      properties: {
+        heroTitle: { type: 'string' },
+        heroSubtitle: { type: 'string' },
+        promoBadge: { type: 'string' },
+        promoTitle: { type: 'string' },
+        spotlightTitle: { type: 'string' },
+        ctaText: { type: 'string' },
+        cards: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              productId: { type: 'string' },
+              role: { type: 'string', enum: ['hero', 'companion', 'tile'] },
+              cardTitle: { type: 'string' },
+              cardSubtitle: { type: 'string' },
+              badgeText: { type: 'string' },
+              ctaText: { type: 'string' },
+              x: { type: 'number' },
+              y: { type: 'number' },
+              scale: { type: 'number' },
+              rotation: { type: 'number' },
+              zIndex: { type: 'integer' },
+            },
+            required: ['productId', 'role', 'cardTitle', 'cardSubtitle', 'badgeText', 'ctaText', 'x', 'y', 'scale', 'rotation', 'zIndex'],
+          },
+        },
+      },
+      required: ['heroTitle', 'heroSubtitle', 'promoBadge', 'promoTitle', 'spotlightTitle', 'ctaText', 'cards'],
+    };
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      setTimeout(() => reject(new Error('Gemini collage generation timed out after 25s.')), 25000);
+    });
+
+    const interaction: any = await Promise.race([
+      ai.interactions.create({
+        model: 'gemini-helium',
+        input: prompt,
+        system_instruction:
+          'You are a conversion-focused e-commerce art director. Always output valid JSON strictly in English with zero holiday or seasonal references.',
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: responseSchema,
+        },
+        generation_config: {
+          thinking_level: 'low',
+        },
+        store: false,
+      }),
+      timeoutPromise,
+    ]);
+
+    const rawText = interaction?.output_text?.trim() || '';
+    const parsed = extractExpressJsonObject(rawText);
+    if (!parsed) {
+      return res.status(502).json({
+        success: false,
+        error: 'Gemini returned an empty or unreadable JSON response. Please try again.',
+      });
+    }
+
+    const sanitizedCards = sanitizeExpressCollageCards(parsed.cards);
+    const validIds = new Set(normalizedProducts.map((p: { id: string }) => p.id));
+    const alignedCards = sanitizedCards.filter((c) => validIds.has(c.productId));
+    const usedIds = new Set(alignedCards.map((c) => c.productId));
+
+    normalizedProducts.forEach((p: { id: string; title: string; category: string; price: number; originalPrice: number | null }, idx: number) => {
+      if (!usedIds.has(p.id)) {
+        const discountPct =
+          p.originalPrice && p.originalPrice > p.price
+            ? Math.round(((p.originalPrice - p.price) / p.originalPrice) * 100)
+            : 0;
+        alignedCards.push({
+          productId: p.id,
+          role: idx === 0 ? 'hero' : layoutStyle === 'spotlight-grid' ? 'tile' : 'companion',
+          cardTitle: p.title.slice(0, 48),
+          cardSubtitle: p.category || 'Featured Selection',
+          badgeText: discountPct > 0 ? `Save ${discountPct}%` : idx === 0 ? 'Hero Pick' : 'Featured',
+          ctaText: 'View Deal',
+          x: idx === 0 ? 50 : Math.min(84, 18 + idx * 16),
+          y: idx === 0 ? 52 : 44,
+          scale: idx === 0 ? 1.1 : 0.86,
+          rotation: layoutStyle === 'diagonal-action' ? (idx % 2 === 0 ? -4 : 4) : 0,
+          zIndex: idx === 0 ? 6 : 3,
+        });
+      }
+    });
+
+    res.json({
+      success: true,
+      layoutStyle,
+      generated: {
+        heroTitle: String(parsed.heroTitle || '').trim() || 'Featured Tech Lineup',
+        heroSubtitle: String(parsed.heroSubtitle || '').trim() || 'Handpicked catalog essentials ready to ship worldwide.',
+        promoBadge: String(parsed.promoBadge || '').trim() || 'Curated Bundle',
+        promoTitle: String(parsed.promoTitle || '').trim() || `Apply ${promoCode} at checkout for instant savings`,
+        spotlightTitle: String(parsed.spotlightTitle || '').trim() || 'Selected Highlights',
+        ctaText: String(parsed.ctaText || '').trim() || 'Shop All Deals',
+        promoCode,
+        layoutStyle,
+        cards: alignedCards,
+      },
+    });
+  } catch (err: any) {
+    const msg = String(err?.message || err || 'AI generation failed.');
+    const lower = msg.toLowerCase();
+    const status = lower.includes('timed out')
+      ? 504
+      : lower.includes('429') || lower.includes('resource_exhausted')
+      ? 429
+      : lower.includes('403') || lower.includes('permission_denied') || lower.includes('api_key_invalid')
+      ? 403
+      : 500;
+    res.status(status).json({ success: false, error: msg });
+  }
+});
+
 // JSON 404 handler for any unknown /api routes
 app.all('/api/*', (req, res) => {
   res.status(404).json({
     success: false,
     error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
   });
-});
-
-// Homepage Collages API & AI Generator
-app.get('/api/collages', (req, res) => {
-  if (!Array.isArray((storeDb as any).homepageCollages)) {
-    (storeDb as any).homepageCollages = [];
-  }
-  res.json({ success: true, collages: (storeDb as any).homepageCollages });
-});
-
-app.post('/api/collages', (req, res) => {
-  try {
-    if (!Array.isArray((storeDb as any).homepageCollages)) {
-      (storeDb as any).homepageCollages = [];
-    }
-    const newCollage = req.body;
-    if (newCollage && newCollage.id) {
-      if (newCollage.isActive || newCollage.is_active) {
-        (storeDb as any).homepageCollages.forEach((c: any) => {
-          c.isActive = false;
-          c.is_active = false;
-        });
-      }
-      const idx = (storeDb as any).homepageCollages.findIndex((c: any) => c.id === newCollage.id);
-      if (idx >= 0) {
-        (storeDb as any).homepageCollages[idx] = newCollage;
-      } else {
-        (storeDb as any).homepageCollages.unshift(newCollage);
-      }
-      saveStoreDatabase();
-    }
-    res.json({ success: true, collages: (storeDb as any).homepageCollages });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Failed to save collage' });
-  }
-});
-
-app.post('/api/collages/activate', (req, res) => {
-  try {
-    if (!Array.isArray((storeDb as any).homepageCollages)) {
-      (storeDb as any).homepageCollages = [];
-    }
-    const { id } = req.body;
-    (storeDb as any).homepageCollages.forEach((c: any) => {
-      const active = c.id === id;
-      c.isActive = active;
-      c.is_active = active;
-    });
-    saveStoreDatabase();
-    res.json({ success: true, collages: (storeDb as any).homepageCollages });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Failed to activate collage' });
-  }
-});
-
-app.post('/api/collages/delete', (req, res) => {
-  try {
-    if (!Array.isArray((storeDb as any).homepageCollages)) {
-      (storeDb as any).homepageCollages = [];
-    }
-    const { id } = req.body;
-    (storeDb as any).homepageCollages = (storeDb as any).homepageCollages.filter((c: any) => c.id !== id);
-    saveStoreDatabase();
-    res.json({ success: true, collages: (storeDb as any).homepageCollages });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Failed to delete collage' });
-  }
-});
-
-app.post('/api/ai/generate-collage', async (req, res) => {
-  try {
-    const ai = getGeminiClient();
-    if (!ai) {
-      return res.status(500).json({ success: false, error: 'Gemini AI client not configured' });
-    }
-    const { layoutStyle, campaignGoal, selectedProducts } = req.body;
-
-    const prompt = `Generate engaging, strictly English, non-seasonal promotional e-commerce marketing copy for a Mega Deals & Special Offers collage section.
-Layout Style: ${layoutStyle || '5-Column Mega Deals'}
-Campaign Theme/Goal: ${campaignGoal || 'Lowest prices of the year'}
-Selected Products: ${JSON.stringify(selectedProducts || [])}
-
-Provide strict JSON output with:
-- heroTitle (string, compelling promotional headline)
-- heroSubtitle (string, concise subheadline)
-- promoTitle (string, discount or promo code copy)
-- cards (array of 4 objects with cardTitle, cardSubtitle, badgeText, ctaText)`;
-
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
-      input: prompt,
-      system_instruction: 'You are an expert e-commerce copywriter. Return clean JSON matching the requested structure.',
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-      },
-      store: false,
-    });
-
-    const text = interaction.output_text?.trim() || '{}';
-    const parsed = JSON.parse(text);
-    res.json({ success: true, generated: parsed });
-  } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'AI generation failed' });
-  }
 });
 
 // Serve frontend with Vite in development or static dist in production

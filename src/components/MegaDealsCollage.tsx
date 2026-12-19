@@ -1,11 +1,14 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useStore } from '../context/StoreContext';
-import { Zap, ShieldCheck, ArrowRight, Tag, Sparkles, Timer, Truck, Flame } from 'lucide-react';
+import { ArrowRight, Tag, Sparkles, Timer, Truck, Flame, Check } from 'lucide-react';
+import { HomepageCollage, safeFetchJson } from '../utils/collageTypes';
+import { CollageCompositionCanvas } from './CollageCompositionCanvas';
 
 export const MegaDealsCollage: React.FC = () => {
   const { products, setCurrentPage, navigateToProduct } = useStore();
   const [timeLeft, setTimeLeft] = useState({ hours: 14, minutes: 42, seconds: 18 });
-  const [activeCollageConfig, setActiveCollageConfig] = useState<any>(null);
+  const [activeCollageConfig, setActiveCollageConfig] = useState<HomepageCollage | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   // Countdown timer effect
   useEffect(() => {
@@ -24,21 +27,61 @@ export const MegaDealsCollage: React.FC = () => {
     return () => clearInterval(timer);
   }, []);
 
-  // Fetch active custom collage if configured via Admin AI Collage Generator
+  // Safely fetch active custom collage if configured via Admin Banner / Collage Generator
   useEffect(() => {
-    fetch('/api/collages')
-      .then(res => res.json())
-      .then(data => {
-        if (data?.success && Array.isArray(data.collages)) {
-          const active = data.collages.find((c: any) => c.is_active || c.isActive);
-          if (active) setActiveCollageConfig(active);
-        }
-      })
-      .catch(() => {});
+    let cancelled = false;
+    safeFetchJson<{ success: boolean; collages?: HomepageCollage[] }>('/api/collages', {
+      method: 'GET',
+      credentials: 'include',
+    }).then((result) => {
+      if (cancelled || !result.ok || !result.data?.success || !Array.isArray(result.data.collages)) {
+        return;
+      }
+      const active = result.data.collages.find((c) => c.is_active || c.isActive);
+      if (active) setActiveCollageConfig(active);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Filter real active catalog products
-  const activeProducts = products.filter(p => p && p.isActive !== false);
+  const activeProducts = useMemo(
+    () => products.filter(p => p && (p as any).isActive !== false),
+    [products]
+  );
+
+  const customCollageProducts = useMemo(() => {
+    if (!activeCollageConfig) return [];
+    const byId = new Map(activeProducts.map((p) => [String(p.id), p]));
+    const ids = Array.isArray(activeCollageConfig.selectedProductIds)
+      ? activeCollageConfig.selectedProductIds
+      : [];
+    return ids.map((id) => byId.get(String(id))).filter(Boolean) as typeof activeProducts;
+  }, [activeCollageConfig, activeProducts]);
+
+  // Render published multi-product composition when active and matched to real catalog items
+  if (activeCollageConfig && customCollageProducts.length >= 2) {
+    return (
+      <section className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <CollageCompositionCanvas
+          layoutStyle={activeCollageConfig.layoutStyle}
+          heroTitle={activeCollageConfig.heroTitle}
+          heroSubtitle={activeCollageConfig.heroSubtitle}
+          promoBadge={activeCollageConfig.promoBadge}
+          promoTitle={activeCollageConfig.promoTitle}
+          promoCode={activeCollageConfig.promoCode || 'DBUY10'}
+          ctaText={activeCollageConfig.ctaText || 'Shop All Deals'}
+          spotlightTitle={activeCollageConfig.spotlightTitle}
+          cards={activeCollageConfig.cards}
+          products={customCollageProducts}
+          onProductClick={(product) => navigateToProduct(product)}
+          onCtaClick={() => setCurrentPage('category')}
+        />
+      </section>
+    );
+  }
+
   const gridProducts1 = activeProducts.slice(0, 4);
   const gridProducts2 = activeProducts.slice(4, 8);
 
@@ -213,11 +256,19 @@ export const MegaDealsCollage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   navigator.clipboard?.writeText('DBUY10');
-                  alert('Code DBUY10 copied to clipboard!');
+                  setCopiedCode(true);
+                  setTimeout(() => setCopiedCode(false), 1800);
                 }}
-                className="w-full py-2.5 bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl text-xs font-bold transition-all cursor-pointer"
+                className="w-full py-2.5 bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl text-xs font-bold transition-all cursor-pointer inline-flex items-center justify-center gap-1.5"
               >
-                Copy Code
+                {copiedCode ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>Code Copied</span>
+                  </>
+                ) : (
+                  <span>Copy Code</span>
+                )}
               </button>
             </div>
           </div>
