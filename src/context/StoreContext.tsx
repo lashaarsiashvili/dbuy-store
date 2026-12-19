@@ -310,7 +310,14 @@ interface StoreContextType {
   resetUserPassword: (email: string, newTempPass: string) => boolean;
   isAdmin: boolean;
   registeredUsers: RegisteredUser[];
-  deleteRegisteredUser: (email: string) => void;
+  usersHydrated: boolean;
+  usersLoading: boolean;
+  usersSaving: boolean;
+  usersError: string | null;
+  usersLastSyncedAt: string | null;
+  refreshRegisteredUsers: (force?: boolean) => Promise<boolean>;
+  saveRegisteredUser: (userData: Partial<RegisteredUser> & { email: string }) => Promise<{ success: boolean; error?: string }>;
+  deleteRegisteredUser: (email: string) => Promise<{ success: boolean; error?: string }>;
   refreshServerStore: (force?: boolean) => Promise<void>;
   syncWithRemoteStore: (remoteUrl: string) => Promise<{ success: boolean; message: string; count?: number }>;
   exportFullDatabase: () => void;
@@ -378,6 +385,8 @@ const defaultTheme: ThemeSettings = {
   logoStyle: 'bag-cart',
   instagramUrl: 'https://www.instagram.com/dbuy.store/',
   instagramVisible: true,
+  frostThemeEnabled: true,
+  frostParticlesEnabled: true,
 };
 
 const defaultUser: User = {
@@ -931,7 +940,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (theme?.typographyTheme) {
       document.documentElement.style.setProperty('--theme-font', getFontFamilyValue(theme.typographyTheme));
     }
-  }, [theme?.primaryColor, theme?.typographyTheme]);
+    if (theme?.frostThemeEnabled !== false) {
+      document.documentElement.classList.add('theme-glacier');
+    } else {
+      document.documentElement.classList.remove('theme-glacier');
+    }
+  }, [theme?.primaryColor, theme?.typographyTheme, theme?.frostThemeEnabled]);
 
   const updateTheme = async (newSettings: Partial<ThemeSettings>) => {
     const updated = { ...theme, ...newSettings };
@@ -942,6 +956,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     if (updated.typographyTheme) {
       document.documentElement.style.setProperty('--theme-font', getFontFamilyValue(updated.typographyTheme));
+    }
+    if (updated.frostThemeEnabled !== false) {
+      document.documentElement.classList.add('theme-glacier');
+    } else {
+      document.documentElement.classList.remove('theme-glacier');
     }
     addToast(language === 'ka' ? 'დიზაინის ცვლილებები შენახულია!' : 'Theme updated successfully!', 'success');
   };
@@ -1510,6 +1529,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const refreshServerStore = async (force?: boolean) => {
     await refreshProducts();
+    if (isAdmin) {
+      await refreshRegisteredUsers(force);
+    }
   };
   const syncWithRemoteStore = async (remoteUrl: string) => ({ success: true, message: 'Synced' });
   const exportFullDatabase = () => {};
@@ -1642,10 +1664,69 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
     } catch (e) {}
-    return [
-      { id: 'user-admin', name: 'Lasha Arsiashvili', email: 'lashaarsiashvili@gmail.com', role: 'admin', authProvider: 'google', createdAt: new Date().toISOString() }
-    ];
+    return [];
   });
+  const [usersHydrated, setUsersHydrated] = useState(false);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [usersSaving, setUsersSaving] = useState(false);
+  const [usersError, setUsersError] = useState<string | null>(null);
+  const [usersLastSyncedAt, setUsersLastSyncedAt] = useState<string | null>(null);
+
+  const getAdminRequestHeaders = (): Record<string, string> => {
+    const headers: Record<string, string> = {
+      'Cache-Control': 'no-store',
+    };
+    const slug = adminSecretSlug || getStoredSecretSlug();
+    if (slug) headers['X-Admin-Slug'] = slug;
+    const token =
+      user?.sessionToken ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') : '');
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    return headers;
+  };
+
+  const refreshRegisteredUsers = async (_force?: boolean): Promise<boolean> => {
+    setUsersLoading(true);
+    setUsersError(null);
+    try {
+      const res = await fetch('/api/admin/users', {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: getAdminRequestHeaders(),
+      });
+      const data = await res.json().catch(() => ({} as any));
+      if (!res.ok || !data?.success) {
+        setUsersError(
+          data?.error ||
+            (res.status === 403
+              ? 'Admin authentication required to load users from D1.'
+              : `Failed to load users (HTTP ${res.status}).`)
+        );
+        return false;
+      }
+      if (Array.isArray(data.users)) {
+        setRegisteredUsers(data.users);
+        setUsersHydrated(true);
+        setUsersLastSyncedAt(new Date().toISOString());
+        try {
+          localStorage.setItem('dbuy_registered_users', JSON.stringify(data.users));
+        } catch {}
+        return true;
+      }
+      return false;
+    } catch (err: any) {
+      setUsersError(err?.message || 'Network error while loading users from D1.');
+      return false;
+    } finally {
+      setUsersLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    void refreshRegisteredUsers();
+  }, [isAdmin, user?.sessionToken, adminSecretSlug]);
 
   const upsertRegisteredUser = (userData: { email: string; name: string; authProvider?: string; [key: string]: any }) => {
     setRegisteredUsers(prev => {
@@ -1667,9 +1748,54 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } else {
         next = [newRecord, ...prev];
       }
-      localStorage.setItem('dbuy_registered_users', JSON.stringify(next));
+      try {
+        localStorage.setItem('dbuy_registered_users', JSON.stringify(next));
+      } catch {}
       return next;
     });
+  };
+
+  const saveRegisteredUser = async (
+    userData: Partial<RegisteredUser> & { email: string }
+  ): Promise<{ success: boolean; error?: string }> => {
+    setUsersSaving(true);
+    setUsersError(null);
+    try {
+      const res = await fetch('/api/admin/users', {
+        method: 'POST',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          ...getAdminRequestHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(userData),
+      });
+      const data = await res.json().catch(() => ({} as any));
+      if (!res.ok || !data?.success) {
+        const msg = data?.error || `Failed to save user (HTTP ${res.status}).`;
+        setUsersError(msg);
+        addToast(msg, 'error');
+        return { success: false, error: msg };
+      }
+      if (Array.isArray(data.users)) {
+        setRegisteredUsers(data.users);
+        setUsersHydrated(true);
+        setUsersLastSyncedAt(data.updatedAt || new Date().toISOString());
+        try {
+          localStorage.setItem('dbuy_registered_users', JSON.stringify(data.users));
+        } catch {}
+      }
+      addToast(language === 'ka' ? 'მომხმარებელი შენახულია D1 ბაზაში!' : 'User saved to D1 database!', 'success');
+      return { success: true };
+    } catch (err: any) {
+      const msg = err?.message || 'Network error while saving user.';
+      setUsersError(msg);
+      addToast(msg, 'error');
+      return { success: false, error: msg };
+    } finally {
+      setUsersSaving(false);
+    }
   };
 
   const handleSuccessfulAuth = (
@@ -1880,6 +2006,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     try {
       const res = await fetch('/api/auth/google', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           email: cleanEmail,
@@ -2434,8 +2561,54 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setOrders([]);
   };
 
-  const deleteRegisteredUser = (email: string) => {
-    setRegisteredUsers(prev => prev.filter(u => u.email.toLowerCase() !== email.toLowerCase()));
+  const deleteRegisteredUser = async (email: string): Promise<{ success: boolean; error?: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    setUsersSaving(true);
+    setUsersError(null);
+    try {
+      const res = await fetch('/api/admin/users', {
+        method: 'DELETE',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          ...getAdminRequestHeaders(),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ email: cleanEmail }),
+      });
+      const data = await res.json().catch(() => ({} as any));
+      if (!res.ok || !data?.success) {
+        const msg = data?.error || `Failed to delete user (HTTP ${res.status}).`;
+        setUsersError(msg);
+        addToast(msg, 'error');
+        return { success: false, error: msg };
+      }
+      if (Array.isArray(data.users)) {
+        setRegisteredUsers(data.users);
+        setUsersHydrated(true);
+        setUsersLastSyncedAt(new Date().toISOString());
+        try {
+          localStorage.setItem('dbuy_registered_users', JSON.stringify(data.users));
+        } catch {}
+      } else {
+        setRegisteredUsers(prev => {
+          const next = prev.filter(u => u.email.toLowerCase() !== cleanEmail);
+          try {
+            localStorage.setItem('dbuy_registered_users', JSON.stringify(next));
+          } catch {}
+          return next;
+        });
+      }
+      addToast(language === 'ka' ? 'მომხმარებელი წაიშალა D1 ბაზიდან.' : 'User deleted from D1 database.', 'info');
+      return { success: true };
+    } catch (err: any) {
+      const msg = err?.message || 'Network error while deleting user.';
+      setUsersError(msg);
+      addToast(msg, 'error');
+      return { success: false, error: msg };
+    } finally {
+      setUsersSaving(false);
+    }
   };
 
   const [visitorLogs, setVisitorLogs] = useState<VisitorLog[]>([]);
@@ -3005,7 +3178,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         generateRandomAdminSlug, getAdminUrl, copyAdminUrl,
         loginUser, loginWithGoogleProfile, demoLogin, logoutUser,
         registerUser, changeAdminPassword, changeUserPassword, resetUserPassword,
-        isAdmin, registeredUsers, deleteRegisteredUser,
+        isAdmin, registeredUsers, usersHydrated, usersLoading, usersSaving, usersError, usersLastSyncedAt,
+        refreshRegisteredUsers, saveRegisteredUser, deleteRegisteredUser,
         refreshServerStore, syncWithRemoteStore, exportFullDatabase,
         importFullDatabase, persistCatalogToCode,
         toasts, addToast, removeToast,

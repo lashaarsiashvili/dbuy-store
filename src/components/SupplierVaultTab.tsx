@@ -1,13 +1,19 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Calculator,
+  Check,
   CheckCircle2,
+  Cloud,
   DollarSign,
   ExternalLink,
   Link as LinkIcon,
+  Loader2,
   Package,
   Percent,
+  RefreshCw,
   RotateCcw,
+  Save,
   Search,
   ShoppingBag,
   TrendingDown,
@@ -27,17 +33,29 @@ import {
 } from '../utils/supplierVault';
 import { extractAsinFromTextOrUrl, normalizeAmazonUrlOrAsinInput } from '../utils/productScraper';
 
+export type VaultRowSaveState = 'idle' | 'saving' | 'saved' | 'error';
+
 interface SupplierVaultTabProps {
   products: Product[];
   vault: Record<string, SupplierVaultEntry>;
   globalTaxFeePercent: number;
-  onGlobalTaxFeePercentChange: (pct: number) => void;
-  onUpdateEntry: (productId: string, patch: Partial<SupplierVaultEntry>) => void;
+  onGlobalTaxFeePercentChange: (pct: number) => Promise<boolean> | void;
+  onUpdateEntry: (productId: string, patch: Partial<SupplierVaultEntry>) => Promise<boolean> | void;
   onBulkUpdateVault?: (vault: Record<string, SupplierVaultEntry>) => void;
   highlightedProductId: string | null;
   onClearHighlight: () => void;
   onJumpToCatalogProduct?: (productId: string) => void;
   isKa?: boolean;
+  // D1 Hydration & Save status props
+  isHydrating?: boolean;
+  isHydrated?: boolean;
+  loadError?: string | null;
+  saveStatus?: 'idle' | 'saving' | 'saved' | 'error';
+  saveError?: string | null;
+  lastSavedAt?: string | null;
+  rowStatuses?: Record<string, VaultRowSaveState>;
+  rowErrors?: Record<string, string>;
+  onRetryHydrate?: () => void;
 }
 
 type VaultFilterMode =
@@ -49,17 +67,60 @@ type VaultFilterMode =
   | 'profitable'
   | 'loss';
 
+interface DraftFields {
+  source_url: string;
+  supplier_price: string;
+  tax_fee_override_percent: string;
+  extra_shipping_cost: string;
+  source_platform: string;
+}
+
+function entryToDraft(entry: SupplierVaultEntry): DraftFields {
+  return {
+    source_url: entry.source_url || '',
+    supplier_price:
+      entry.supplier_price !== null && entry.supplier_price !== undefined
+        ? String(entry.supplier_price)
+        : '',
+    tax_fee_override_percent:
+      entry.tax_fee_override_percent !== null && entry.tax_fee_override_percent !== undefined
+        ? String(entry.tax_fee_override_percent)
+        : '',
+    extra_shipping_cost:
+      entry.extra_shipping_cost !== null && entry.extra_shipping_cost !== undefined
+        ? String(entry.extra_shipping_cost)
+        : '',
+    source_platform: entry.source_platform || 'Amazon',
+  };
+}
+
+function parseOptionalNumber(raw: string, max?: number): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === '') return null;
+  const num = parseFloat(trimmed);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return max !== undefined ? Math.min(max, num) : num;
+}
+
 export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
   products,
   vault,
   globalTaxFeePercent,
   onGlobalTaxFeePercentChange,
   onUpdateEntry,
-  onBulkUpdateVault,
   highlightedProductId,
   onClearHighlight,
   onJumpToCatalogProduct,
   isKa = false,
+  isHydrating = false,
+  isHydrated = false,
+  loadError = null,
+  saveStatus = 'idle',
+  saveError = null,
+  lastSavedAt = null,
+  rowStatuses = {},
+  rowErrors = {},
+  onRetryHydrate,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<VaultFilterMode>('all');
@@ -71,6 +132,13 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
   const [pasteHtmlModalProduct, setPasteHtmlModalProduct] = useState<Product | null>(null);
   const [htmlPasteInput, setHtmlPasteInput] = useState('');
 
+  // Local draft values so typing never spams D1 or overwrites stored values with 0.00 before blur/save
+  const [drafts, setDrafts] = useState<Record<string, DraftFields>>({});
+  const [globalTaxDraft, setGlobalTaxDraft] = useState<string>(String(globalTaxFeePercent));
+
+  useEffect(() => {
+    setGlobalTaxDraft(String(globalTaxFeePercent));
+  }, [globalTaxFeePercent]);
 
   useEffect(() => {
     if (!highlightedProductId) return;
@@ -104,32 +172,70 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
         tax_fee_override_percent: null,
         extra_shipping_cost: null,
         source_platform: product.sourcePlatform || product.metadata?.sourcePlatform,
-        updated_at: new Date().toISOString(),
+        updated_at: '',
       };
 
-      const calc = calculateSupplierProfit({
+      const draft = drafts[product.id];
+      const effectiveSourceUrl = draft ? draft.source_url : (entry.source_url || '');
+      const effectiveSupplierPrice = draft
+        ? parseOptionalNumber(draft.supplier_price)
+        : entry.supplier_price;
+      const effectiveTaxOverride = draft
+        ? parseOptionalNumber(draft.tax_fee_override_percent, 100)
+        : entry.tax_fee_override_percent;
+      const effectiveExtraShipping = draft
+        ? parseOptionalNumber(draft.extra_shipping_cost)
+        : entry.extra_shipping_cost;
+
+      const computedCalc = calculateSupplierProfit({
         sellingPrice: Number(product.price) || 0,
-        supplierPrice: entry.supplier_price,
+        supplierPrice: effectiveSupplierPrice,
         globalTaxFeePercent,
-        taxFeeOverridePercent: entry.tax_fee_override_percent,
-        extraShippingCost: entry.extra_shipping_cost,
+        taxFeeOverridePercent: effectiveTaxOverride,
+        extraShippingCost: effectiveExtraShipping,
       });
 
-      const normalizedUrl = normalizeExternalUrl(entry.source_url);
+      // Use authoritative server-computed net_profit / margin_percent when row has no unsaved draft
+      const calc =
+        !draft &&
+        entry.net_profit !== undefined &&
+        entry.net_profit !== null &&
+        Number.isFinite(entry.net_profit)
+          ? {
+              ...computedCalc,
+              hasCost: true,
+              netProfit: entry.net_profit,
+              marginPercent:
+                entry.margin_percent !== undefined && entry.margin_percent !== null
+                  ? entry.margin_percent
+                  : computedCalc.marginPercent,
+              totalTaxAndFees:
+                entry.total_fees !== undefined && entry.total_fees !== null
+                  ? entry.total_fees
+                  : computedCalc.totalTaxAndFees,
+              effectiveTaxPct:
+                entry.effective_tax_pct !== undefined && entry.effective_tax_pct !== null
+                  ? entry.effective_tax_pct
+                  : computedCalc.effectiveTaxPct,
+            }
+          : computedCalc;
+
+      const normalizedUrl = normalizeExternalUrl(effectiveSourceUrl);
       const platformBadge = detectPlatformBadgeFromUrl(
         normalizedUrl,
-        entry.source_platform || product.sourcePlatform
+        draft?.source_platform || entry.source_platform || product.sourcePlatform
       );
 
       return {
         product,
         entry,
+        draft,
         calc,
         normalizedUrl,
         platformBadge,
       };
     });
-  }, [products, vault, globalTaxFeePercent]);
+  }, [products, vault, globalTaxFeePercent, drafts]);
 
   const summary = useMemo(() => {
     let linkedCount = 0;
@@ -199,6 +305,66 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
     return filteredRows.slice(start, start + pageSize);
   }, [filteredRows, currentPage, pageSize]);
 
+  const setDraftField = (productId: string, entry: SupplierVaultEntry, field: keyof DraftFields, value: string) => {
+    setDrafts((prev) => ({
+      ...prev,
+      [productId]: {
+        ...(prev[productId] || entryToDraft(entry)),
+        [field]: value,
+      },
+    }));
+  };
+
+  const clearDraft = (productId: string) => {
+    setDrafts((prev) => {
+      if (!(productId in prev)) return prev;
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
+  };
+
+  const commitField = async (
+    productId: string,
+    entry: SupplierVaultEntry,
+    patch: Partial<SupplierVaultEntry>,
+    clearRowDraft = false
+  ) => {
+    const ok = await onUpdateEntry(productId, patch);
+    if (clearRowDraft && ok !== false) {
+      clearDraft(productId);
+    }
+  };
+
+  const commitFullRowDraft = async (productId: string, entry: SupplierVaultEntry) => {
+    const draft = drafts[productId];
+    if (!draft) return;
+    const patch: Partial<SupplierVaultEntry> = {
+      source_url: draft.source_url.trim(),
+      source_platform: draft.source_platform || 'Amazon',
+      supplier_price: parseOptionalNumber(draft.supplier_price),
+      tax_fee_override_percent: parseOptionalNumber(draft.tax_fee_override_percent, 100),
+      extra_shipping_cost: parseOptionalNumber(draft.extra_shipping_cost),
+    };
+    const ok = await onUpdateEntry(productId, patch);
+    if (ok !== false) {
+      clearDraft(productId);
+    }
+  };
+
+  const commitGlobalTaxDraft = async (nextVal?: number) => {
+    const parsed = nextVal !== undefined ? nextVal : parseFloat(globalTaxDraft);
+    if (!Number.isFinite(parsed)) {
+      setGlobalTaxDraft(String(globalTaxFeePercent));
+      return;
+    }
+    const clamped = Math.min(100, Math.max(0, parsed));
+    setGlobalTaxDraft(String(clamped));
+    if (clamped !== globalTaxFeePercent || nextVal !== undefined) {
+      await onGlobalTaxFeePercentChange(clamped);
+    }
+  };
+
   const formatSignedUsd = (val: number): string => {
     const abs = Math.abs(val).toFixed(2);
     if (val > 0) return `+$${abs}`;
@@ -217,7 +383,6 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
       case 'Walmart':
         return 'bg-sky-50 dark:bg-sky-950/60 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800';
       case 'Alibaba':
-        return 'bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-800';
       case 'Temu':
         return 'bg-orange-50 dark:bg-orange-950/60 text-orange-700 dark:text-orange-300 border-orange-200 dark:border-orange-800';
       case 'Supplier':
@@ -227,8 +392,113 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
     }
   };
 
+  const renderRowSaveIndicator = (productId: string, hasUnsavedChanges: boolean) => {
+    const status = rowStatuses[productId] || 'idle';
+    const errText = rowErrors[productId];
+    if (status === 'saving') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-600 dark:text-blue-400">
+          <Loader2 className="w-3 h-3 animate-spin" />
+          <span>{isKa ? 'ინახება...' : 'Saving...'}</span>
+        </span>
+      );
+    }
+    if (status === 'error') {
+      return (
+        <span
+          className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-600 dark:text-rose-400"
+          title={errText || 'Failed to save to D1'}
+        >
+          <AlertTriangle className="w-3 h-3" />
+          <span>{isKa ? 'შეცდომა' : 'Save failed'}</span>
+        </span>
+      );
+    }
+    if (hasUnsavedChanges) {
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-600 dark:text-amber-400">
+          <span>{isKa ? 'შესანახია' : 'Unsaved'}</span>
+        </span>
+      );
+    }
+    if (status === 'saved') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
+          <Check className="w-3 h-3" />
+          <span>{isKa ? 'შენახულია D1' : 'Saved'}</span>
+        </span>
+      );
+    }
+    return null;
+  };
+
   return (
     <div className="space-y-5">
+      {/* D1 Cloud Sync Status Banner */}
+      <div
+        className={`rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
+          loadError || saveStatus === 'error'
+            ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+            : isHydrating || saveStatus === 'saving'
+            ? 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200'
+            : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-200'
+        }`}
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          {loadError || saveStatus === 'error' ? (
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+          ) : isHydrating || saveStatus === 'saving' ? (
+            <Loader2 className="w-4 h-4 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />
+          ) : (
+            <Cloud className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          )}
+          <div className="min-w-0">
+            <span className="font-bold">
+              {loadError
+                ? loadError
+                : saveStatus === 'error'
+                ? saveError || (isKa ? 'D1 შენახვა ვერ მოხერხდა.' : 'Could not save changes to D1.')
+                : isHydrating
+                ? isKa
+                  ? 'იტვირთება Supplier Vault მონაცემები D1-დან...'
+                  : 'Loading Supplier Vault costs from D1...'
+                : saveStatus === 'saving'
+                ? isKa
+                  ? 'ინახება D1 ბაზაში...'
+                  : 'Saving changes to D1...'
+                : saveStatus === 'saved'
+                ? isKa
+                  ? 'ყველა ცვლილება შენახულია Cloudflare D1-ში'
+                  : 'All changes saved to Cloudflare D1'
+                : isHydrated
+                ? isKa
+                  ? 'სინქრონიზებულია Cloudflare D1-თან (Incognito-შიც ინახება)'
+                  : 'Synced with Cloudflare D1 (persists across incognito sessions)'
+                : isKa
+                ? 'მზადაა D1 სინქრონიზაციისთვის'
+                : 'Ready for Cloudflare D1 sync'}
+            </span>
+            {lastSavedAt && !loadError && saveStatus !== 'error' && (
+              <span className="ml-2 text-[10px] opacity-75 font-mono">
+                {new Date(lastSavedAt).toLocaleTimeString()}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {onRetryHydrate && (
+          <button
+            type="button"
+            onClick={onRetryHydrate}
+            disabled={isHydrating}
+            className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-white/80 dark:bg-slate-900/70 border border-current/20 hover:bg-white dark:hover:bg-slate-900 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isHydrating ? 'animate-spin' : ''}`} />
+            <span>{isKa ? 'D1 განახლება' : 'Refresh from D1'}</span>
+          </button>
+        )}
+      </div>
+
       {/* Top Global Tax/Fee Setting + Profit Summary */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Global Tax & Fee Setting Card */}
@@ -245,7 +515,7 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   {isKa
                     ? 'სუფთა მოგება = გასაყიდი ფასი − შესყიდვის ფასი − გადასახადი & საკომისიო'
-                    : 'Net Profit = Store Price − Source Cost − Tax & Fees'}
+                    : 'Net Profit = Store Price − Source Cost − Tax & Fees (computed server-side)'}
                 </p>
               </div>
             </div>
@@ -258,10 +528,13 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                 step="0.5"
                 min="0"
                 max="100"
-                value={globalTaxFeePercent}
-                onChange={(e) => {
-                  const val = parseFloat(e.target.value);
-                  onGlobalTaxFeePercentChange(Number.isFinite(val) ? Math.min(100, Math.max(0, val)) : 0);
+                value={globalTaxDraft}
+                onChange={(e) => setGlobalTaxDraft(e.target.value)}
+                onBlur={() => void commitGlobalTaxDraft()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.currentTarget.blur();
+                  }
                 }}
                 aria-label="Global Tax and Fee Percentage"
                 className="w-full pl-3 pr-7 py-2 text-sm font-black bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-emerald-500"
@@ -274,7 +547,7 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                 <button
                   key={preset}
                   type="button"
-                  onClick={() => onGlobalTaxFeePercentChange(preset)}
+                  onClick={() => void commitGlobalTaxDraft(preset)}
                   className={`px-2.5 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
                     globalTaxFeePercent === preset
                       ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs'
@@ -399,8 +672,8 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
             </h3>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
               {isKa
-                ? 'შეცვალეთ შესყიდვის ლინკი, თვითღირებულება ან ინდივიდუალური გადასახადი/მიწოდება — სუფთა მოგება ავტომატურად ითვლება.'
-                : 'Auto-synced with Products Catalog & HTML imports. Edit source link, cost, or per-item overrides for live profit calculation.'}
+                ? 'ცვლილებები ინახება D1 ბაზაში ველიდან გამოსვლისას (blur), Enter-ზე ან Save ღილაკით.'
+                : 'Changes save to D1 on blur, Enter, or clicking Save — never overwriting untouched products.'}
             </p>
           </div>
 
@@ -464,7 +737,7 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                 <th className="p-4 min-w-[215px]">
                   {isKa ? 'გადასახადი & საკომისიო' : 'Tax & Fees Deduction'}
                 </th>
-                <th className="p-4 min-w-[165px] text-right">
+                <th className="p-4 min-w-[180px] text-right">
                   {isKa ? 'სუფთა მოგება' : 'Net Profit (სუფთა მოგება)'}
                 </th>
               </tr>
@@ -492,14 +765,34 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                   </td>
                 </tr>
               ) : (
-                paginatedRows.map(({ product, entry, calc, normalizedUrl, platformBadge }) => {
+                paginatedRows.map(({ product, entry, draft, calc, normalizedUrl, platformBadge }) => {
                   const isHighlighted = highlightedProductId === product.id;
+                  const rowStatus = rowStatuses[product.id] || 'idle';
                   const hasOverride =
                     (entry.tax_fee_override_percent !== null &&
                       entry.tax_fee_override_percent !== undefined) ||
                     (entry.extra_shipping_cost !== null &&
                       entry.extra_shipping_cost !== undefined &&
                       entry.extra_shipping_cost > 0);
+                  const currentSourceUrl = draft ? draft.source_url : (entry.source_url || '');
+                  const currentSourcePlatform = draft
+                    ? draft.source_platform
+                    : (entry.source_platform || 'Amazon');
+                  const currentSupplierPriceStr = draft
+                    ? draft.supplier_price
+                    : entry.supplier_price !== null && entry.supplier_price !== undefined
+                    ? String(entry.supplier_price)
+                    : '';
+                  const currentTaxStr = draft
+                    ? draft.tax_fee_override_percent
+                    : entry.tax_fee_override_percent !== null && entry.tax_fee_override_percent !== undefined
+                    ? String(entry.tax_fee_override_percent)
+                    : '';
+                  const currentShipStr = draft
+                    ? draft.extra_shipping_cost
+                    : entry.extra_shipping_cost !== null && entry.extra_shipping_cost !== undefined
+                    ? String(entry.extra_shipping_cost)
+                    : '';
 
                   return (
                     <tr
@@ -564,8 +857,11 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                         <div className="space-y-1.5">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <select
-                              value={entry.source_platform || 'Amazon'}
-                              onChange={(e) => onUpdateEntry(product.id, { source_platform: e.target.value })}
+                              value={currentSourcePlatform}
+                              onChange={(e) => {
+                                const nextPlatform = e.target.value;
+                                void commitField(product.id, entry, { source_platform: nextPlatform });
+                              }}
                               className="px-2 py-0.5 text-[10px] font-bold bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 cursor-pointer"
                               title="Source platform selector for search fallback"
                             >
@@ -613,12 +909,19 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                           </div>
                           <input
                             type="url"
-                            value={entry.source_url || ''}
-                            onChange={(e) =>
-                              onUpdateEntry(product.id, {
-                                source_url: e.target.value,
-                              })
-                            }
+                            value={currentSourceUrl}
+                            onChange={(e) => setDraftField(product.id, entry, 'source_url', e.target.value)}
+                            onBlur={() => {
+                              const nextUrl = currentSourceUrl.trim();
+                              if (draft && nextUrl !== (entry.source_url || '').trim()) {
+                                void commitField(product.id, entry, { source_url: nextUrl }, false);
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.currentTarget.blur();
+                              }
+                            }}
                             placeholder="https://www.amazon.com/dp/..."
                             className="w-full px-2.5 py-1.5 text-[11px] font-mono bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-200 placeholder:text-slate-400 focus:outline-hidden focus:ring-1 focus:ring-indigo-500"
                           />
@@ -636,20 +939,18 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                               type="number"
                               step="0.01"
                               min="0"
-                              value={
-                                entry.supplier_price !== null && entry.supplier_price !== undefined
-                                  ? entry.supplier_price
-                                  : ''
-                              }
-                              onChange={(e) => {
-                                const raw = e.target.value;
-                                if (raw === '') {
-                                  onUpdateEntry(product.id, { supplier_price: null });
-                                } else {
-                                  const num = parseFloat(raw);
-                                  onUpdateEntry(product.id, {
-                                    supplier_price: Number.isFinite(num) && num >= 0 ? num : null,
-                                  });
+                              value={currentSupplierPriceStr}
+                              onChange={(e) => setDraftField(product.id, entry, 'supplier_price', e.target.value)}
+                              onBlur={() => {
+                                if (!draft) return;
+                                const nextVal = parseOptionalNumber(draft.supplier_price);
+                                if (nextVal !== (entry.supplier_price ?? null)) {
+                                  void commitField(product.id, entry, { supplier_price: nextVal });
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.currentTarget.blur();
                                 }
                               }}
                               placeholder="0.00"
@@ -699,22 +1000,20 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                                 step="0.5"
                                 min="0"
                                 max="100"
-                                value={
-                                  entry.tax_fee_override_percent !== null &&
-                                  entry.tax_fee_override_percent !== undefined
-                                    ? entry.tax_fee_override_percent
-                                    : ''
+                                value={currentTaxStr}
+                                onChange={(e) =>
+                                  setDraftField(product.id, entry, 'tax_fee_override_percent', e.target.value)
                                 }
-                                onChange={(e) => {
-                                  const raw = e.target.value;
-                                  if (raw === '') {
-                                    onUpdateEntry(product.id, { tax_fee_override_percent: null });
-                                  } else {
-                                    const num = parseFloat(raw);
-                                    onUpdateEntry(product.id, {
-                                      tax_fee_override_percent:
-                                        Number.isFinite(num) && num >= 0 ? Math.min(100, num) : null,
-                                    });
+                                onBlur={() => {
+                                  if (!draft) return;
+                                  const nextVal = parseOptionalNumber(draft.tax_fee_override_percent, 100);
+                                  if (nextVal !== (entry.tax_fee_override_percent ?? null)) {
+                                    void commitField(product.id, entry, { tax_fee_override_percent: nextVal });
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.currentTarget.blur();
                                   }
                                 }}
                                 placeholder={`${globalTaxFeePercent}%`}
@@ -731,21 +1030,20 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                                 type="number"
                                 step="0.5"
                                 min="0"
-                                value={
-                                  entry.extra_shipping_cost !== null &&
-                                  entry.extra_shipping_cost !== undefined
-                                    ? entry.extra_shipping_cost
-                                    : ''
+                                value={currentShipStr}
+                                onChange={(e) =>
+                                  setDraftField(product.id, entry, 'extra_shipping_cost', e.target.value)
                                 }
-                                onChange={(e) => {
-                                  const raw = e.target.value;
-                                  if (raw === '') {
-                                    onUpdateEntry(product.id, { extra_shipping_cost: null });
-                                  } else {
-                                    const num = parseFloat(raw);
-                                    onUpdateEntry(product.id, {
-                                      extra_shipping_cost: Number.isFinite(num) && num >= 0 ? num : null,
-                                    });
+                                onBlur={() => {
+                                  if (!draft) return;
+                                  const nextVal = parseOptionalNumber(draft.extra_shipping_cost);
+                                  if (nextVal !== (entry.extra_shipping_cost ?? null)) {
+                                    void commitField(product.id, entry, { extra_shipping_cost: nextVal });
+                                  }
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.currentTarget.blur();
                                   }
                                 }}
                                 placeholder="+$ ship"
@@ -756,12 +1054,13 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                             {hasOverride && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  onUpdateEntry(product.id, {
+                                onClick={() => {
+                                  clearDraft(product.id);
+                                  void commitField(product.id, entry, {
                                     tax_fee_override_percent: null,
                                     extra_shipping_cost: null,
-                                  })
-                                }
+                                  });
+                                }}
                                 title="Reset per-item override to global %"
                                 className="p-1 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
                               >
@@ -772,46 +1071,63 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                         </div>
                       </td>
 
-                      {/* 6. Net Profit (სუფთა მოგება) */}
+                      {/* 6. Net Profit (სუფთა მოგება) + Save status/action */}
                       <td className="p-4 align-top text-right">
-                        {!calc.hasCost || calc.netProfit === null ? (
-                          <div className="inline-flex flex-col items-end">
-                            <span className="text-xs font-bold text-slate-400 dark:text-slate-500">
-                              —
-                            </span>
-                            <span className="text-[10px] text-slate-400 dark:text-slate-500">
-                              {isKa ? 'მიუთითეთ Cost' : 'Add cost to calc'}
-                            </span>
-                          </div>
-                        ) : (
-                          <div className="inline-flex flex-col items-end gap-1">
-                            <span
-                              className={`text-base font-black tracking-tight ${
-                                calc.netProfit > 0
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : calc.netProfit < 0
-                                  ? 'text-rose-600 dark:text-rose-400'
-                                  : 'text-slate-700 dark:text-slate-300'
-                              }`}
-                            >
-                              {formatSignedUsd(calc.netProfit)}
-                            </span>
-                            {calc.marginPercent !== null && (
+                        <div className="inline-flex flex-col items-end gap-1">
+                          {!calc.hasCost || calc.netProfit === null ? (
+                            <>
+                              <span className="text-xs font-bold text-slate-400 dark:text-slate-500">
+                                —
+                              </span>
+                              <span className="text-[10px] text-slate-400 dark:text-slate-500">
+                                {isKa ? 'მიუთითეთ Cost' : 'Add cost to calc'}
+                              </span>
+                            </>
+                          ) : (
+                            <>
                               <span
-                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                                className={`text-base font-black tracking-tight ${
                                   calc.netProfit > 0
-                                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
                                     : calc.netProfit < 0
-                                    ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
-                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                                    ? 'text-rose-600 dark:text-rose-400'
+                                    : 'text-slate-700 dark:text-slate-300'
                                 }`}
                               >
-                                {calc.marginPercent > 0 ? `+${calc.marginPercent}%` : `${calc.marginPercent}%`}{' '}
-                                {isKa ? 'მარჟა' : 'margin'}
+                                {formatSignedUsd(calc.netProfit)}
                               </span>
+                              {calc.marginPercent !== null && (
+                                <span
+                                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                                    calc.netProfit > 0
+                                      ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                      : calc.netProfit < 0
+                                      ? 'bg-rose-50 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                                      : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                                  }`}
+                                >
+                                  {calc.marginPercent > 0 ? `+${calc.marginPercent}%` : `${calc.marginPercent}%`}{' '}
+                                  {isKa ? 'მარჟა' : 'margin'}
+                                </span>
+                              )}
+                            </>
+                          )}
+
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            {renderRowSaveIndicator(product.id, Boolean(draft))}
+                            {draft && (
+                              <button
+                                type="button"
+                                disabled={rowStatus === 'saving'}
+                                onClick={() => void commitFullRowDraft(product.id, entry)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer disabled:opacity-50"
+                              >
+                                <Save className="w-2.5 h-2.5" />
+                                <span>{isKa ? 'შენახვა' : 'Save'}</span>
+                              </button>
                             )}
                           </div>
-                        )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -875,7 +1191,7 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {isKa
                 ? `პროდუქტი: "${pasteHtmlModalProduct.title}" — ჩასვით Amazon ბმული ან გვერდის HTML კოდი (Ctrl+U) შესყიდვის ფასისა და ლინკის ავტომატურად ამოსაცნობად.`
-                : `Product: "${pasteHtmlModalProduct.title}" — Paste direct Amazon product URL or full page HTML (Ctrl+U) to auto-detect ASIN and source cost.`}
+                : `Product: "${pasteHtmlModalProduct.title}" — Paste direct Amazon product URL or full page HTML (Ctrl+U) to auto-detect ASIN and link source.`}
             </p>
             <textarea
               value={htmlPasteInput}
@@ -894,20 +1210,24 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   const val = htmlPasteInput.trim();
                   if (!val) return;
                   const asin = extractAsinFromTextOrUrl(val) || normalizeAmazonUrlOrAsinInput(val);
                   const resolvedUrl = asin && !val.startsWith('http') ? `https://www.amazon.com/dp/${asin}` : val;
                   const finalUrl = normalizeExternalUrl(resolvedUrl) || resolvedUrl;
 
-                  const estCost = pasteHtmlModalProduct.price > 0 ? Math.round(pasteHtmlModalProduct.price * 0.4 * 100) / 100 : 15.00;
-
-                  onUpdateEntry(pasteHtmlModalProduct.id, {
+                  const existingCost = vault[pasteHtmlModalProduct.id]?.supplier_price;
+                  const patch: Partial<SupplierVaultEntry> = {
                     source_url: finalUrl,
-                    supplier_price: estCost,
                     source_platform: 'Amazon',
-                  });
+                    ...(existingCost !== null && existingCost !== undefined
+                      ? {}
+                      : {}),
+                  };
+
+                  clearDraft(pasteHtmlModalProduct.id);
+                  await onUpdateEntry(pasteHtmlModalProduct.id, patch);
                   setPasteHtmlModalProduct(null);
                 }}
                 className="px-4 py-2 rounded-xl text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-md cursor-pointer"

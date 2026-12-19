@@ -2,7 +2,11 @@
 // Handles Google Sign-In with Database Verification, Automatic User Registration,
 // Personal Data Space Isolation (user_profiles), and Active Session Token Generation.
 
-import { ensureUsersRegistrationColumns } from '../../_helpers/ordersDb';
+import {
+  ensureUsersRegistrationColumns,
+  getOrderCorsHeaders,
+  buildSessionCookieHeader,
+} from '../../_helpers/ordersDb';
 
 interface D1Database {
   prepare(query: string): {
@@ -23,25 +27,33 @@ export interface Env {
   STORE_KV?: any;
 }
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-};
+function generateSecureSessionToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  const hex = Array.from(bytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+  return `sess_${Date.now().toString(36)}_${hex}`;
+}
 
-function jsonResponse(data: any, status = 200) {
+function jsonResponse(
+  data: any,
+  corsHeaders: Record<string, string>,
+  status = 200,
+  extraHeaders?: Record<string, string>
+) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store',
-      ...CORS_HEADERS,
+      ...corsHeaders,
+      ...(extraHeaders || {}),
     },
   });
 }
 
-export const onRequestOptions = async () => {
-  return new Response(null, { status: 204, headers: CORS_HEADERS });
+export const onRequestOptions = async (context: { request: Request }) => {
+  const corsHeaders = getOrderCorsHeaders(context.request);
+  return new Response(null, { status: 204, headers: corsHeaders });
 };
 
 async function ensureAuthTables(db: D1Database): Promise<void> {
@@ -88,13 +100,14 @@ async function ensureAuthTables(db: D1Database): Promise<void> {
 }
 
 export const onRequestPost = async (context: { request: Request; env: Env }) => {
+  const { request, env } = context;
+  const corsHeaders = getOrderCorsHeaders(request);
   try {
-    const { request, env } = context;
     const body: any = await request.json().catch(() => ({}));
     const { email, name, googleId, picture } = body;
 
     if (!email || typeof email !== 'string' || !email.includes('@')) {
-      return jsonResponse({ success: false, error: 'Valid email is required' }, 400);
+      return jsonResponse({ success: false, error: 'Valid email is required' }, corsHeaders, 400);
     }
 
     const cleanEmail = email.trim().toLowerCase();
@@ -108,8 +121,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     let profileData: any = { cart: [], wishlist: [], preferences: {}, shipping_address: {} };
     const nowIso = new Date().toISOString();
 
-    // Generate cryptographic-style session token
-    const sessionToken = `sess_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 10)}${Math.random().toString(36).substring(2, 10)}`;
+    const sessionToken = generateSecureSessionToken();
 
     if (db) {
       await ensureAuthTables(db);
@@ -306,15 +318,20 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
       };
     }
 
-    return jsonResponse({
-      success: true,
-      isNewUser,
-      sessionToken,
-      user: resolvedUser,
-      profile: profileData,
-    });
+    return jsonResponse(
+      {
+        success: true,
+        isNewUser,
+        sessionToken,
+        user: resolvedUser,
+        profile: profileData,
+      },
+      corsHeaders,
+      200,
+      { 'Set-Cookie': buildSessionCookieHeader(sessionToken) }
+    );
   } catch (err: any) {
     console.error('[/api/auth/google error]:', err);
-    return jsonResponse({ success: false, error: err?.message || 'Authentication error' }, 500);
+    return jsonResponse({ success: false, error: err?.message || 'Authentication error' }, corsHeaders, 500);
   }
 };

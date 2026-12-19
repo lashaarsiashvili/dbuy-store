@@ -4,6 +4,7 @@ import { BrandLogo } from './BrandLogo';
 import { Mail, ArrowRight, Lock, CheckCircle2, Instagram } from 'lucide-react';
 import { PaymentBadges } from './PaymentBadges';
 import { ScrollReveal } from './ScrollReveal';
+import { FrostCornerAccents } from './FrostCornerAccents';
 
 export const Footer: React.FC = () => {
   const { t, setCurrentPage, setSelectedCategory, addToast, theme } = useStore();
@@ -20,7 +21,8 @@ export const Footer: React.FC = () => {
   };
 
   return (
-    <footer className="bg-[#040814] text-slate-400 text-xs border-t border-slate-800/80">
+    <footer className="glacier-footer relative overflow-hidden bg-[#040814] text-slate-400 text-xs border-t border-slate-800/80">
+      <FrostCornerAccents variant="dark" size="md" includeCracks={true} className="glacier-only-element opacity-70" />
       {/* Newsletter Section */}
       <ScrollReveal direction="up" delay={0}>
         <div className="border-b border-slate-800/80 py-10 bg-slate-900/40">

@@ -85,9 +85,25 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // CORS headers for all incoming API requests
 app.use('/api', (req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
+  const origin = req.headers.origin as string | undefined;
+  const isAllowedOrigin = Boolean(
+    origin &&
+      (origin.startsWith('https://dbuystore.com') ||
+        origin.startsWith('https://www.dbuystore.com') ||
+        origin.endsWith('.pages.dev') ||
+        origin.endsWith('.run.app') ||
+        origin.startsWith('http://localhost') ||
+        origin.startsWith('http://127.0.0.1'))
+  );
+  if (isAllowedOrigin && origin) {
+    res.header('Access-Control-Allow-Origin', origin);
+    res.header('Access-Control-Allow-Credentials', 'true');
+    res.header('Vary', 'Origin');
+  } else {
+    res.header('Access-Control-Allow-Origin', 'https://www.dbuystore.com');
+  }
   res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Admin-Slug, X-Admin-Key');
-  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   if (req.method === 'OPTIONS') {
     res.sendStatus(200);
     return;
@@ -484,6 +500,19 @@ if (rawRedisUrl && rawRedisToken && (rawRedisUrl.startsWith('https://') || rawRe
 
 let storeDb: StoreDatabase = initStoreDatabase();
 
+function extractExpressSessionCookie(req: express.Request): string {
+  const cookieHeader = (req.headers.cookie as string | undefined) || '';
+  if (!cookieHeader) return '';
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    if (part.slice(0, idx).trim() === 'dbuy_session_token') {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return '';
+}
+
 function verifyExpressAdmin(req: express.Request): boolean {
   const clientAdminSlug =
     ((req.headers['x-admin-slug'] as string | undefined) ||
@@ -499,7 +528,7 @@ function verifyExpressAdmin(req: express.Request): boolean {
   }
 
   const authHeader = (req.headers.authorization as string | undefined) || '';
-  const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim() || extractExpressSessionCookie(req);
   if (bearerToken) {
     const sess = storeDb.userSessions?.[bearerToken];
     if (sess && (!sess.expiresAt || new Date(sess.expiresAt).getTime() > Date.now())) {
@@ -6576,23 +6605,87 @@ Strict Instructions:
   }
 });
 
+function formatLocalSupplierVaultEntry(raw: any, sellingPrice: number, globalTaxFeePercent: number) {
+  const toNonNeg = (v: any): number | null => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, n) : null;
+  };
+  const toPct = (v: any): number | null => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(100, Math.max(0, n)) : null;
+  };
+
+  const sourceCost = toNonNeg('source_cost' in (raw || {}) ? raw.source_cost : raw?.supplier_price);
+  const shippingCost = toNonNeg('shipping_cost' in (raw || {}) ? raw.shipping_cost : raw?.extra_shipping_cost);
+  const taxPercent = toPct('tax_percent' in (raw || {}) ? raw.tax_percent : raw?.tax_fee_override_percent);
+  const effectiveTaxPct = taxPercent !== null ? taxPercent : Math.min(100, Math.max(0, Number(globalTaxFeePercent) || 0));
+  const taxAmount = Math.round(sellingPrice * (effectiveTaxPct / 100) * 100) / 100;
+  const totalFees = Math.round((taxAmount + (shippingCost ?? 0)) * 100) / 100;
+  const netProfit = sourceCost !== null ? Math.round((sellingPrice - sourceCost - totalFees) * 100) / 100 : null;
+  const marginPercent = netProfit !== null && sellingPrice > 0 ? Math.round((netProfit / sellingPrice) * 1000) / 10 : null;
+
+  return {
+    product_id: String(raw?.product_id || ''),
+    source_url: typeof raw?.source_url === 'string' ? raw.source_url : '',
+    source_platform: typeof raw?.source_platform === 'string' && raw.source_platform ? raw.source_platform : undefined,
+    source_cost: sourceCost,
+    shipping_cost: shippingCost,
+    tax_percent: taxPercent,
+    supplier_price: sourceCost,
+    extra_shipping_cost: shippingCost,
+    tax_fee_override_percent: taxPercent,
+    selling_price: sellingPrice,
+    effective_tax_pct: effectiveTaxPct,
+    tax_amount: taxAmount,
+    total_fees: totalFees,
+    net_profit: netProfit,
+    margin_percent: marginPercent,
+    updated_at: typeof raw?.updated_at === 'string' && raw.updated_at ? raw.updated_at : new Date().toISOString(),
+  };
+}
+
+function getLocalProductPricesMap(): Map<string, number> {
+  const prices = new Map<string, number>();
+  for (const p of storeDb.products || []) {
+    if (p && p.id) {
+      const n = Number(p.price);
+      prices.set(String(p.id), Number.isFinite(n) ? Math.max(0, n) : 0);
+    }
+  }
+  return prices;
+}
+
 app.get('/api/admin/supplier-vault', (req, res) => {
   try {
     res.setHeader('Cache-Control', 'no-store');
     if (!verifyExpressAdmin(req)) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
     }
+    const settings = storeDb.supplierVaultSettings || { globalTaxFeePercent: 10 };
+    const pricesMap = getLocalProductPricesMap();
+    const formattedVault: Record<string, any> = {};
+    for (const [pid, raw] of Object.entries(storeDb.supplierVault || {})) {
+      formattedVault[pid] = formatLocalSupplierVaultEntry(
+        { ...(raw as any), product_id: pid },
+        pricesMap.get(pid) ?? 0,
+        settings.globalTaxFeePercent
+      );
+    }
     res.json({
       success: true,
-      vault: storeDb.supplierVault || {},
-      settings: storeDb.supplierVaultSettings || { globalTaxFeePercent: 10 },
+      vault: formattedVault,
+      settings,
+      count: Object.keys(formattedVault).length,
+      source: 'local',
     });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to load supplier vault' });
   }
 });
 
-app.post('/api/admin/supplier-vault', (req, res) => {
+function handleExpressSupplierVaultUpsert(req: express.Request, res: express.Response) {
   try {
     res.setHeader('Cache-Control', 'no-store');
     if (!verifyExpressAdmin(req)) {
@@ -6600,7 +6693,9 @@ app.post('/api/admin/supplier-vault', (req, res) => {
     }
     const body = req.body || {};
     const nowIso = new Date().toISOString();
-    const entries = Array.isArray(body.vaultEntries)
+    const entries = Array.isArray(body.entries)
+      ? body.entries
+      : Array.isArray(body.vaultEntries)
       ? body.vaultEntries
       : body.product_id
       ? [body]
@@ -6611,14 +6706,22 @@ app.post('/api/admin/supplier-vault', (req, res) => {
     const hasSettings =
       body.settings &&
       typeof body.settings === 'object' &&
-      typeof body.settings.globalTaxFeePercent === 'number' &&
-      Number.isFinite(body.settings.globalTaxFeePercent);
+      body.settings.globalTaxFeePercent !== undefined &&
+      body.settings.globalTaxFeePercent !== null &&
+      Number.isFinite(Number(body.settings.globalTaxFeePercent));
 
     if (entries.length === 0 && !hasSettings) {
       return res.status(400).json({ success: false, error: 'No valid supplier vault entries provided' });
     }
 
     storeDb.supplierVault = storeDb.supplierVault || {};
+    if (hasSettings) {
+      const pct = Math.min(100, Math.max(0, Number(body.settings.globalTaxFeePercent)));
+      storeDb.supplierVaultSettings = { globalTaxFeePercent: pct, updatedAt: nowIso };
+    }
+    const settings = storeDb.supplierVaultSettings || { globalTaxFeePercent: 10 };
+    const pricesMap = getLocalProductPricesMap();
+    const savedEntries: Record<string, any> = {};
     let savedCount = 0;
 
     for (const item of entries as any[]) {
@@ -6626,45 +6729,71 @@ app.post('/api/admin/supplier-vault', (req, res) => {
       const pid = String(item.product_id).trim();
       if (!pid) continue;
 
-      const rawSupPrice = item.supplier_price;
-      const supPrice =
-        rawSupPrice !== null && rawSupPrice !== undefined && rawSupPrice !== '' && Number.isFinite(Number(rawSupPrice))
-          ? Math.max(0, Number(rawSupPrice))
-          : null;
-      const rawTaxOv = item.tax_fee_override_percent;
-      const taxOv =
-        rawTaxOv !== null && rawTaxOv !== undefined && rawTaxOv !== '' && Number.isFinite(Number(rawTaxOv))
-          ? Math.min(100, Math.max(0, Number(rawTaxOv)))
-          : null;
-      const rawExtraShip = item.extra_shipping_cost;
-      const extraShip =
-        rawExtraShip !== null && rawExtraShip !== undefined && rawExtraShip !== '' && Number.isFinite(Number(rawExtraShip))
-          ? Math.max(0, Number(rawExtraShip))
-          : null;
-
-      storeDb.supplierVault[pid] = {
+      const prev: any = storeDb.supplierVault[pid] || { product_id: pid, source_url: '' };
+      const merged = {
+        ...prev,
         product_id: pid,
-        source_url: typeof item.source_url === 'string' ? item.source_url.trim() : '',
-        supplier_price: supPrice,
-        tax_fee_override_percent: taxOv,
-        extra_shipping_cost: extraShip,
-        source_platform: typeof item.source_platform === 'string' ? item.source_platform.trim() : undefined,
-        updated_at: typeof item.updated_at === 'string' && item.updated_at ? item.updated_at : nowIso,
+        ...(typeof item.source_url === 'string' || 'source_url' in item
+          ? { source_url: typeof item.source_url === 'string' ? item.source_url.trim() : '' }
+          : {}),
+        ...('source_platform' in item
+          ? { source_platform: typeof item.source_platform === 'string' ? item.source_platform.trim() : '' }
+          : {}),
+        ...('source_cost' in item || 'supplier_price' in item
+          ? {
+              source_cost: 'source_cost' in item ? item.source_cost : item.supplier_price,
+              supplier_price: 'source_cost' in item ? item.source_cost : item.supplier_price,
+            }
+          : {}),
+        ...('shipping_cost' in item || 'extra_shipping_cost' in item
+          ? {
+              shipping_cost: 'shipping_cost' in item ? item.shipping_cost : item.extra_shipping_cost,
+              extra_shipping_cost: 'shipping_cost' in item ? item.shipping_cost : item.extra_shipping_cost,
+            }
+          : {}),
+        ...('tax_percent' in item || 'tax_fee_override_percent' in item
+          ? {
+              tax_percent: 'tax_percent' in item ? item.tax_percent : item.tax_fee_override_percent,
+              tax_fee_override_percent: 'tax_percent' in item ? item.tax_percent : item.tax_fee_override_percent,
+            }
+          : {}),
+        updated_at: nowIso,
       };
+
+      const formatted = formatLocalSupplierVaultEntry(merged, pricesMap.get(pid) ?? 0, settings.globalTaxFeePercent);
+      storeDb.supplierVault[pid] = formatted;
+      savedEntries[pid] = formatted;
       savedCount++;
     }
 
-    if (hasSettings) {
-      const pct = Math.min(100, Math.max(0, Number(body.settings.globalTaxFeePercent)));
-      storeDb.supplierVaultSettings = { globalTaxFeePercent: pct, updatedAt: nowIso };
+    if (hasSettings && entries.length === 0) {
+      for (const [pid, raw] of Object.entries(storeDb.supplierVault)) {
+        const formatted = formatLocalSupplierVaultEntry(
+          { ...(raw as any), product_id: pid },
+          pricesMap.get(pid) ?? 0,
+          settings.globalTaxFeePercent
+        );
+        storeDb.supplierVault[pid] = formatted;
+        savedEntries[pid] = formatted;
+      }
     }
 
     saveStoreDatabase();
-    res.json({ success: true, count: savedCount, updatedAt: nowIso });
+    res.json({
+      success: true,
+      count: savedCount || Object.keys(savedEntries).length,
+      updatedAt: nowIso,
+      entries: savedEntries,
+      settings,
+    });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to save supplier vault entries' });
   }
-});
+}
+
+app.post('/api/admin/supplier-vault', handleExpressSupplierVaultUpsert);
+app.put('/api/admin/supplier-vault', handleExpressSupplierVaultUpsert);
+app.patch('/api/admin/supplier-vault', handleExpressSupplierVaultUpsert);
 
 app.get('/api/admin/users', (req, res) => {
   try {
@@ -6672,9 +6801,95 @@ app.get('/api/admin/users', (req, res) => {
     if (!verifyExpressAdmin(req)) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
     }
-    res.json({ success: true, users: buildMergedSanitizedUsersList() });
+    const users = buildMergedSanitizedUsersList();
+    res.json({ success: true, users, total: users.length, source: 'local' });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to load users' });
+  }
+});
+
+function handleExpressAdminUserUpsert(req: express.Request, res: express.Response) {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!verifyExpressAdmin(req)) {
+      return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
+    }
+    const body = req.body || {};
+    const email = String(body.email || '').trim().toLowerCase();
+    if (!email || !email.includes('@')) {
+      return res.status(400).json({ success: false, error: 'Valid email address is required' });
+    }
+
+    storeDb.registeredUsers = storeDb.registeredUsers || {};
+    storeDb.users = storeDb.users || {};
+    const prev = storeDb.registeredUsers[email] || {};
+    const nowIso = new Date().toISOString();
+    const userId = prev.id || `usr_${email.replace(/[^a-z0-9]/gi, '_')}`;
+    const role = email === 'lashaarsiashvili@gmail.com'
+      ? 'admin'
+      : body.role === 'admin'
+      ? 'admin'
+      : body.role === 'customer'
+      ? 'customer'
+      : (prev.role || 'customer');
+    const updated = {
+      ...prev,
+      id: userId,
+      userId,
+      email,
+      name: typeof body.name === 'string' && body.name.trim() ? body.name.trim() : (prev.name || 'Customer'),
+      role,
+      provider: typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : (prev.provider || 'email'),
+      authProvider: typeof body.provider === 'string' && body.provider.trim() ? body.provider.trim() : (prev.authProvider || 'email'),
+      country: 'country' in body ? String(body.country || '').trim() : (prev.country || 'Georgia'),
+      city: 'city' in body ? String(body.city || '').trim() : (prev.city || 'Tbilisi'),
+      zip: 'zip' in body ? String(body.zip || '').trim() : (prev.zip || ''),
+      address: 'address' in body ? String(body.address || '').trim() : (prev.address || ''),
+      phone: 'phone' in body ? String(body.phone || '').trim() : (prev.phone || ''),
+      isRegistered: true,
+      createdAt: prev.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+    storeDb.registeredUsers[email] = updated;
+    storeDb.users[userId] = { ...(storeDb.users[userId] || {}), ...updated };
+    saveStoreDatabase();
+
+    const users = buildMergedSanitizedUsersList();
+    res.json({ success: true, user: updated, users, total: users.length, updatedAt: nowIso });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to save user' });
+  }
+}
+
+app.post('/api/admin/users', handleExpressAdminUserUpsert);
+app.put('/api/admin/users', handleExpressAdminUserUpsert);
+app.patch('/api/admin/users', handleExpressAdminUserUpsert);
+
+app.delete('/api/admin/users', (req, res) => {
+  try {
+    res.setHeader('Cache-Control', 'no-store');
+    if (!verifyExpressAdmin(req)) {
+      return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
+    }
+    const email = String(req.body?.email || req.query?.email || '').trim().toLowerCase();
+    if (!email || !email.includes('@')) {
+      return res.status(400).json({ success: false, error: 'Valid email is required' });
+    }
+    if (email === 'lashaarsiashvili@gmail.com') {
+      return res.status(403).json({ success: false, error: 'Cannot delete primary admin account' });
+    }
+    if (storeDb.registeredUsers?.[email]) delete storeDb.registeredUsers[email];
+    for (const [uid, u] of Object.entries(storeDb.users || {})) {
+      if (u && String(u.email || '').toLowerCase() === email) delete storeDb.users![uid];
+    }
+    for (const [tok, s] of Object.entries(storeDb.userSessions || {})) {
+      if (s && String(s.email || '').toLowerCase() === email) delete storeDb.userSessions![tok];
+    }
+    saveStoreDatabase();
+    const users = buildMergedSanitizedUsersList();
+    res.json({ success: true, deletedEmail: email, users, total: users.length });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to delete user' });
   }
 });
 
@@ -6682,7 +6897,7 @@ app.get('/api/auth/session', (req, res) => {
   try {
     res.setHeader('Cache-Control', 'no-store');
     const authHeader = (req.headers.authorization as string | undefined) || '';
-    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+    const token = authHeader.replace(/^Bearer\s+/i, '').trim() || extractExpressSessionCookie(req);
     if (!token) {
       return res.status(401).json({ success: false, authenticated: false });
     }

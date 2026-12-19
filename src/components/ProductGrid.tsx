@@ -420,7 +420,7 @@ export const ProductGrid: React.FC = () => {
 
             {/* Right Controls: Segmented Tabs */}
             <div className="flex items-center justify-between md:justify-end gap-3 flex-wrap">
-              <div className="inline-flex items-center p-1 rounded-full bg-[#EBEFF5] dark:bg-slate-800/90 border border-slate-200/60 dark:border-slate-700">
+              <div className="glacier-pill-bar inline-flex items-center p-1 rounded-full bg-[#EBEFF5] dark:bg-slate-800/90 border border-slate-200/60 dark:border-slate-700">
                 {(
                   [
                     { id: 'new', label: 'New Arrivals' },
@@ -558,7 +558,7 @@ export const ProductGrid: React.FC = () => {
             {/* BANNER 1: Smart Living Starts Here */}
             <div
               onClick={() => navigateToCategory('smart-home')}
-              className="group relative h-[124px] lg:h-[140px] rounded-[18px] lg:rounded-[20px] overflow-hidden px-4 py-3 lg:px-6 lg:py-4 flex items-center justify-between cursor-pointer transition-all duration-300 hover:-translate-y-0.5"
+              className="glacier-promo-card group relative h-[124px] lg:h-[140px] rounded-[18px] lg:rounded-[20px] overflow-hidden px-4 py-3 lg:px-6 lg:py-4 flex items-center justify-between cursor-pointer transition-all duration-300 hover:-translate-y-0.5"
               style={{
                 background: 'linear-gradient(90deg, #D3E3FA 0%, #E2EEFC 45%, #F2F7FD 100%)',
                 boxShadow: '0 6px 20px rgba(15, 23, 42, 0.06)',
@@ -609,7 +609,7 @@ export const ProductGrid: React.FC = () => {
             {/* BANNER 2: Game Without Limits */}
             <div
               onClick={() => navigateToCategory('gaming')}
-              className="group relative h-[124px] lg:h-[140px] rounded-[18px] lg:rounded-[20px] overflow-hidden px-4 py-3 lg:px-6 lg:py-4 flex items-center justify-between cursor-pointer transition-all duration-300 hover:-translate-y-0.5"
+              className="glacier-promo-card group relative h-[124px] lg:h-[140px] rounded-[18px] lg:rounded-[20px] overflow-hidden px-4 py-3 lg:px-6 lg:py-4 flex items-center justify-between cursor-pointer transition-all duration-300 hover:-translate-y-0.5"
               style={{
                 background: 'linear-gradient(90deg, #050811 0%, #090F22 48%, #12132E 100%)',
                 boxShadow: '0 8px 24px rgba(15, 23, 42, 0.14)',
@@ -665,7 +665,7 @@ export const ProductGrid: React.FC = () => {
             {/* BANNER 3: Brew Perfection Every Day */}
             <div
               onClick={() => navigateToCategory('smart-bottles')}
-              className="group relative h-[124px] lg:h-[140px] rounded-[18px] lg:rounded-[20px] overflow-hidden px-4 py-3 lg:px-6 lg:py-4 flex items-center justify-between cursor-pointer transition-all duration-300 hover:-translate-y-0.5"
+              className="glacier-promo-card group relative h-[124px] lg:h-[140px] rounded-[18px] lg:rounded-[20px] overflow-hidden px-4 py-3 lg:px-6 lg:py-4 flex items-center justify-between cursor-pointer transition-all duration-300 hover:-translate-y-0.5"
               style={{
                 background: 'linear-gradient(90deg, #F6DFDC 0%, #F8E5E2 46%, #ECD0C9 100%)',
                 boxShadow: '0 6px 20px rgba(15, 23, 42, 0.06)',
@@ -718,7 +718,7 @@ export const ProductGrid: React.FC = () => {
           3. BOTTOM TRUST SECTION (4 COLUMNS, MINIMAL ICONS, CLEAN LAYOUT)
          ========================================================= */}
       <section
-        className="w-full py-7 mt-2 bg-white dark:bg-slate-900 border-t border-slate-200/60 dark:border-slate-800"
+        className="glacier-trust-bar w-full py-7 mt-2 bg-white dark:bg-slate-900 border-t border-slate-200/60 dark:border-slate-800"
         aria-label="Store Trust Commitments"
       >
         <div className="w-full max-w-[1320px] mx-auto px-4 lg:px-6">

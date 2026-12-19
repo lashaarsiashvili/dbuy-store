@@ -31,6 +31,7 @@ import { PromoVideoStudioPage } from './components/PromoVideoStudioPage';
 import { AuthCallbackPage } from './components/AuthCallbackPage';
 import { InstagramBioPage } from './components/InstagramBioPage';
 import { ToastContainer } from './components/ToastContainer';
+import { FrostAtmosphere } from './components/FrostAtmosphere';
 import { getPayPalV6Instance } from './utils/paypalV6';
 import { analytics, isUserAdmin } from './components/AdminAnalyticsDashboard';
 import { useAnalytics } from './hooks/useAnalytics';
@@ -403,6 +404,9 @@ const MainLayout: React.FC = () => {
 
       {/* Universal Footer */}
       <Footer />
+
+      {/* Ambient Frosted Ice / Winter Glacier Overlay (pointer-events-none) */}
+      <FrostAtmosphere />
 
       {/* Global Modals & Overlays */}
       <QuickViewModal />

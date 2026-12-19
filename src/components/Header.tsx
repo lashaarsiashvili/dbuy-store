@@ -216,7 +216,7 @@ export const Header: React.FC = () => {
 
   return (
     <header
-      className="sticky top-0 z-40 w-full bg-white dark:bg-slate-900 transition-colors"
+      className="glacier-header sticky top-0 z-40 w-full bg-white dark:bg-slate-900 transition-colors"
       style={{ boxShadow: '0 2px 20px rgba(0,0,0,0.04)' }}
     >
       {/* TOP ROW: Height 84px on desktop, compact adaptive on mobile (< md) */}

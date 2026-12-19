@@ -1367,4 +1367,351 @@ iframe[title*="PayPal"] {
   }
 }
 
+/* ==========================================================================
+   FROSTED ICE / WINTER GLACIER THEME (Purely CSS / UI Layer)
+   Scoped strictly to `html.theme-glacier` so toggling it OFF restores the
+   default storefront instantaneously without touching D1/R2 or product data.
+   - Outer frames, navbar/footer edges, pill bars, and hero/card borders ONLY.
+   - ZERO backdrop-blur or opaque frost covering product photos or text.
+   ========================================================================== */
+
+/* Hide glacier-only inline SVG accents when the theme is toggled OFF */
+.glacier-only-element {
+  display: none !important;
+}
+html.theme-glacier .glacier-only-element {
+  display: block !important;
+}
+
+/* Corner frost vector ink tints */
+.frost-corner-dark {
+  color: #94e0ff;
+}
+.frost-corner-light {
+  color: #164257;
+}
+.frost-corner-auto {
+  color: #164257;
+}
+html.dark .frost-corner-auto {
+  color: #94e0ff;
+}
+
+/* 1. Viewport edge rim glow (non-blocking, outer edges only) */
+html.theme-glacier .frost-viewport-rim {
+  box-shadow:
+    inset 0 0 0 1px rgba(148, 224, 255, 0.28),
+    inset 0 0 28px rgba(11, 37, 51, 0.14);
+}
+html.dark.theme-glacier .frost-viewport-rim {
+  box-shadow:
+    inset 0 0 0 1px rgba(148, 224, 255, 0.35),
+    inset 0 0 42px rgba(11, 37, 51, 0.55),
+    inset 0 0 18px rgba(22, 66, 87, 0.35);
+}
+
+/* 2. Page background canvas (crisp icy off-white in Light, deep glacier in Dark) */
+html.theme-glacier,
+html.theme-glacier body {
+  background-color: #f1f7fb;
+  background-image:
+    radial-gradient(ellipse 60% 24% at 0% 0%, rgba(148, 224, 255, 0.16), transparent 65%),
+    radial-gradient(ellipse 60% 24% at 100% 0%, rgba(22, 66, 87, 0.08), transparent 65%);
+}
+html.dark.theme-glacier,
+html.dark.theme-glacier body {
+  background-color: #061620;
+  background-image:
+    radial-gradient(ellipse 55% 28% at 0% 0%, rgba(22, 66, 87, 0.42), transparent 70%),
+    radial-gradient(ellipse 55% 28% at 100% 0%, rgba(11, 37, 51, 0.52), transparent 70%);
+}
+
+html.theme-glacier #featured-products-section,
+html.theme-glacier main > div {
+  background-color: transparent !important;
+}
+
+/* 3. Navbar / Header Frosted Edge Glow (center text & search remain 100% sharp) */
+html.theme-glacier .glacier-header {
+  background-color: rgba(255, 255, 255, 0.96) !important;
+  border-top: 2px solid #164257 !important;
+  border-bottom: 1px solid rgba(22, 66, 87, 0.24) !important;
+  box-shadow:
+    0 2px 14px rgba(11, 37, 51, 0.09),
+    inset 0 -1px 0 rgba(148, 224, 255, 0.55) !important;
+  position: sticky;
+}
+html.theme-glacier .glacier-header::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1.5px;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(22, 66, 87, 0.15) 0%,
+    rgba(148, 224, 255, 0.85) 28%,
+    rgba(22, 66, 87, 0.55) 50%,
+    rgba(148, 224, 255, 0.85) 72%,
+    rgba(22, 66, 87, 0.15) 100%
+  );
+}
+html.dark.theme-glacier .glacier-header {
+  background-color: #0b2533 !important;
+  border-top: 1px solid rgba(148, 224, 255, 0.35) !important;
+  border-bottom: 1px solid rgba(148, 224, 255, 0.28) !important;
+  box-shadow:
+    0 4px 20px rgba(4, 15, 24, 0.55),
+    inset 0 -1px 0 rgba(148, 224, 255, 0.32) !important;
+}
+html.dark.theme-glacier .glacier-header > div {
+  background-color: #0b2533 !important;
+  border-color: rgba(148, 224, 255, 0.18) !important;
+}
+
+/* Header sharp search bar pill rim in glacier mode */
+html.theme-glacier .glacier-header form > div {
+  border-color: rgba(22, 66, 87, 0.22) !important;
+  box-shadow: inset 0 0 0 1px rgba(148, 224, 255, 0.25);
+}
+html.dark.theme-glacier .glacier-header form > div {
+  background-color: #103244 !important;
+  border-color: rgba(148, 224, 255, 0.35) !important;
+  box-shadow: 0 0 12px rgba(148, 224, 255, 0.1);
+}
+
+/* 4. Hero Outer Frame (Crisp frosted edge border, NO blur over hero image/text) */
+html.theme-glacier .glacier-hero-frame {
+  border-top: 1.5px solid rgba(148, 224, 255, 0.42);
+  border-bottom: 2px solid rgba(148, 224, 255, 0.48);
+  box-shadow:
+    inset 0 0 0 1px rgba(148, 224, 255, 0.22),
+    inset 0 16px 32px -18px rgba(148, 224, 255, 0.28),
+    inset 0 -18px 34px -18px rgba(22, 66, 87, 0.72),
+    0 10px 26px -10px rgba(11, 37, 51, 0.38);
+}
+
+/* 5. Category Browse Section crisp icy rim */
+html.theme-glacier #category-browse-section {
+  background-color: #f8fcff !important;
+  border-bottom: 1px solid rgba(22, 66, 87, 0.16) !important;
+  box-shadow: inset 0 -1px 0 rgba(148, 224, 255, 0.35);
+}
+html.dark.theme-glacier #category-browse-section {
+  background-color: #0b2533 !important;
+  border-bottom: 1px solid rgba(148, 224, 255, 0.24) !important;
+  box-shadow: inset 0 -1px 0 rgba(148, 224, 255, 0.16);
+}
+html.theme-glacier .category-circle-icon-box {
+  border: 1.5px solid rgba(22, 66, 87, 0.18);
+  box-shadow:
+    0 0 0 1px rgba(148, 224, 255, 0.28),
+    0 6px 14px rgba(11, 37, 51, 0.08) !important;
+}
+html.dark.theme-glacier .category-circle-icon-box {
+  border: 1.5px solid rgba(148, 224, 255, 0.32);
+  box-shadow:
+    0 0 10px rgba(148, 224, 255, 0.14),
+    0 6px 16px rgba(2, 10, 16, 0.45) !important;
+}
+
+/* 6. Segmented Pill Bar ("New Arrivals / Featured / Bestsellers / Top Rated") */
+html.theme-glacier .glacier-pill-bar {
+  background: linear-gradient(180deg, #e7f3f9 0%, #dcecf5 100%) !important;
+  border: 1px solid rgba(22, 66, 87, 0.24) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 0 0 1px rgba(148, 224, 255, 0.28),
+    0 2px 8px rgba(11, 37, 51, 0.06);
+}
+html.dark.theme-glacier .glacier-pill-bar {
+  background: linear-gradient(180deg, #0b2533 0%, #103244 100%) !important;
+  border: 1px solid rgba(148, 224, 255, 0.35) !important;
+  box-shadow:
+    0 0 14px rgba(148, 224, 255, 0.12),
+    inset 0 1px 0 rgba(148, 224, 255, 0.2);
+}
+html.dark.theme-glacier .glacier-pill-bar button {
+  color: #e2f4ff !important;
+}
+html.dark.theme-glacier .glacier-pill-bar button.bg-white,
+html.dark.theme-glacier .glacier-pill-bar button.dark\:bg-slate-900 {
+  background: linear-gradient(180deg, #164257 0%, #0e2e3f 100%) !important;
+  color: #f8fcff !important;
+  box-shadow: inset 0 0 0 1px rgba(148, 224, 255, 0.42);
+}
+
+/* 7. Product Cards — Frosted Ice Outer Border ONLY; Image Box 100% Pure White & Unblurred */
+html.theme-glacier .product-card-root {
+  background-color: #ffffff !important;
+  border: 1px solid rgba(22, 66, 87, 0.22) !important;
+  box-shadow:
+    0 0 0 1px rgba(148, 224, 255, 0.22),
+    0 8px 22px -6px rgba(11, 37, 51, 0.12),
+    inset 0 1px 0 rgba(255, 255, 255, 0.95) !important;
+}
+html.theme-glacier .product-card-root:hover {
+  border-color: rgba(22, 66, 87, 0.48) !important;
+  box-shadow:
+    0 0 0 1px rgba(148, 224, 255, 0.52),
+    0 16px 34px -8px rgba(11, 37, 51, 0.2),
+    0 0 16px rgba(148, 224, 255, 0.24) !important;
+}
+
+/* Delicate tiny bottom-corner hairline frost glint strictly on outer card body edge */
+html.theme-glacier .product-card-body {
+  position: relative;
+  background-image:
+    linear-gradient(135deg, transparent 92%, rgba(148, 224, 255, 0.22) 96%, rgba(22, 66, 87, 0.12) 100%),
+    linear-gradient(225deg, transparent 92%, rgba(148, 224, 255, 0.22) 96%, rgba(22, 66, 87, 0.12) 100%);
+}
+html.theme-glacier .product-card-title {
+  color: #0f172a !important;
+}
+html.theme-glacier .product-card-price {
+  color: #0b2533 !important;
+}
+
+/* Dark Mode Glacier Card Body (high contrast #F8FCFF / #E2F4FF on deep #0b2533 -> #164257) */
+html.dark.theme-glacier .product-card-root {
+  background: linear-gradient(180deg, #0b2533 0%, #103244 100%) !important;
+  border: 1px solid rgba(148, 224, 255, 0.35) !important;
+  box-shadow:
+    0 0 14px rgba(148, 224, 255, 0.12),
+    0 12px 28px -8px rgba(2, 10, 16, 0.65),
+    inset 0 1px 0 rgba(148, 224, 255, 0.25) !important;
+}
+html.dark.theme-glacier .product-card-root:hover {
+  border-color: rgba(148, 224, 255, 0.62) !important;
+  box-shadow:
+    0 0 22px rgba(148, 224, 255, 0.25),
+    0 18px 36px -8px rgba(2, 10, 16, 0.78),
+    inset 0 1px 0 rgba(226, 244, 255, 0.38) !important;
+}
+html.dark.theme-glacier .product-card-title {
+  color: #f8fcff !important;
+}
+html.dark.theme-glacier .product-card-price {
+  color: #f8fcff !important;
+}
+html.dark.theme-glacier .product-card-orig-price {
+  color: #a9d5ea !important;
+}
+html.dark.theme-glacier .product-card-rating span {
+  color: #e2f4ff !important;
+}
+
+/* ABSOLUTE CLARITY GUARD: Product Image Box is ALWAYS 100% sharp, white, unblurred */
+html.theme-glacier .product-card-image-wrapper,
+html.dark.theme-glacier .product-card-image-wrapper,
+html.theme-glacier .product-image-showcase,
+html.dark.theme-glacier .product-image-showcase {
+  background-color: #ffffff !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  filter: none !important;
+  opacity: 1 !important;
+  border-bottom: 1px solid rgba(22, 66, 87, 0.14);
+}
+html.theme-glacier .product-card-img,
+html.dark.theme-glacier .product-card-img,
+html.theme-glacier .product-card-image-wrapper img,
+html.dark.theme-glacier .product-card-image-wrapper img {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  filter: brightness(1) contrast(1) !important;
+  opacity: 1 !important;
+  mix-blend-mode: normal !important;
+}
+
+/* Sharp Add to Cart Button icy top edge highlight */
+html.theme-glacier .product-card-btn:not(:disabled) {
+  box-shadow:
+    inset 0 1px 0 rgba(226, 244, 255, 0.45),
+    0 4px 12px rgba(11, 37, 51, 0.24) !important;
+}
+
+/* 8. Promo Banners & Trust Bar Outer Frames */
+html.theme-glacier .glacier-promo-card {
+  border: 1.5px solid rgba(22, 66, 87, 0.28) !important;
+  box-shadow:
+    0 0 0 1px rgba(148, 224, 255, 0.35),
+    0 10px 24px -8px rgba(11, 37, 51, 0.18) !important;
+}
+html.dark.theme-glacier .glacier-promo-card {
+  border: 1.5px solid rgba(148, 224, 255, 0.35) !important;
+  box-shadow:
+    0 0 16px rgba(148, 224, 255, 0.14),
+    0 12px 26px -8px rgba(2, 10, 16, 0.55) !important;
+}
+
+html.theme-glacier .glacier-trust-bar {
+  background-color: #f8fcff !important;
+  border-top: 1px solid rgba(22, 66, 87, 0.2) !important;
+  box-shadow: inset 0 1px 0 rgba(148, 224, 255, 0.45);
+}
+html.dark.theme-glacier .glacier-trust-bar {
+  background: linear-gradient(180deg, #0b2533 0%, #091e2a 100%) !important;
+  border-top: 1px solid rgba(148, 224, 255, 0.32) !important;
+}
+html.dark.theme-glacier .glacier-trust-bar span {
+  color: #e2f4ff !important;
+}
+
+/* 9. Deep Glacier Footer Frame */
+html.theme-glacier .glacier-footer {
+  background: linear-gradient(180deg, #0b2533 0%, #081c28 52%, #05131c 100%) !important;
+  border-top: 2px solid rgba(148, 224, 255, 0.42) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(226, 244, 255, 0.28),
+    inset 0 24px 48px -28px rgba(148, 224, 255, 0.2);
+  color: #e2f4ff !important;
+}
+html.theme-glacier .glacier-footer h3,
+html.theme-glacier .glacier-footer h4 {
+  color: #f8fcff !important;
+}
+html.theme-glacier .glacier-footer p,
+html.theme-glacier .glacier-footer button,
+html.theme-glacier .glacier-footer a {
+  color: #e2f4ff;
+}
+html.theme-glacier .glacier-footer a:hover,
+html.theme-glacier .glacier-footer button:hover {
+  color: #ffffff;
+}
+html.theme-glacier .glacier-footer > div {
+  border-color: rgba(148, 224, 255, 0.18) !important;
+  background-color: transparent !important;
+}
+html.theme-glacier .glacier-footer input[type="email"] {
+  background-color: #0b2533 !important;
+  border-color: rgba(148, 224, 255, 0.35) !important;
+  color: #f8fcff !important;
+}
+html.theme-glacier .glacier-footer input[type="email"]::placeholder {
+  color: #b7dcee !important;
+}
+
+/* 10. Admin "Theme & Styles" Frost Toggle Card Accents */
+.glacier-admin-card {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(135deg, #0b2533 0%, #103244 55%, #164257 100%);
+  border: 1px solid rgba(148, 224, 255, 0.38);
+  box-shadow:
+    0 10px 28px -8px rgba(11, 37, 51, 0.45),
+    inset 0 1px 0 rgba(226, 244, 255, 0.28);
+  color: #f8fcff;
+}
+
+/* 11. Respect prefers-reduced-motion strictly */
+@media (prefers-reduced-motion: reduce) {
+  .frost-particles-canvas {
+    display: none !important;
+  }
+}
+
 

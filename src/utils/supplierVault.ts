@@ -15,11 +15,40 @@ export interface SupplierVaultEntry {
   tax_fee_override_percent?: number | null;
   extra_shipping_cost?: number | null;
   source_platform?: string;
+  // Canonical supplier_vault_costs fields (synced with D1)
+  source_cost?: number | null;
+  shipping_cost?: number | null;
+  tax_percent?: number | null;
+  // Server-computed profit fields returned by D1 API
+  selling_price?: number | null;
+  effective_tax_pct?: number | null;
+  tax_amount?: number | null;
+  total_fees?: number | null;
+  net_profit?: number | null;
+  margin_percent?: number | null;
   updated_at: string;
 }
 
 export interface SupplierVaultSettings {
   globalTaxFeePercent: number;
+}
+
+export interface SupplierVaultCloudLoadResult {
+  ok: boolean;
+  status: number;
+  vault: Record<string, SupplierVaultEntry> | null;
+  settings: SupplierVaultSettings | null;
+  error?: string;
+}
+
+export interface SupplierVaultCloudSaveResult {
+  ok: boolean;
+  status: number;
+  entries?: Record<string, SupplierVaultEntry>;
+  entry?: SupplierVaultEntry;
+  settings?: SupplierVaultSettings;
+  updatedAt?: string;
+  error?: string;
 }
 
 export interface SupplierProfitCalculation {
@@ -186,31 +215,228 @@ export function saveSupplierVault(vault: Record<string, SupplierVaultEntry>): vo
   }
 }
 
-export async function fetchSupplierVaultFromCloud(adminHeaders: Record<string, string>): Promise<Record<string, SupplierVaultEntry> | null> {
-  if (typeof window === 'undefined') return null;
-  try {
-    const res = await fetch('/api/admin/supplier-vault', {
-      headers: { ...adminHeaders, 'Cache-Control': 'no-store' },
-    });
-    if (res.ok) {
-      const data = await res.json() as any;
-      if (data && data.success && data.vault && typeof data.vault === 'object') {
-        saveSupplierVault(data.vault);
-        return data.vault;
-      }
-    }
-  } catch (err) {
-    console.warn('[SupplierVault] Failed to fetch from D1 Cloud:', err);
-  }
-  return null;
+function normalizeCloudEntry(raw: any, fallbackPid?: string): SupplierVaultEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const pid = String(raw.product_id || fallbackPid || '').trim();
+  if (!pid) return null;
+
+  const toNumOrNull = (val: any): number | null => {
+    if (val === null || val === undefined || val === '') return null;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : null;
+  };
+
+  const sourceCost = toNumOrNull('source_cost' in raw ? raw.source_cost : raw.supplier_price);
+  const shippingCost = toNumOrNull('shipping_cost' in raw ? raw.shipping_cost : raw.extra_shipping_cost);
+  const taxPercent = toNumOrNull('tax_percent' in raw ? raw.tax_percent : raw.tax_fee_override_percent);
+
+  return {
+    product_id: pid,
+    source_url: typeof raw.source_url === 'string' ? raw.source_url : '',
+    source_platform: typeof raw.source_platform === 'string' && raw.source_platform ? raw.source_platform : undefined,
+    supplier_price: sourceCost,
+    source_cost: sourceCost,
+    tax_fee_override_percent: taxPercent,
+    tax_percent: taxPercent,
+    extra_shipping_cost: shippingCost,
+    shipping_cost: shippingCost,
+    selling_price: toNumOrNull(raw.selling_price),
+    effective_tax_pct: toNumOrNull(raw.effective_tax_pct),
+    tax_amount: toNumOrNull(raw.tax_amount),
+    total_fees: toNumOrNull(raw.total_fees),
+    net_profit: toNumOrNull(raw.net_profit),
+    margin_percent: toNumOrNull(raw.margin_percent),
+    updated_at: typeof raw.updated_at === 'string' && raw.updated_at ? raw.updated_at : new Date().toISOString(),
+  };
 }
 
-export async function saveSupplierVaultToCloud(vault: Record<string, SupplierVaultEntry>, adminHeaders: Record<string, string>): Promise<boolean> {
+export async function fetchSupplierVaultFromCloud(
+  adminHeaders: Record<string, string>
+): Promise<SupplierVaultCloudLoadResult> {
+  if (typeof window === 'undefined') {
+    return { ok: false, status: 0, vault: null, settings: null, error: 'Browser unavailable' };
+  }
+  try {
+    const res = await fetch('/api/admin/supplier-vault', {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: { ...adminHeaders, 'Cache-Control': 'no-store' },
+    });
+    const data = await res.json().catch(() => ({} as any));
+    if (!res.ok || !data?.success) {
+      return {
+        ok: false,
+        status: res.status,
+        vault: null,
+        settings: null,
+        error: data?.error || (res.status === 403 ? 'Admin authentication required to load Supplier Vault' : `Failed to load Supplier Vault (HTTP ${res.status})`),
+      };
+    }
+
+    const normalizedVault: Record<string, SupplierVaultEntry> = {};
+    if (data.vault && typeof data.vault === 'object') {
+      for (const [key, raw] of Object.entries(data.vault)) {
+        const entry = normalizeCloudEntry(raw, key);
+        if (entry) normalizedVault[entry.product_id] = entry;
+      }
+    }
+
+    let settings: SupplierVaultSettings | null = null;
+    if (data.settings && typeof data.settings === 'object') {
+      const pct = Number(data.settings.globalTaxFeePercent);
+      if (Number.isFinite(pct) && pct >= 0 && pct <= 100) {
+        settings = { globalTaxFeePercent: pct };
+        saveSupplierVaultSettings(settings);
+      }
+    }
+
+    saveSupplierVault(normalizedVault);
+    return { ok: true, status: res.status, vault: normalizedVault, settings };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 0,
+      vault: null,
+      settings: null,
+      error: err?.message || 'Network error while loading Supplier Vault from D1',
+    };
+  }
+}
+
+export async function saveSupplierVaultEntryToCloud(
+  productId: string,
+  patch: Partial<SupplierVaultEntry>,
+  adminHeaders: Record<string, string>
+): Promise<SupplierVaultCloudSaveResult> {
+  if (typeof window === 'undefined') {
+    return { ok: false, status: 0, error: 'Browser unavailable' };
+  }
+  const payload: Record<string, any> = { product_id: productId };
+  if ('source_url' in patch) payload.source_url = patch.source_url ?? '';
+  if ('source_platform' in patch) payload.source_platform = patch.source_platform ?? '';
+  if ('source_cost' in patch || 'supplier_price' in patch) {
+    const val = 'source_cost' in patch ? patch.source_cost : patch.supplier_price;
+    payload.source_cost = val ?? null;
+    payload.supplier_price = val ?? null;
+  }
+  if ('shipping_cost' in patch || 'extra_shipping_cost' in patch) {
+    const val = 'shipping_cost' in patch ? patch.shipping_cost : patch.extra_shipping_cost;
+    payload.shipping_cost = val ?? null;
+    payload.extra_shipping_cost = val ?? null;
+  }
+  if ('tax_percent' in patch || 'tax_fee_override_percent' in patch) {
+    const val = 'tax_percent' in patch ? patch.tax_percent : patch.tax_fee_override_percent;
+    payload.tax_percent = val ?? null;
+    payload.tax_fee_override_percent = val ?? null;
+  }
+
+  try {
+    const res = await fetch('/api/admin/supplier-vault', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: { ...adminHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({} as any));
+    if (!res.ok || !data?.success) {
+      return {
+        ok: false,
+        status: res.status,
+        error: data?.error || (res.status === 403 ? 'Admin authentication required to save' : `Save failed (HTTP ${res.status})`),
+      };
+    }
+
+    const entries: Record<string, SupplierVaultEntry> = {};
+    if (data.entries && typeof data.entries === 'object') {
+      for (const [k, raw] of Object.entries(data.entries)) {
+        const norm = normalizeCloudEntry(raw, k);
+        if (norm) entries[norm.product_id] = norm;
+      }
+    }
+
+    return {
+      ok: true,
+      status: res.status,
+      entries,
+      entry: entries[productId],
+      settings: data.settings,
+      updatedAt: data.updatedAt,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 0,
+      error: err?.message || 'Network error while saving to D1',
+    };
+  }
+}
+
+export async function saveSupplierVaultSettingsToCloud(
+  settings: SupplierVaultSettings,
+  adminHeaders: Record<string, string>
+): Promise<SupplierVaultCloudSaveResult> {
+  if (typeof window === 'undefined') {
+    return { ok: false, status: 0, error: 'Browser unavailable' };
+  }
+  try {
+    const res = await fetch('/api/admin/supplier-vault', {
+      method: 'POST',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: { ...adminHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      body: JSON.stringify({ settings }),
+    });
+    const data = await res.json().catch(() => ({} as any));
+    if (!res.ok || !data?.success) {
+      return {
+        ok: false,
+        status: res.status,
+        error: data?.error || (res.status === 403 ? 'Admin authentication required to save tax setting' : `Save failed (HTTP ${res.status})`),
+      };
+    }
+
+    const entries: Record<string, SupplierVaultEntry> = {};
+    if (data.entries && typeof data.entries === 'object') {
+      for (const [k, raw] of Object.entries(data.entries)) {
+        const norm = normalizeCloudEntry(raw, k);
+        if (norm) entries[norm.product_id] = norm;
+      }
+    }
+
+    if (data.settings) {
+      saveSupplierVaultSettings(data.settings);
+    } else {
+      saveSupplierVaultSettings(settings);
+    }
+
+    return {
+      ok: true,
+      status: res.status,
+      entries,
+      settings: data.settings || settings,
+      updatedAt: data.updatedAt,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      status: 0,
+      error: err?.message || 'Network error while saving global tax setting',
+    };
+  }
+}
+
+export async function saveSupplierVaultToCloud(
+  vault: Record<string, SupplierVaultEntry>,
+  adminHeaders: Record<string, string>
+): Promise<boolean> {
   if (typeof window === 'undefined') return false;
   saveSupplierVault(vault);
   try {
     const res = await fetch('/api/admin/supplier-vault', {
       method: 'POST',
+      credentials: 'include',
       headers: { ...adminHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
       body: JSON.stringify({ vaultEntries: Object.values(vault) }),
     });

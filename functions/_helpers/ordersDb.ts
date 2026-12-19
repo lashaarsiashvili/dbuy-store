@@ -4,24 +4,74 @@
 
 export function getOrderCorsHeaders(request: Request): Record<string, string> {
   const origin = request.headers.get('Origin') || '';
-  const allowedOrigin =
+  const isAllowed =
     origin &&
     (origin.startsWith('https://dbuystore.com') ||
       origin.startsWith('https://www.dbuystore.com') ||
       origin.endsWith('.pages.dev') ||
       origin.endsWith('.run.app') ||
       origin.startsWith('http://localhost') ||
-      origin.startsWith('http://127.0.0.1'))
-      ? origin
-      : 'https://www.dbuystore.com';
+      origin.startsWith('http://127.0.0.1'));
+  const allowedOrigin = isAllowed ? origin : 'https://www.dbuystore.com';
 
   return {
     'Access-Control-Allow-Origin': allowedOrigin,
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Slug, X-Admin-Key',
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Slug, X-Admin-Key, X-Requested-With',
     'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
     Vary: 'Origin',
   };
+}
+
+export function extractSessionTokenCookie(request: Request): string {
+  const cookieHeader = request.headers.get('Cookie') || '';
+  if (!cookieHeader) return '';
+  const pairs = cookieHeader.split(';');
+  for (const part of pairs) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === 'dbuy_session_token') {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return '';
+}
+
+export function buildSessionCookieHeader(token: string, maxAgeSeconds = 60 * 60 * 24 * 30): string {
+  return `dbuy_session_token=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAgeSeconds}`;
+}
+
+export function isTrustedMutationOrigin(request: Request): boolean {
+  const method = request.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+  // Non-cookie headers (custom header / Bearer / Admin slug) already defeat simple cross-site form CSRF
+  if (
+    request.headers.get('Authorization') ||
+    request.headers.get('x-admin-slug') ||
+    request.headers.get('x-admin-key') ||
+    request.headers.get('X-Requested-With')
+  ) {
+    return true;
+  }
+  const origin = request.headers.get('Origin') || '';
+  if (!origin) return true;
+  const host = request.headers.get('X-Forwarded-Host') || request.headers.get('Host') || '';
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    if (host && originHost === host.toLowerCase()) return true;
+  } catch {
+    return false;
+  }
+  return (
+    origin.startsWith('https://dbuystore.com') ||
+    origin.startsWith('https://www.dbuystore.com') ||
+    origin.endsWith('.pages.dev') ||
+    origin.endsWith('.run.app') ||
+    origin.startsWith('http://localhost') ||
+    origin.startsWith('http://127.0.0.1')
+  );
 }
 
 export async function ensureUsersRegistrationColumns(db: any): Promise<void> {
@@ -71,6 +121,10 @@ export async function ensureUsersRegistrationColumns(db: any): Promise<void> {
 }
 
 export async function verifyAdminRequest(request: Request, env: any): Promise<boolean> {
+  if (!isTrustedMutationOrigin(request)) {
+    return false;
+  }
+
   const db = env?.DB;
   const clientSlug = (
     request.headers.get('x-admin-slug') ||
@@ -78,7 +132,7 @@ export async function verifyAdminRequest(request: Request, env: any): Promise<bo
     ''
   ).trim();
   const authHeader = request.headers.get('Authorization') || '';
-  const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim() || extractSessionTokenCookie(request);
 
   if (env?.ADMIN_SECRET_SLUG && clientSlug && clientSlug === String(env.ADMIN_SECRET_SLUG).trim()) {
     return true;

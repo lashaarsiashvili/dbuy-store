@@ -16,7 +16,7 @@ import { PayhipImportModal } from './PayhipImportModal';
 import { ThemeCustomizer } from './ThemeCustomizer';
 import { ProductUrlImporter } from './ProductUrlImporter';
 import { AdminHomepageManager } from './AdminHomepageManager';
-import { SupplierVaultTab } from './SupplierVaultTab';
+import { SupplierVaultTab, type VaultRowSaveState } from './SupplierVaultTab';
 import { AdminPromotionsTab } from './AdminPromotionsTab';
 import { AdminDescriptionsTab } from './AdminDescriptionsTab';
 import { EDIT_PRODUCT_BADGE_OPTIONS, resolveEffectiveProductBadge } from '../utils/promotions';
@@ -24,6 +24,7 @@ import {
   SupplierVaultEntry,
   loadSupplierVault,
   loadSupplierVaultSettings,
+  saveSupplierVault,
   saveSupplierVaultSettings,
   syncProductsToSupplierVault,
   upsertSupplierVaultEntry,
@@ -31,7 +32,8 @@ import {
   getSmartSupplierLink,
   getItemSmartSupplierLink,
   fetchSupplierVaultFromCloud,
-  saveSupplierVaultToCloud,
+  saveSupplierVaultEntryToCloud,
+  saveSupplierVaultSettingsToCloud,
 } from '../utils/supplierVault';
 import {
   ScrapedProductData,
@@ -172,6 +174,13 @@ export const AdminDashboard: React.FC = () => {
     loginUser,
     isAdmin,
     registeredUsers,
+    usersHydrated,
+    usersLoading,
+    usersSaving,
+    usersError,
+    usersLastSyncedAt,
+    refreshRegisteredUsers,
+    saveRegisteredUser,
     deleteRegisteredUser,
     refreshServerStore,
     language,
@@ -220,6 +229,18 @@ export const AdminDashboard: React.FC = () => {
   const [userSearch, setUserSearch] = useState('');
   const [userToDelete, setUserToDelete] = useState<string | null>(null);
   const [copiedEmail, setCopiedEmail] = useState<string | null>(null);
+  const [isUserModalOpen, setIsUserModalOpen] = useState(false);
+  const [editingUserEmail, setEditingUserEmail] = useState<string | null>(null);
+  const [userForm, setUserForm] = useState({
+    name: '',
+    email: '',
+    role: 'customer' as 'customer' | 'admin',
+    city: 'Tbilisi',
+    country: 'Georgia',
+    address: '',
+    phone: '',
+  });
+  const [userFormError, setUserFormError] = useState<string | null>(null);
   const [inspectingUser, setInspectingUser] = useState<any | null>(null);
   const [inspectingUserCart, setInspectingUserCart] = useState<any[]>([]);
   const [inspectingUserWishlist, setInspectingUserWishlist] = useState<any[]>([]);
@@ -255,48 +276,134 @@ export const AdminDashboard: React.FC = () => {
   // Tabs
   const [activeTab, setActiveTab] = useState<'homepage' | 'analytics' | 'products' | 'descriptions' | 'promotions' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault'>('homepage');
 
-  // Supplier Vault & Net Profit Calculator State (Frontend localStorage isolated from D1/R2)
+  // Supplier Vault & Net Profit Calculator State (Authoritative D1 persistence)
   const [supplierVault, setSupplierVault] = useState<Record<string, SupplierVaultEntry>>(() => loadSupplierVault());
   const [globalTaxFeePercent, setGlobalTaxFeePercent] = useState<number>(() => loadSupplierVaultSettings().globalTaxFeePercent);
   const [highlightedVaultProductId, setHighlightedVaultProductId] = useState<string | null>(null);
-
-  useEffect(() => {
-    setSupplierVault((prev) => {
-      const { vault, changed } = syncProductsToSupplierVault(products, prev);
-      return changed ? vault : prev;
-    });
-  }, [products]);
+  const [isVaultHydrating, setIsVaultHydrating] = useState(false);
+  const [isVaultHydrated, setIsVaultHydrated] = useState(false);
+  const [vaultLoadError, setVaultLoadError] = useState<string | null>(null);
+  const [vaultSaveStatus, setVaultSaveStatus] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [vaultSaveError, setVaultSaveError] = useState<string | null>(null);
+  const [vaultLastSavedAt, setVaultLastSavedAt] = useState<string | null>(null);
+  const [vaultRowStatuses, setVaultRowStatuses] = useState<Record<string, VaultRowSaveState>>({});
+  const [vaultRowErrors, setVaultRowErrors] = useState<Record<string, string>>({});
 
   const adminHeaders = useMemo(() => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      'X-Admin-Slug': adminSecretSlug || 'dashboard',
     };
-    const token = typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') : '';
+    if (adminSecretSlug) headers['X-Admin-Slug'] = adminSecretSlug;
+    const token =
+      user?.sessionToken ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') : '');
     if (token) headers['Authorization'] = `Bearer ${token}`;
     return headers;
-  }, [adminSecretSlug]);
+  }, [adminSecretSlug, user?.sessionToken]);
+
+  const hydrateSupplierVaultFromD1 = useCallback(async () => {
+    if (!isAdmin) return;
+    setIsVaultHydrating(true);
+    setVaultLoadError(null);
+    const result = await fetchSupplierVaultFromCloud(adminHeaders);
+    if (result.ok) {
+      if (result.settings && Number.isFinite(result.settings.globalTaxFeePercent)) {
+        setGlobalTaxFeePercent(result.settings.globalTaxFeePercent);
+      }
+      setSupplierVault((prev) => {
+        // Hydrated D1 records always take precedence over local/default shells
+        const merged = { ...prev, ...(result.vault || {}) };
+        saveSupplierVault(merged);
+        return merged;
+      });
+      setIsVaultHydrated(true);
+      setVaultLoadError(null);
+    } else {
+      setVaultLoadError(result.error || 'Failed to load Supplier Vault from D1');
+    }
+    setIsVaultHydrating(false);
+  }, [isAdmin, adminHeaders]);
 
   useEffect(() => {
-    fetchSupplierVaultFromCloud(adminHeaders).then((cloudVault) => {
-      if (cloudVault && Object.keys(cloudVault).length > 0) {
-        setSupplierVault(cloudVault);
-      }
-    });
-  }, [adminSecretSlug]);
+    if (!isAdmin) return;
+    void hydrateSupplierVaultFromD1();
+  }, [isAdmin, hydrateSupplierVaultFromD1]);
 
-  const handleGlobalTaxFeePercentChange = useCallback((pct: number) => {
-    setGlobalTaxFeePercent(pct);
-    saveSupplierVaultSettings({ globalTaxFeePercent: pct });
-  }, []);
-
-  const handleUpdateSupplierVaultEntry = useCallback((productId: string, patch: Partial<SupplierVaultEntry>) => {
+  // Only add in-memory shells for unlinked catalog products AFTER D1 hydration succeeds
+  // (never writes empty/0.00 defaults to D1).
+  useEffect(() => {
+    if (!isVaultHydrated) return;
     setSupplierVault((prev) => {
-      const next = upsertSupplierVaultEntry(productId, patch, prev);
-      saveSupplierVaultToCloud(next, adminHeaders);
-      return next;
+      const { vault, changed } = syncProductsToSupplierVault(products, prev);
+      return changed ? vault : prev;
     });
-  }, [adminHeaders]);
+  }, [products, isVaultHydrated]);
+
+  const handleGlobalTaxFeePercentChange = useCallback(async (pct: number): Promise<boolean> => {
+    const clamped = Math.min(100, Math.max(0, pct));
+    setGlobalTaxFeePercent(clamped);
+    saveSupplierVaultSettings({ globalTaxFeePercent: clamped });
+    setVaultSaveStatus('saving');
+    setVaultSaveError(null);
+
+    const result = await saveSupplierVaultSettingsToCloud({ globalTaxFeePercent: clamped }, adminHeaders);
+    if (result.ok) {
+      if (result.entries && Object.keys(result.entries).length > 0) {
+        setSupplierVault((prev) => {
+          const next = { ...prev, ...result.entries };
+          saveSupplierVault(next);
+          return next;
+        });
+      }
+      setVaultSaveStatus('saved');
+      setVaultLastSavedAt(result.updatedAt || new Date().toISOString());
+      return true;
+    } else {
+      setVaultSaveStatus('error');
+      setVaultSaveError(result.error || 'Failed to save global tax setting to D1');
+      addToast(result.error || 'Failed to save global tax setting to D1', 'error');
+      return false;
+    }
+  }, [adminHeaders, addToast]);
+
+  const handleUpdateSupplierVaultEntry = useCallback(
+    async (productId: string, patch: Partial<SupplierVaultEntry>): Promise<boolean> => {
+      setVaultSaveStatus('saving');
+      setVaultSaveError(null);
+      setVaultRowStatuses((prev) => ({ ...prev, [productId]: 'saving' }));
+      setVaultRowErrors((prev) => {
+        if (!(productId in prev)) return prev;
+        const next = { ...prev };
+        delete next[productId];
+        return next;
+      });
+
+      const result = await saveSupplierVaultEntryToCloud(productId, patch, adminHeaders);
+      if (result.ok) {
+        setSupplierVault((prev) => {
+          const authoritative = result.entry;
+          const next = authoritative
+            ? { ...prev, [productId]: authoritative }
+            : upsertSupplierVaultEntry(productId, patch, prev);
+          saveSupplierVault(next);
+          return next;
+        });
+        setVaultRowStatuses((prev) => ({ ...prev, [productId]: 'saved' }));
+        setVaultSaveStatus('saved');
+        setVaultLastSavedAt(result.updatedAt || new Date().toISOString());
+        return true;
+      } else {
+        const msg = result.error || 'Failed to save to D1';
+        setVaultRowStatuses((prev) => ({ ...prev, [productId]: 'error' }));
+        setVaultRowErrors((prev) => ({ ...prev, [productId]: msg }));
+        setVaultSaveStatus('error');
+        setVaultSaveError(msg);
+        addToast(msg, 'error');
+        return false;
+      }
+    },
+    [adminHeaders, addToast]
+  );
 
   const handleJumpToSupplierVault = useCallback((productId: string) => {
     setHighlightedVaultProductId(productId);
@@ -1367,6 +1474,8 @@ export const AdminDashboard: React.FC = () => {
     logoStyle: LogoOptionId;
     instagramUrl: string;
     instagramVisible: boolean;
+    frostThemeEnabled: boolean;
+    frostParticlesEnabled: boolean;
   }>({
     announcementText: theme?.announcementText || '',
     announcementVisible: theme?.announcementVisible ?? true,
@@ -1379,6 +1488,8 @@ export const AdminDashboard: React.FC = () => {
     logoStyle: (theme?.logoStyle as LogoOptionId) || 'bag-cart',
     instagramUrl: theme?.instagramUrl || 'https://www.instagram.com/dbuy.store/',
     instagramVisible: theme?.instagramVisible ?? true,
+    frostThemeEnabled: theme?.frostThemeEnabled ?? true,
+    frostParticlesEnabled: theme?.frostParticlesEnabled ?? true,
   });
 
   useEffect(() => {
@@ -1395,6 +1506,8 @@ export const AdminDashboard: React.FC = () => {
         logoStyle: (theme.logoStyle as LogoOptionId) || 'bag-cart',
         instagramUrl: theme.instagramUrl || 'https://www.instagram.com/dbuy.store/',
         instagramVisible: theme.instagramVisible ?? true,
+        frostThemeEnabled: theme.frostThemeEnabled ?? true,
+        frostParticlesEnabled: theme.frostParticlesEnabled ?? true,
       });
     }
   }, [theme]);
@@ -2270,17 +2383,11 @@ export const AdminDashboard: React.FC = () => {
             : data.price > 0
             ? data.price
             : null;
-        setSupplierVault((prev) =>
-          upsertSupplierVaultEntry(
-            generatedId,
-            {
-              source_url: data.sourceUrl || '',
-              supplier_price: capturedSupplierPrice,
-              source_platform: detectedPlatform,
-            },
-            prev
-          )
-        );
+        void handleUpdateSupplierVaultEntry(generatedId, {
+          source_url: data.sourceUrl || '',
+          supplier_price: capturedSupplierPrice,
+          source_platform: detectedPlatform,
+        });
         if (importedReviews.length > 0) {
           await reviewService.saveImportedReviews(generatedId, importedReviews, data.title);
         }
@@ -2591,19 +2698,13 @@ export const AdminDashboard: React.FC = () => {
         const savedId = editingProduct ? editingProduct.id : generatedNewId;
         setSingleProductBadge(savedId, prodForm.badge || '');
         if (prodForm.sourceUrl || typeof prodForm.supplierPrice === 'number') {
-          setSupplierVault((prev) =>
-            upsertSupplierVaultEntry(
-              savedId,
-              {
-                ...(prodForm.sourceUrl ? { source_url: prodForm.sourceUrl } : {}),
-                ...(typeof prodForm.supplierPrice === 'number' && Number.isFinite(prodForm.supplierPrice)
-                  ? { supplier_price: prodForm.supplierPrice }
-                  : {}),
-                ...(prodForm.sourcePlatform ? { source_platform: prodForm.sourcePlatform } : {}),
-              },
-              prev
-            )
-          );
+          void handleUpdateSupplierVaultEntry(savedId, {
+            ...(prodForm.sourceUrl ? { source_url: prodForm.sourceUrl } : {}),
+            ...(typeof prodForm.supplierPrice === 'number' && Number.isFinite(prodForm.supplierPrice)
+              ? { supplier_price: prodForm.supplierPrice }
+              : {}),
+            ...(prodForm.sourcePlatform ? { source_platform: prodForm.sourcePlatform } : {}),
+          });
         }
       }
       console.log('[PRODUCT SAVE RESULT]: success =', success);
@@ -3166,7 +3267,7 @@ export const AdminDashboard: React.FC = () => {
             <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-extrabold ${
               activeTab === 'users' ? 'bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-300' : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400'
             }`}>
-              {registeredUsers.length}
+              {usersLoading && !usersHydrated ? '…' : registeredUsers.length}
             </span>
           </button>
 
@@ -4929,6 +5030,80 @@ export const AdminDashboard: React.FC = () => {
               </div>
             </div>
 
+            {/* D1 Persistence Status Banner for Users */}
+            <div
+              className={`rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                usersError
+                  ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200'
+                  : usersLoading || usersSaving
+                  ? 'bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800 text-blue-800 dark:text-blue-200'
+                  : 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-200'
+              }`}
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                {usersError ? (
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                ) : usersLoading || usersSaving ? (
+                  <Loader2 className="w-4 h-4 shrink-0 animate-spin text-blue-600 dark:text-blue-400" />
+                ) : (
+                  <Database className="w-4 h-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                )}
+                <div className="min-w-0">
+                  <span className="font-bold">
+                    {usersError
+                      ? usersError
+                      : usersSaving
+                      ? isKa ? 'ინახება მომხმარებელი D1-ში...' : 'Saving user changes to D1...'
+                      : usersLoading
+                      ? isKa ? 'იტვირთება მომხმარებლები D1-დან...' : 'Loading users from Cloudflare D1...'
+                      : usersHydrated
+                      ? isKa
+                        ? `სინქრონიზებულია Cloudflare D1-თან (${registeredUsers.length} ანგარიში)`
+                        : `Synced with Cloudflare D1 (${registeredUsers.length} accounts — persists across incognito)`
+                      : isKa ? 'D1 სინქრონიზაცია მოსალოდნელია' : 'Waiting for Cloudflare D1 sync'}
+                  </span>
+                  {usersLastSyncedAt && !usersError && (
+                    <span className="ml-2 text-[10px] opacity-75 font-mono">
+                      {new Date(usersLastSyncedAt).toLocaleTimeString()}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void refreshRegisteredUsers(true)}
+                  disabled={usersLoading}
+                  className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-white/80 dark:bg-slate-900/70 border border-current/20 hover:bg-white dark:hover:bg-slate-900 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${usersLoading ? 'animate-spin' : ''}`} />
+                  <span>{isKa ? 'განახლება' : 'Refresh D1'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingUserEmail(null);
+                    setUserFormError(null);
+                    setUserForm({
+                      name: '',
+                      email: '',
+                      role: 'customer',
+                      city: 'Tbilisi',
+                      country: 'Georgia',
+                      address: '',
+                      phone: '',
+                    });
+                    setIsUserModalOpen(true);
+                  }}
+                  className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-blue-600 hover:bg-blue-500 text-white flex items-center gap-1.5 cursor-pointer shadow-xs"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{isKa ? 'დამატება' : 'Add User'}</span>
+                </button>
+              </div>
+            </div>
+
             {/* Registered Users Table Container */}
             <div className="bg-white rounded-3xl border border-slate-200 shadow-xs overflow-hidden">
               {/* Table Action Bar */}
@@ -5152,6 +5327,27 @@ export const AdminDashboard: React.FC = () => {
                                 >
                                   <Eye className="w-3.5 h-3.5" />
                                   <span>{isKa ? 'შემოწმება' : 'Inspect'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingUserEmail(u.email);
+                                    setUserFormError(null);
+                                    setUserForm({
+                                      name: u.name || '',
+                                      email: u.email || '',
+                                      role: isPrimaryAdmin ? 'admin' : 'customer',
+                                      city: u.city || 'Tbilisi',
+                                      country: u.country || 'Georgia',
+                                      address: u.address || '',
+                                      phone: u.phone || '',
+                                    });
+                                    setIsUserModalOpen(true);
+                                  }}
+                                  className="p-1.5 rounded-lg text-slate-400 dark:text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/50 transition-colors cursor-pointer"
+                                  title={isKa ? 'მომხმარებლის რედაქტირება' : 'Edit user in D1'}
+                                >
+                                  <Edit3 className="w-4 h-4" />
                                 </button>
                                 {!isPrimaryAdmin && (
                                   <button
@@ -5977,6 +6173,15 @@ export const AdminDashboard: React.FC = () => {
               setActiveTab('products');
             }}
             isKa={isKa}
+            isHydrating={isVaultHydrating}
+            isHydrated={isVaultHydrated}
+            loadError={vaultLoadError}
+            saveStatus={vaultSaveStatus}
+            saveError={vaultSaveError}
+            lastSavedAt={vaultLastSavedAt}
+            rowStatuses={vaultRowStatuses}
+            rowErrors={vaultRowErrors}
+            onRetryHydrate={() => void hydrateSupplierVaultFromD1()}
           />
         )}
 
@@ -7384,17 +7589,201 @@ export const AdminDashboard: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => {
+                disabled={usersSaving}
+                onClick={async () => {
                   if (userToDelete) {
-                    deleteRegisteredUser(userToDelete);
-                    setUserToDelete(null);
+                    const res = await deleteRegisteredUser(userToDelete);
+                    if (res.success) {
+                      setUserToDelete(null);
+                    }
                   }
                 }}
-                className="px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white font-bold text-xs shadow-md transition-colors cursor-pointer"
+                className="px-5 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white font-bold text-xs shadow-md transition-colors cursor-pointer flex items-center gap-1.5"
               >
-                {isKa ? 'დიახ, წაშლა' : 'Yes, Delete Account'}
+                {usersSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{isKa ? 'დიახ, წაშლა' : 'Yes, Delete Account'}</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add / Edit User Modal (D1 Persisted) */}
+      {isUserModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
+          <div className="absolute inset-0" onClick={() => !usersSaving && setIsUserModalOpen(false)} />
+          <div className="relative bg-white dark:bg-slate-900 rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 dark:border-slate-700 z-10 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400">
+                  <Users className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-black text-slate-900 dark:text-white">
+                    {editingUserEmail
+                      ? (isKa ? 'მომხმარებლის რედაქტირება' : 'Edit User in D1')
+                      : (isKa ? 'ახალი მომხმარებლის დამატება' : 'Add User to D1')}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {isKa ? 'ცვლილებები პირდაპირ ინახება Cloudflare D1-ში' : 'Changes persist directly in Cloudflare D1 across sessions'}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={usersSaving}
+                onClick={() => setIsUserModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const email = userForm.email.trim().toLowerCase();
+                if (!email || !email.includes('@')) {
+                  setUserFormError(isKa ? 'გთხოვთ შეიყვანოთ ვალიდური ელ-ფოსტა.' : 'Please enter a valid email address.');
+                  return;
+                }
+                setUserFormError(null);
+                const result = await saveRegisteredUser({
+                  name: userForm.name.trim() || 'Customer',
+                  email,
+                  role: userForm.role,
+                  city: userForm.city.trim(),
+                  country: userForm.country.trim(),
+                  address: userForm.address.trim(),
+                  phone: userForm.phone.trim(),
+                });
+                if (result.success) {
+                  setIsUserModalOpen(false);
+                } else {
+                  setUserFormError(result.error || 'Failed to save user to D1.');
+                }
+              }}
+              className="space-y-3"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    {isKa ? 'სახელი' : 'Full Name'}
+                  </label>
+                  <input
+                    type="text"
+                    value={userForm.name}
+                    onChange={(e) => setUserForm((p) => ({ ...p, name: e.target.value }))}
+                    placeholder="Customer Name"
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    {isKa ? 'ელ-ფოსტა' : 'Email'}
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    disabled={Boolean(editingUserEmail)}
+                    value={userForm.email}
+                    onChange={(e) => setUserForm((p) => ({ ...p, email: e.target.value }))}
+                    placeholder="customer@example.com"
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden focus:ring-2 focus:ring-blue-500 disabled:opacity-60"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    {isKa ? 'როლი' : 'Role'}
+                  </label>
+                  <select
+                    disabled={userForm.email.toLowerCase().trim() === 'lashaarsiashvili@gmail.com'}
+                    value={userForm.role}
+                    onChange={(e) => setUserForm((p) => ({ ...p, role: e.target.value as 'customer' | 'admin' }))}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden disabled:opacity-60"
+                  >
+                    <option value="customer">Customer</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    {isKa ? 'ქალაქი' : 'City'}
+                  </label>
+                  <input
+                    type="text"
+                    value={userForm.city}
+                    onChange={(e) => setUserForm((p) => ({ ...p, city: e.target.value }))}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    {isKa ? 'ქვეყანა' : 'Country'}
+                  </label>
+                  <input
+                    type="text"
+                    value={userForm.country}
+                    onChange={(e) => setUserForm((p) => ({ ...p, country: e.target.value }))}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    {isKa ? 'ტელეფონი' : 'Phone'}
+                  </label>
+                  <input
+                    type="text"
+                    value={userForm.phone}
+                    onChange={(e) => setUserForm((p) => ({ ...p, phone: e.target.value }))}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
+                    {isKa ? 'მისამართი' : 'Address'}
+                  </label>
+                  <input
+                    type="text"
+                    value={userForm.address}
+                    onChange={(e) => setUserForm((p) => ({ ...p, address: e.target.value }))}
+                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:outline-hidden"
+                  />
+                </div>
+              </div>
+
+              {userFormError && (
+                <div className="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-xs text-rose-700 dark:text-rose-200 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{userFormError}</span>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  disabled={usersSaving}
+                  onClick={() => setIsUserModalOpen(false)}
+                  className="px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold cursor-pointer"
+                >
+                  {isKa ? 'გაუქმება' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={usersSaving}
+                  className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-xs font-bold shadow-md flex items-center gap-1.5 cursor-pointer"
+                >
+                  {usersSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                  <span>{usersSaving ? (isKa ? 'ინახება...' : 'Saving...') : (isKa ? 'D1-ში შენახვა' : 'Save to D1')}</span>
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

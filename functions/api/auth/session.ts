@@ -2,7 +2,11 @@
 // Verifies an active user session token against D1 `user_sessions` and `users`
 // so signed-in Google and email users are recognized as registered accounts on reload.
 
-import { getOrderCorsHeaders, ensureUsersRegistrationColumns } from '../../_helpers/ordersDb';
+import {
+  getOrderCorsHeaders,
+  ensureUsersRegistrationColumns,
+  extractSessionTokenCookie,
+} from '../../_helpers/ordersDb';
 
 export const onRequestOptions = async (context: { request: Request }) => {
   const corsHeaders = getOrderCorsHeaders(context.request);
@@ -14,7 +18,7 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
   const corsHeaders = getOrderCorsHeaders(request);
 
   const authHeader = request.headers.get('Authorization') || '';
-  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const token = authHeader.replace(/^Bearer\s+/i, '').trim() || extractSessionTokenCookie(request);
 
   if (!token) {
     return new Response(JSON.stringify({ success: false, authenticated: false }), {

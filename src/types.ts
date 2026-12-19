@@ -205,6 +205,8 @@ export interface ThemeSettings {
   logoStyle?: LogoOptionId;
   instagramUrl?: string;
   instagramVisible?: boolean;
+  frostThemeEnabled?: boolean;
+  frostParticlesEnabled?: boolean;
 }
 
 export interface BillboardSlide {

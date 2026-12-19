@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useStore } from '../context/StoreContext';
 import { INITIAL_HOMEPAGE_SLIDES, HomepageSlideConfig, HomepageCategoryId } from '../data/initialHomepageConfig';
 import { Truck, ShieldCheck, RefreshCw, ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react';
+import { FrostCornerAccents } from './FrostCornerAccents';
 
 export const Hero: React.FC = () => {
   const {
@@ -244,12 +245,20 @@ export const Hero: React.FC = () => {
         }
       >
         <section
-          className="hero-section relative w-full h-[340px] overflow-hidden select-none text-white flex items-center transition-colors duration-500"
+          className="hero-section glacier-hero-frame relative w-full h-[340px] overflow-hidden select-none text-white flex items-center transition-colors duration-500"
           style={{
             background: getSectionBackground(),
           }}
           aria-label="Storefront Hero Showcase"
         >
+          {/* Delicate corner frost crystals & ice crack accents (outer edges only, shown in glacier mode) */}
+          <FrostCornerAccents
+            variant="dark"
+            size="lg"
+            includeCracks={true}
+            className="glacier-only-element z-20 opacity-75"
+          />
+
           {/* AMBIENT BACKGROUND GLOWS (Matching reference lighting) */}
           {variant === 'everyday' && (
             <div className="absolute inset-0 pointer-events-none overflow-hidden" aria-hidden="true">
