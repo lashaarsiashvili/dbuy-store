@@ -74,6 +74,31 @@ export function isTrustedMutationOrigin(request: Request): boolean {
   );
 }
 
+export const PRIMARY_ADMIN_EMAIL = 'lashaarsiashvili@gmail.com';
+
+export function getAdminEmailAllowlist(env: any): Set<string> {
+  const allowlist = new Set<string>([PRIMARY_ADMIN_EMAIL]);
+  const rawSources = [env?.ADMIN_EMAIL, env?.ADMIN_EMAILS];
+  for (const raw of rawSources) {
+    if (typeof raw === 'string' && raw.trim()) {
+      for (const entry of raw.split(/[,;\s]+/)) {
+        const clean = entry.trim().toLowerCase();
+        if (clean && clean.includes('@')) {
+          allowlist.add(clean);
+        }
+      }
+    }
+  }
+  return allowlist;
+}
+
+export function isAdminEmail(email: unknown, env: any): boolean {
+  if (typeof email !== 'string') return false;
+  const clean = email.trim().toLowerCase();
+  if (!clean) return false;
+  return getAdminEmailAllowlist(env).has(clean);
+}
+
 export async function ensureUsersRegistrationColumns(db: any): Promise<void> {
   if (!db || typeof db.prepare !== 'function') return;
   try {
@@ -98,6 +123,15 @@ export async function ensureUsersRegistrationColumns(db: any): Promise<void> {
         updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
       );
     `);
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS user_sessions (
+        session_token TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        email TEXT NOT NULL,
+        expires_at DATETIME,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      );
+    `);
     const info = await db.prepare('PRAGMA table_info(users)').all().catch(() => ({ results: [] }));
     const cols = new Set<string>();
     if (Array.isArray(info?.results)) {
@@ -108,6 +142,15 @@ export async function ensureUsersRegistrationColumns(db: any): Promise<void> {
       }
     }
     if (cols.size > 0) {
+      if (!cols.has('google_id')) {
+        await db.exec('ALTER TABLE users ADD COLUMN google_id TEXT;').catch(() => {});
+      }
+      if (!cols.has('role')) {
+        await db.exec("ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'customer';").catch(() => {});
+      }
+      if (!cols.has('session_token')) {
+        await db.exec('ALTER TABLE users ADD COLUMN session_token TEXT;').catch(() => {});
+      }
       if (!cols.has('is_registered')) {
         await db.exec('ALTER TABLE users ADD COLUMN is_registered INTEGER DEFAULT 1;').catch(() => {});
       }
@@ -115,18 +158,51 @@ export async function ensureUsersRegistrationColumns(db: any): Promise<void> {
         await db.exec('ALTER TABLE users ADD COLUMN updated_at DATETIME;').catch(() => {});
       }
     }
+
+    const sessInfo = await db.prepare('PRAGMA table_info(user_sessions)').all().catch(() => ({ results: [] }));
+    const sessCols = new Set<string>();
+    if (Array.isArray(sessInfo?.results)) {
+      for (const row of sessInfo.results) {
+        if (row && typeof row.name === 'string') {
+          sessCols.add(row.name.toLowerCase());
+        }
+      }
+    }
+    if (sessCols.size > 0) {
+      if (!sessCols.has('email')) {
+        await db.exec("ALTER TABLE user_sessions ADD COLUMN email TEXT DEFAULT '';").catch(() => {});
+      }
+      if (!sessCols.has('expires_at')) {
+        await db.exec('ALTER TABLE user_sessions ADD COLUMN expires_at DATETIME;').catch(() => {});
+      }
+      if (!sessCols.has('created_at')) {
+        await db.exec('ALTER TABLE user_sessions ADD COLUMN created_at DATETIME;').catch(() => {});
+      }
+    }
   } catch (err) {
     console.warn('[ensureUsersRegistrationColumns warning]:', err);
   }
 }
 
-export async function verifyAdminRequest(request: Request, env: any): Promise<boolean> {
+export interface AdminAuthCheckResult {
+  authorized: boolean;
+  status: 200 | 401 | 403;
+  reason: string;
+  adminEmail?: string;
+}
+
+function isNonDefaultAdminSlug(slug: string): boolean {
+  const lower = slug.trim().toLowerCase();
+  return Boolean(lower && lower !== 'dashboard' && lower !== 'admin' && lower !== 'administrator');
+}
+
+export async function verifyAdminRequestDetailed(request: Request, env: any): Promise<AdminAuthCheckResult> {
   if (!isTrustedMutationOrigin(request)) {
-    return false;
+    return { authorized: false, status: 403, reason: 'Untrusted request origin' };
   }
 
   const db = env?.DB;
-  const clientSlug = (
+  const headerSlug = (
     request.headers.get('x-admin-slug') ||
     request.headers.get('x-admin-key') ||
     ''
@@ -135,57 +211,72 @@ export async function verifyAdminRequest(request: Request, env: any): Promise<bo
   const headerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
   const cookieToken = extractSessionTokenCookie(request);
   const candidateTokens = Array.from(new Set([headerToken, cookieToken].filter(Boolean)));
+  const candidateSlugs = Array.from(new Set([headerSlug, headerToken].filter(Boolean)));
 
-  if (env?.ADMIN_SECRET_SLUG && clientSlug && clientSlug === String(env.ADMIN_SECRET_SLUG).trim()) {
-    return true;
+  const validSlugsLower = new Set<string>();
+  if (typeof env?.ADMIN_SECRET_SLUG === 'string' && env.ADMIN_SECRET_SLUG.trim()) {
+    for (const part of env.ADMIN_SECRET_SLUG.split(',')) {
+      const cleaned = part.trim();
+      if (isNonDefaultAdminSlug(cleaned)) {
+        validSlugsLower.add(cleaned.toLowerCase());
+      }
+    }
+  }
+
+  let sawNonAdminSession = false;
+
+  if (db && typeof db.prepare === 'function') {
+    try {
+      const kvRow: any = await db
+        .prepare("SELECT value FROM store_kv WHERE key = 'adminSecretSlug'")
+        .first()
+        .catch(() => null);
+      const storedSlug = kvRow?.value ? String(kvRow.value).trim() : '';
+      if (isNonDefaultAdminSlug(storedSlug)) {
+        validSlugsLower.add(storedSlug.toLowerCase());
+      }
+    } catch {}
+  }
+
+  if (candidateSlugs.some((slug) => validSlugsLower.has(slug.toLowerCase()))) {
+    return { authorized: true, status: 200, reason: 'Verified via admin secret slug' };
   }
 
   if (db && typeof db.prepare === 'function') {
     try {
-      if (clientSlug) {
-        const kvRow: any = await db
-          .prepare("SELECT value FROM store_kv WHERE key = 'adminSecretSlug'")
-          .first()
-          .catch(() => null);
-        const storedSlug = kvRow?.value ? String(kvRow.value).trim() : '';
-        if (storedSlug && clientSlug === storedSlug) {
-          return true;
-        }
-      }
-
       for (const bearerToken of candidateTokens) {
         const sessionRow: any = await db
           .prepare(
-            `SELECT u.role, u.email
+            `SELECT s.email AS session_email, u.role AS user_role, u.email AS user_email
              FROM user_sessions s
-             JOIN users u ON u.id = s.user_id
+             LEFT JOIN users u ON u.id = s.user_id OR lower(u.email) = lower(s.email)
              WHERE s.session_token = ?
-               AND (s.expires_at IS NULL OR s.expires_at > CURRENT_TIMESTAMP)
+               AND (s.expires_at IS NULL OR datetime(s.expires_at) > datetime('now'))
              LIMIT 1`
           )
           .bind(bearerToken)
           .first()
           .catch(() => null);
 
-        if (
-          sessionRow &&
-          (String(sessionRow.role).toLowerCase() === 'admin' ||
-            String(sessionRow.email).toLowerCase() === 'lashaarsiashvili@gmail.com')
-        ) {
-          return true;
+        if (sessionRow) {
+          const resolvedEmail = String(sessionRow.user_email || sessionRow.session_email || '').trim().toLowerCase();
+          if (String(sessionRow.user_role || '').toLowerCase() === 'admin' || isAdminEmail(resolvedEmail, env)) {
+            return { authorized: true, status: 200, reason: 'Verified via active session', adminEmail: resolvedEmail };
+          }
+          sawNonAdminSession = true;
         }
 
         const directUser: any = await db
-          .prepare("SELECT role, email FROM users WHERE session_token = ? LIMIT 1")
+          .prepare('SELECT role, email FROM users WHERE session_token = ? LIMIT 1')
           .bind(bearerToken)
           .first()
           .catch(() => null);
-        if (
-          directUser &&
-          (String(directUser.role).toLowerCase() === 'admin' ||
-            String(directUser.email).toLowerCase() === 'lashaarsiashvili@gmail.com')
-        ) {
-          return true;
+        if (directUser) {
+          const resolvedEmail = String(directUser.email || '').trim().toLowerCase();
+          if (String(directUser.role || '').toLowerCase() === 'admin' || isAdminEmail(resolvedEmail, env)) {
+            return { authorized: true, status: 200, reason: 'Verified via user session token', adminEmail: resolvedEmail };
+          }
+          sawNonAdminSession = true;
         }
 
         // Fallback: check store_kv registered_users for matching admin sessionToken
@@ -198,14 +289,12 @@ export async function verifyAdminRequest(request: Request, env: any): Promise<bo
             const parsedUsers = JSON.parse(kvUsersRow.value);
             if (parsedUsers && typeof parsedUsers === 'object') {
               for (const u of Object.values(parsedUsers) as any[]) {
-                if (
-                  u &&
-                  u.sessionToken &&
-                  String(u.sessionToken) === bearerToken &&
-                  (String(u.role || '').toLowerCase() === 'admin' ||
-                    String(u.email || '').toLowerCase() === 'lashaarsiashvili@gmail.com')
-                ) {
-                  return true;
+                if (u && u.sessionToken && String(u.sessionToken) === bearerToken) {
+                  const resolvedEmail = String(u.email || '').trim().toLowerCase();
+                  if (String(u.role || '').toLowerCase() === 'admin' || isAdminEmail(resolvedEmail, env)) {
+                    return { authorized: true, status: 200, reason: 'Verified via registered admin session', adminEmail: resolvedEmail };
+                  }
+                  sawNonAdminSession = true;
                 }
               }
             }
@@ -217,7 +306,32 @@ export async function verifyAdminRequest(request: Request, env: any): Promise<bo
     }
   }
 
-  return false;
+  if (sawNonAdminSession) {
+    return {
+      authorized: false,
+      status: 403,
+      reason: 'Signed-in account does not have admin privileges',
+    };
+  }
+
+  if (candidateTokens.length === 0 && !headerSlug) {
+    return {
+      authorized: false,
+      status: 401,
+      reason: 'Admin session missing — please sign in with your admin Google account',
+    };
+  }
+
+  return {
+    authorized: false,
+    status: 401,
+    reason: 'Admin session expired or unrecognized — please refresh session or re-sign in',
+  };
+}
+
+export async function verifyAdminRequest(request: Request, env: any): Promise<boolean> {
+  const res = await verifyAdminRequestDetailed(request, env);
+  return res.authorized;
 }
 
 export async function getOrdersTableColumns(db: any): Promise<Set<string>> {

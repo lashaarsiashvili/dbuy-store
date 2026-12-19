@@ -10,6 +10,11 @@ export interface GeneratedAdCopy {
   descriptionKa: string;
   featuresEn: string[];
   featuresKa: string[];
+  youtubeTags?: string;
+  socialHashtags?: string;
+  modelUsed?: string;
+  grounded?: boolean;
+  photoCountUsed?: number;
   customSlug: string;
   badge?: string;
 }
@@ -21,6 +26,8 @@ export interface GenerateAdCopyParams {
   price?: number;
   images?: string[];
   imageTitles?: string[];
+  specs?: string[];
+  existingDescription?: string;
   tone?: 'high-converting' | 'tech' | 'luxury';
   language?: 'en' | 'ka' | 'both';
 }
@@ -252,10 +259,10 @@ export function generateSmartOfflineAdCopy(params: GenerateAdCopyParams): Genera
  * Tries server-side Gemini API first, falling back to smart offline copywriter if necessary.
  */
 export async function generateProductAdCopy(params: GenerateAdCopyParams): Promise<GeneratedAdCopy> {
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 12000);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 42000);
 
+  try {
     const response = await fetch('/api/generate-product-copy', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -264,36 +271,45 @@ export async function generateProductAdCopy(params: GenerateAdCopyParams): Promi
         titleKa: params.titleKa,
         category: params.category,
         price: params.price,
-        images: params.images?.slice(0, 3),
+        images: Array.isArray(params.images) ? params.images.slice(0, 5) : [],
         imageTitles: params.imageTitles,
-        tone: params.tone || 'high-converting',
-        language: params.language || 'both',
+        specs: Array.isArray(params.specs) ? params.specs : [],
+        existingDescription: params.existingDescription || '',
+        tone: params.tone || 'luxury',
+        language: params.language || 'en',
       }),
       signal: controller.signal,
     });
 
-    clearTimeout(timeoutId);
+    const json: any = await response.json().catch(() => null);
 
-    if (response.ok) {
-      const json: any = await response.json();
-      if (json && json.success && json.data) {
-        const d = json.data;
-        return {
-          titleEn: d.titleEn || params.title || '',
-          titleKa: d.titleKa || params.titleKa || '',
-          descriptionEn: d.descriptionEn || '',
-          descriptionKa: d.descriptionKa || '',
-          featuresEn: Array.isArray(d.featuresEn) && d.featuresEn.length > 0 ? d.featuresEn : [],
-          featuresKa: Array.isArray(d.featuresKa) && d.featuresKa.length > 0 ? d.featuresKa : [],
-          customSlug: d.customSlug ? cleanSlug(d.customSlug) : cleanSlug(params.title || ''),
-          badge: d.badge || 'Hot Deal',
-        };
-      }
+    if (!response.ok || !json?.success || !json?.data) {
+      const errMsg = json?.error || `Luxury copy generation failed (${response.status})`;
+      throw new Error(errMsg);
     }
-  } catch (err) {
-    console.warn('Backend ad copy generation error, using smart offline copywriter:', err);
-  }
 
-  // Fallback to intelligent rule-based copywriter
-  return generateSmartOfflineAdCopy(params);
+    const d = json.data;
+    return {
+      titleEn: d.titleEn || params.title || '',
+      titleKa: d.titleKa || params.titleKa || '',
+      descriptionEn: d.descriptionEn || '',
+      descriptionKa: d.descriptionKa || '',
+      featuresEn: Array.isArray(d.featuresEn) ? d.featuresEn : [],
+      featuresKa: Array.isArray(d.featuresKa) ? d.featuresKa : [],
+      youtubeTags: typeof d.youtubeTags === 'string' ? d.youtubeTags : '',
+      socialHashtags: typeof d.socialHashtags === 'string' ? d.socialHashtags : '',
+      modelUsed: typeof d.modelUsed === 'string' ? d.modelUsed : undefined,
+      grounded: typeof d.grounded === 'boolean' ? d.grounded : undefined,
+      photoCountUsed: typeof d.photoCountUsed === 'number' ? d.photoCountUsed : undefined,
+      customSlug: d.customSlug ? cleanSlug(d.customSlug) : cleanSlug(params.title || ''),
+      badge: d.badge || '',
+    };
+  } catch (err: any) {
+    if (err?.name === 'AbortError') {
+      throw new Error('Luxury copy generation timed out. Please try again.');
+    }
+    throw err instanceof Error ? err : new Error(String(err || 'Generation failed'));
+  } finally {
+    clearTimeout(timeoutId);
+  }
 }

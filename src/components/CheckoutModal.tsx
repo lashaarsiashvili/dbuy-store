@@ -23,6 +23,7 @@ import {
   resolveCountryCode,
   summarizeCartDeliveryRange,
 } from "../utils/deliveryEstimate";
+import { calculateCartTotals } from "../utils/promotions";
 
 const OfficialGooglePayMark = ({ height = 36 }: { height?: number }) => (
   <div
@@ -78,7 +79,6 @@ export const CheckoutModal: React.FC = () => {
     isCheckoutOpen,
     setIsCheckoutOpen,
     cart,
-    cartSubtotalUSD,
     promoCode,
     promoDiscountPercent,
     formatPrice,
@@ -92,6 +92,7 @@ export const CheckoutModal: React.FC = () => {
     convertPrice,
     visitorCountryCode,
     visitorCountryName,
+    promotionConfig,
   } = useStore();
 
   const isGPayAvailable = isGooglePayAvailable();
@@ -167,14 +168,13 @@ export const CheckoutModal: React.FC = () => {
 
   if (!isCheckoutOpen) return null;
 
-  const discountAmountUSD = (cartSubtotalUSD * promoDiscountPercent) / 100;
-  const isFreeShipping = cartSubtotalUSD >= 50 || promoCode === "FREESHIP";
-  const shippingAmountUSD = isFreeShipping ? 0 : 5.99;
-  const taxAmountUSD = (cartSubtotalUSD - discountAmountUSD) * 0.05;
-  const totalAmountUSD = Math.max(
-    0,
-    cartSubtotalUSD - discountAmountUSD + shippingAmountUSD + taxAmountUSD,
-  );
+  const cartTotals = calculateCartTotals(cart, promoCode, promoDiscountPercent, promotionConfig);
+  const discountAmountUSD = cartTotals.discount;
+  const isFreeShipping = cartTotals.shipping === 0;
+  const shippingAmountUSD = cartTotals.shipping;
+  const taxAmountUSD = cartTotals.tax;
+  const totalAmountUSD = cartTotals.total;
+  const cartSubtotalUSD = cartTotals.subtotal;
 
   const handleStep1Submit = (e: React.FormEvent) => {
     e.preventDefault();

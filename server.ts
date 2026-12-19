@@ -155,6 +155,12 @@ try {
   console.error('Error creating uploads directory:', err);
 }
 
+function safeWriteFileSync(filePath: string, content: string): void {
+  const tmpPath = `${filePath}.tmp.${Date.now()}`;
+  fs.writeFileSync(tmpPath, content, 'utf-8');
+  fs.renameSync(tmpPath, filePath);
+}
+
 function writeImageToBothDirs(filename: string, buffer: Buffer): void {
   const filePath1 = path.join(UPLOADS_DIR, filename);
   const filePath2 = path.join(PUBLIC_UPLOADS_DIR, filename);
@@ -384,7 +390,7 @@ function initStoreDatabase(): StoreDatabase {
       }
     }
   } catch (err) {
-    console.error('Error reading CODE_BACKUP_FILE:', err);
+    console.warn('[BACKUP] Warning reading CODE_BACKUP_FILE, falling back to database or defaults:', err);
   }
 
   let products: any[] = [];
@@ -461,7 +467,7 @@ function initStoreDatabase(): StoreDatabase {
     if (!fs.existsSync(DB_DIR)) {
       fs.mkdirSync(DB_DIR, { recursive: true });
     }
-    fs.writeFileSync(DB_FILE, JSON.stringify(initialDb, null, 2), 'utf-8');
+    safeWriteFileSync(DB_FILE, JSON.stringify(initialDb, null, 2));
   } catch (writeErr) {
     console.error('Error writing initial store database:', writeErr);
   }
@@ -1138,8 +1144,8 @@ async function syncFromRedisOnStartup(): Promise<void> {
 
         try {
           if (!fs.existsSync(DB_DIR)) fs.mkdirSync(DB_DIR, { recursive: true });
-          fs.writeFileSync(DB_FILE, JSON.stringify(storeDb, null, 2), 'utf-8');
-          fs.writeFileSync(CODE_BACKUP_FILE, JSON.stringify(storeDb, null, 2), 'utf-8');
+          safeWriteFileSync(DB_FILE, JSON.stringify(storeDb, null, 2));
+          safeWriteFileSync(CODE_BACKUP_FILE, JSON.stringify(storeDb, null, 2));
         } catch {}
       }
     }
@@ -1168,13 +1174,13 @@ function saveStoreDatabase(): void {
     if (!fs.existsSync(DB_DIR)) {
       fs.mkdirSync(DB_DIR, { recursive: true });
     }
-    fs.writeFileSync(DB_FILE, serialized, 'utf-8');
+    safeWriteFileSync(DB_FILE, serialized);
 
     const backupDir = path.dirname(CODE_BACKUP_FILE);
     if (!fs.existsSync(backupDir)) {
       fs.mkdirSync(backupDir, { recursive: true });
     }
-    fs.writeFileSync(CODE_BACKUP_FILE, serialized, 'utf-8');
+    safeWriteFileSync(CODE_BACKUP_FILE, serialized);
   } catch (fsErr: any) {
     console.warn('[DISK] Local filesystem is read-only or unavailable. Skipping disk save.', fsErr?.message || fsErr);
   }
@@ -1868,8 +1874,7 @@ const handleCloudflareAnalyticsProxy = async (req: express.Request, res: express
       });
 
     const activeServerSessions = Array.from(liveActiveSessions.values()).filter(s => s.lastSeen > Date.now() - 90 * 1000);
-    const cfLiveCount = Math.max(liveVisitors.length, 1);
-    const liveNow = Math.max(activeServerSessions.length, cfLiveCount, 1);
+    const liveNow = Math.max(activeServerSessions.length, liveVisitors.length);
 
     const totalProductViews = (storeDb.products || []).reduce((sum, p) => sum + (p.views || 0), 0);
     const totalCartAdds = Object.values(serverAnalytics.cart_data || {}).reduce((sum: number, c: any) => sum + Number(c || 0), 0);
@@ -1952,165 +1957,297 @@ function getGeminiClient(): GoogleGenAI | null {
 
 app.post('/api/generate-product-copy', async (req, res) => {
   try {
-    const { title, titleKa, category, price, images, imageTitles, tone } = req.body;
-    const rawTitle = (title || titleKa || (Array.isArray(imageTitles) ? imageTitles[0] : '') || 'Smart Living Essential').trim();
+    const body = req.body || {};
+    const rawTitle = String(body.title || body.titleKa || '').trim();
+    const category = String(body.category || 'Electronics').trim();
+    const price = typeof body.price === 'number' ? body.price : Number(body.price) || undefined;
+    const rawImages: string[] = Array.isArray(body.images)
+      ? body.images.filter((u: unknown): u is string => typeof u === 'string' && u.trim().length > 0).slice(0, 5)
+      : [];
+    const specs: string[] = Array.isArray(body.specs) ? body.specs : [];
+    const existingDescription = typeof body.existingDescription === 'string' ? body.existingDescription : '';
 
-    const ai = getGeminiClient();
-    if (ai) {
+    if (!rawTitle && rawImages.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Provide a product title or at least one product image.',
+      });
+    }
+
+    const rawKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.VITE_GEMINI_API_KEY || '';
+    const apiKey = rawKey && rawKey !== 'MY_GEMINI_API_KEY' ? rawKey.trim() : '';
+    if (!apiKey) {
+      return res.status(500).json({
+        success: false,
+        error: 'Gemini API key is not configured on the server.',
+      });
+    }
+
+    const ALLOWED_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+    type LuxuryImagePart = {
+      type: 'image';
+      mime_type: 'image/jpeg' | 'image/png' | 'image/webp' | 'image/gif';
+      data: string;
+    };
+
+    const resolveLocalUploadFile = (relUrl: string): LuxuryImagePart | null => {
       try {
-        const contents: any[] = [];
-
-        if (Array.isArray(images)) {
-          for (const img of images.slice(0, 3)) {
-            if (typeof img === 'string') {
-              if (img.startsWith('data:image/')) {
-                const match = img.match(/^data:(image\/[a-zA-Z+]+);base64,(.+)$/);
-                if (match) {
-                  contents.push({
-                    inlineData: {
-                      mimeType: match[1],
-                      data: match[2],
-                    },
-                  });
-                }
-              } else if (img.startsWith('http://') || img.startsWith('https://')) {
-                try {
-                  const imgRes = await fetch(img, { signal: AbortSignal.timeout(3500) });
-                  if (imgRes.ok) {
-                    const contentType = imgRes.headers.get('content-type') || 'image/jpeg';
-                    const arrayBuffer = await imgRes.arrayBuffer();
-                    const base64 = Buffer.from(arrayBuffer).toString('base64');
-                    contents.push({
-                      inlineData: {
-                        mimeType: contentType.split(';')[0],
-                        data: base64,
-                      },
-                    });
-                  }
-                } catch (fetchErr) {
-                  console.warn('Could not fetch remote image for Gemini visual inspection:', fetchErr);
-                }
-              }
+        const cleanRel = relUrl.replace(/^\/+/, '').split('?')[0];
+        const candidates = [
+          path.resolve(process.cwd(), 'data', cleanRel),
+          path.resolve(process.cwd(), 'public', cleanRel),
+          path.resolve(process.cwd(), cleanRel),
+        ];
+        for (const candidate of candidates) {
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+            const ext = path.extname(candidate).toLowerCase();
+            const mimeType =
+              ext === '.png'
+                ? 'image/png'
+                : ext === '.webp'
+                ? 'image/webp'
+                : ext === '.gif'
+                ? 'image/gif'
+                : 'image/jpeg';
+            const buf = fs.readFileSync(candidate);
+            if (buf.byteLength > 256 && buf.byteLength <= 3_500_000) {
+              return { type: 'image', mime_type: mimeType, data: buf.toString('base64') };
             }
           }
         }
+      } catch {
+        // Ignore missing local file
+      }
+      return null;
+    };
 
-        const promptText = `You are an elite, award-winning e-commerce product copywriter for DBUY Store (Smart Commerce).
-Your task is to craft an irresistibly magnetic, highly persuasive, and extremely concise product description, key features, and titles directly based on the uploaded product photos, image titles/filenames, and the product title.
+    const fetchedParts = await Promise.all(
+      rawImages.map(async (img): Promise<LuxuryImagePart | null> => {
+        const trimmed = img.trim();
+        if (trimmed.startsWith('data:image/')) {
+          const match = trimmed.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/);
+          if (match?.[1] && match[2]) {
+            const normMime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+            if (ALLOWED_MIMES.has(normMime)) {
+              return { type: 'image', mime_type: normMime as LuxuryImagePart['mime_type'], data: match[2] };
+            }
+          }
+          return null;
+        }
+        if (trimmed.startsWith('/uploads/') || trimmed.startsWith('uploads/')) {
+          const localPart = resolveLocalUploadFile(trimmed.startsWith('/') ? trimmed : `/${trimmed}`);
+          if (localPart) return localPart;
+        }
+        const resolvedUrl = trimmed.startsWith('/')
+          ? `http://127.0.0.1:${PORT}${trimmed}`
+          : trimmed;
+        if (!/^https?:\/\//i.test(resolvedUrl)) return null;
+        try {
+          const imgRes = await fetch(resolvedUrl, {
+            signal: AbortSignal.timeout(4500),
+            headers: {
+              'User-Agent': 'Mozilla/5.0 (compatible; DBUYStore/1.0)',
+              Accept: 'image/webp,image/png,image/jpeg,image/gif,*/*;q=0.8',
+            },
+          });
+          if (!imgRes.ok) return null;
+          const rawCt = (imgRes.headers.get('content-type') || 'image/jpeg').split(';')[0].trim().toLowerCase();
+          const mimeType = rawCt === 'image/jpg' ? 'image/jpeg' : rawCt;
+          if (!ALLOWED_MIMES.has(mimeType)) return null;
+          const buf = await imgRes.arrayBuffer();
+          if (!buf || buf.byteLength < 256 || buf.byteLength > 3_500_000) return null;
+          return {
+            type: 'image',
+            mime_type: mimeType as LuxuryImagePart['mime_type'],
+            data: Buffer.from(buf).toString('base64'),
+          };
+        } catch {
+          return null;
+        }
+      })
+    );
 
-Input Details:
-- Image Titles / File Names: "${Array.isArray(imageTitles) && imageTitles.length > 0 ? imageTitles.join(', ') : 'None'}"
-- English Title: "${title || ''}"
-- Georgian Title: "${titleKa || ''}"
-- Category: "${category || 'tech'}"
-- Price: "$${price || ''}"
-- Tone: "${tone || 'high-converting'}"
+    const imageParts = fetchedParts.filter((p): p is LuxuryImagePart => p !== null);
 
-Return ONLY a valid JSON object matching this schema:
-{
-  "titleEn": "sleek English title",
-  "titleKa": "sleek Georgian title",
-  "descriptionEn": "2-3 punchy sentences",
-  "descriptionKa": "2-3 punchy Georgian sentences",
-  "featuresEn": ["bullet 1", "bullet 2", "bullet 3", "bullet 4"],
-  "featuresKa": ["bullet 1", "bullet 2", "bullet 3", "bullet 4"],
-  "customSlug": "clean-slug",
-  "badge": "Short Badge"
-}`;
+    const BANNED_LUXURY_BOILERPLATE =
+      /experience the perfect harmony|engineered to perfection|elevates? your (?:daily|everyday) routine|designed for (?:those who refuse to compromise|discerning shoppers)|seamless blend of style and functionality/i;
 
-        contents.push({ text: promptText });
+    const specsList = specs
+      .filter((s) => typeof s === 'string' && s.trim() && !/^(?:source|origin):/i.test(s.trim()))
+      .slice(0, 12);
 
-        const response = await ai.models.generateContent({
-          model: 'gemini-2.5-flash',
-          contents,
-          config: {
-            responseMimeType: 'application/json',
-          },
+    const safeDescRef = existingDescription.trim()
+      ? expressContainsNonEnglishScript(existingDescription)
+        ? `[Reference specs translated for factual context only — write 100% in English]: ${existingDescription.trim().slice(0, 1500)}`
+        : existingDescription.trim().slice(0, 1500)
+      : '(None provided)';
+
+    const systemInstruction = `You are the senior editorial copywriter and viral search strategist for DBUY Store — a luxury tech & lifestyle boutique.
+
+CRITICAL NON-NEGOTIABLE RULES:
+1. ENGLISH ONLY: Write 100% in fluent, refined American/Global English. NEVER output Georgian (ა-ჰ), Cyrillic, Arabic, CJK, or any non-English characters.
+2. STRICT GROUNDING: Ground EVERY sentence, specification, and feature strictly in:
+   (a) The exact Product Title provided,
+   (b) Live Google Search web research verifying real specifications, materials, battery, compatibility, and dimensions for this exact model, and
+   (c) Direct visual inspection of the attached product photos (materials, finish, ports, controls, display, accessories).
+3. ZERO GENERIC BOILERPLATE: NEVER write generic templates such as "Experience the perfect harmony...", "Engineered to perfection...", "Elevates your daily routine...", or "Designed for discerning shoppers...". NEVER invent features belonging to another product category.
+4. EDITORIAL DESCRIPTION FORMAT: Refined luxury-store prose — tactile, architectural, informative, confident — MAXIMUM 10 lines total (2–3 tight editorial paragraphs or concise lines, zero walls of text, no title repetition at the start, no SKU/shipping boilerplate).
+5. FOUR KEY FEATURES (1–4): Output exactly 4 lines, each a crisp single-line spec/hook (32 to 68 characters max, no multi-sentence explanations) so each fits cleanly on one line without clipping.
+6. STRICT DELIMITED OUTPUT: Return ONLY the four exact delimited blocks requested below.`;
+
+    const promptText = `Inspect the ${imageParts.length} attached product image(s), use Google Search to verify exact real-world specs for this product, and write grounded luxury editorial copy.
+
+Exact Product Title (verbatim, never modify): ${rawTitle || 'Identified Product from Photos'}
+Category: ${category}
+${price ? `Retail Price: $${price}` : ''}
+${specsList.length > 0 ? `Existing Specs:\n- ${specsList.join('\n- ')}` : ''}
+Reference Context: ${safeDescRef}
+
+Return strictly these four blocks in ENGLISH ONLY:
+
+===DESCRIPTION_START===
+Write refined, luxury editorial product copy strictly grounded in this product's verified specs and visual finish. Maximum 10 lines total (concise paragraphs, zero generic filler, zero title repetition at the start).
+===DESCRIPTION_END===
+
+===FEATURES_START===
+1. Short single-line grounded spec or luxury hook (max 68 chars)
+2. Short single-line grounded spec or material finish (max 68 chars)
+3. Short single-line grounded performance or connectivity fact (max 68 chars)
+4. Short single-line grounded usability or design advantage (max 68 chars)
+===FEATURES_END===
+
+===YOUTUBE_TAGS_START===
+Provide 14 to 18 high-intent YouTube SEO & Shorts tags on one comma-separated line specific to this exact item, including #Shorts.
+===YOUTUBE_TAGS_END===
+
+===SOCIAL_HASHTAGS_START===
+Provide 14 to 18 TikTok, Instagram Reels, and Facebook hashtags on one space-separated line (each starting with #) tailored to this exact item.
+===SOCIAL_HASHTAGS_END===`;
+
+    const inputBlocks: any[] = [...imageParts, { type: 'text', text: promptText }];
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { timeout: 22000, headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const attempts: Array<{ model: string; useSearch: boolean }> = [
+      { model: 'gemini-4-hydrogen', useSearch: true },
+      { model: 'gemini-helium', useSearch: true },
+      { model: 'gemini-4-hydrogen', useSearch: false },
+      { model: 'gemini-helium', useSearch: false },
+    ];
+
+    let lastStatus = 502;
+    let lastError = 'Grounded copy generation failed.';
+
+    for (const attempt of attempts) {
+      try {
+        const interaction: any = await ai.interactions.create({
+          model: attempt.model,
+          system_instruction: systemInstruction,
+          input: inputBlocks,
+          ...(attempt.useSearch ? { tools: [{ type: 'google_search' }] } : {}),
+          store: false,
         });
 
-        if (response && response.text) {
-          try {
-            const parsed = JSON.parse(response.text);
-            if (parsed) {
-              parsed.customSlug = generateCleanSlug(parsed.customSlug || parsed.titleEn || rawTitle) || generateCleanSlug(rawTitle);
-            }
-            return res.json({ success: true, data: parsed });
-          } catch (jsonErr) {
-            console.warn('Could not parse Gemini JSON response, falling back:', jsonErr);
-          }
+        const rawText = extractExpressInteractionText(interaction);
+        if (!rawText) {
+          lastStatus = 502;
+          lastError = `Empty response from ${attempt.model}`;
+          continue;
         }
-      } catch (geminiErr) {
-        console.warn('Gemini API call failed or timed out, using fallback copywriter:', geminiErr);
+
+        const rawDesc = extractExpressSection(rawText, '===DESCRIPTION_START===', '===DESCRIPTION_END===');
+        const rawFeat = extractExpressSection(rawText, '===FEATURES_START===', '===FEATURES_END===');
+        const rawYt = extractExpressSection(rawText, '===YOUTUBE_TAGS_START===', '===YOUTUBE_TAGS_END===');
+        const rawSocial = extractExpressSection(rawText, '===SOCIAL_HASHTAGS_START===', '===SOCIAL_HASHTAGS_END===');
+
+        const descLines = rawDesc
+          .replace(/\r\n/g, '\n')
+          .split('\n')
+          .map((l: string) => l.trim())
+          .filter(Boolean);
+        const descriptionEn =
+          descLines.length <= 10
+            ? descLines.join('\n\n').split('\n').slice(0, 10).join('\n')
+            : descLines.slice(0, 10).join('\n');
+
+        const featuresEn = rawFeat
+          .replace(/\r\n/g, '\n')
+          .split('\n')
+          .map((line: string) =>
+            line
+              .replace(/^\s*(?:\d+[.):-]\s*|[-*•]+\s*)/, '')
+              .replace(/^["'`]+|["'`]+$/g, '')
+              .replace(/\s+/g, ' ')
+              .trim()
+          )
+          .filter((line: string) => line.length >= 6)
+          .slice(0, 4)
+          .map((item: string) => {
+            if (item.length <= 82) return item;
+            const sliced = item.slice(0, 79);
+            const lastSpace = sliced.lastIndexOf(' ');
+            return (lastSpace > 40 ? sliced.slice(0, lastSpace) : sliced).trim();
+          });
+
+        const youtubeTags = normalizeExpressYouTubeTags(rawYt, rawTitle, category);
+        const socialHashtags = normalizeExpressSocialHashtags(rawSocial);
+
+        if (!descriptionEn || featuresEn.length < 4 || !youtubeTags || !socialHashtags) {
+          lastStatus = 502;
+          lastError = 'Model output missed required grounded copy sections.';
+          continue;
+        }
+
+        if (
+          expressContainsNonEnglishScript(descriptionEn) ||
+          featuresEn.some((f: string) => expressContainsNonEnglishScript(f)) ||
+          expressContainsNonEnglishScript(youtubeTags)
+        ) {
+          lastStatus = 422;
+          lastError = 'Rejected non-English output; English only is required.';
+          continue;
+        }
+
+        if (
+          BANNED_LUXURY_BOILERPLATE.test(descriptionEn) ||
+          featuresEn.some((f: string) => BANNED_LUXURY_BOILERPLATE.test(f))
+        ) {
+          lastStatus = 422;
+          lastError = 'Rejected generic boilerplate phrasing; retrying grounded synthesis.';
+          continue;
+        }
+
+        return res.json({
+          success: true,
+          data: {
+            titleEn: rawTitle,
+            descriptionEn,
+            featuresEn,
+            youtubeTags,
+            socialHashtags,
+            customSlug: generateCleanSlug(rawTitle),
+            modelUsed: attempt.model,
+            grounded: attempt.useSearch,
+            photoCountUsed: imageParts.length,
+          },
+        });
+      } catch (err: any) {
+        const diag = extractExpressGeminiDiagnostic(err);
+        lastStatus = diag.status;
+        lastError = diag.message;
       }
     }
 
-    const cleanSlug = generateCleanSlug(rawTitle);
-
-    const lower = (rawTitle + ' ' + (Array.isArray(imageTitles) ? imageTitles.join(' ') : '')).toLowerCase();
-
-    let descEn = `Engineered to perfection, the ${rawTitle} seamlessly blends cutting-edge functionality with an ultra-sleek, modern design. Designed for those who refuse to compromise on quality, it elevates your everyday routine with effortless convenience and unmatched durability. Experience the difference from day one.`;
-    let descKa = `სრულყოფილებამდე დახვეწილი ${titleKa || rawTitle} აერთიანებს მოწინავე ტექნოლოგიას, ულტრა-თანამედროვე დიზაინსა და საიმედოობას. შექმნილია მათთვის, ვინც აფასებს მაქსიმალურ კომფორტსა და პრემიუმ ხარისხს. ეს მოდელი თქვენს ყოველდღიურობას სრულიად ახალ დონეზე აიყვანს.`;
-
-    let fEn = [
-      '⭐ Premium Build Quality — Precision-crafted from top-tier materials for lasting durability',
-      '✨ Sleek Ergonomic Profile — Thoughtfully engineered for maximum everyday comfort',
-      '🚀 Instant Seamless Performance — Responsive, intuitive, and effortlessly dependable',
-      '🛡️ DBUY Official Guarantee — Fast dispatch, secure checkout, and full customer support',
-    ];
-    let fKa = [
-      '⭐ პრემიუმ ხარისხის მასალები — საიმედო კონსტრუქცია და გამძლეობა ხანგრძლივი გამოყენებისთვის',
-      '✨ დახვეწილი ერგონომიული დიზაინი — მაქსიმალური კომფორტი და ესთეტიკური იერი',
-      '🚀 უმაღლესი წარმადობა — ინტუიციური, სწრაფი და სტაბილური მუშაობა ყოველდღიურად',
-      '🛡️ DBUY-ის ოფიციალური გარანტია — სწრაფი მიწოდება და საიმედო მომხმარებელთა მხარდაჭერა',
-    ];
-
-    if (lower.includes('cam') || lower.includes('dash') || lower.includes('video') || lower.includes('recorder')) {
-      descEn = `Capture every moment on the road in crystal-clear high definition with the ${rawTitle}. Featuring ultra-wide viewing angles, night vision capability, and instant loop recording, it provides the ultimate peace of mind and protection on every journey.`;
-      descKa = `დააფიქსირეთ გზის თითოეული დეტალი კრისტალურად სუფთა მაღალი გარჩევადობით ${titleKa || rawTitle}-ით. ფართო ხედვის კუთხე, ღამის ხედვის რეჟიმი და უწყვეტი ჩაწერა თქვენს მგზავრობას ხდის მაქსიმალურად მშვიდსა და უსაფრთხოს.`;
-      fEn = [
-        '📷 Crystal-Clear HD Resolution — Sharp visual fidelity capturing license plates and road signs',
-        '🌙 Enhanced Night Vision — Clear detail recording even in low-light environments',
-        '🔄 Seamless Loop Recording — Automatically overwrites old footage without missing a second',
-        '🚗 Smart G-Sensor Protection — Locks emergency collision clips from being erased',
-      ];
-      fKa = [
-        '📷 კრისტალურად სუფთა HD გარჩევადობა — მკაფიო დეტალიზაცია და ნომრების იოლად გარჩევა',
-        '🌙 ღამის ხედვის რეჟიმი — სრულფასოვანი ჩაწერა დაბალი განათების პირობებშიც კი',
-        '🔄 უწყვეტი ციკლური ჩაწერა — ავტომატური განახლება მეხსიერების შეფერხების გარეშე',
-        '🚗 ჭკვიანი G-სენსორი — საგანგებო მომენტების ავტომატური დაცვა და შენახვა',
-      ];
-    } else if (lower.includes('headphone') || lower.includes('earbuds') || lower.includes('audio') || lower.includes('sound')) {
-      descEn = `Immerse yourself in rich, studio-grade acoustics with the ${rawTitle}. Engineered with custom-tuned acoustic drivers, deep resonant bass, and active isolation, it brings your favorite playlists and podcasts to life with sensational clarity and all-day battery endurance.`;
-      descKa = `ჩაიძირეთ ცოცხალ, სტუდიური ჟღერადობის სამყაროში ${titleKa || rawTitle}-ით. სპეციალურად დახვეწილი დრაივერები, ღრმა ბასები და ერგონომიული კომფორტი თქვენს საყვარელ მუსიკას განსაკუთრებულ ემოციას სძენს მთელი დღის განმავლობაში.`;
-      fEn = [
-        '🎵 Studio-Grade Acoustic Drivers — Rich, dynamic audio with deep bass and sparkling highs',
-        '🔋 Extended All-Day Battery — Long-lasting listening with rapid USB-C fast recharging',
-        '🎧 Cloud-Soft Ergonomic Ear Cushions — Featherlight comfort for endless listening sessions',
-        '🎙️ HD Voice Call Isolation — Crystal-clear microphone clarity for seamless phone calls',
-      ];
-      fKa = [
-        '🎵 სტუდიური აკუსტიკა — ღრმა ბასები, სუფთა მაღალი სიხშირეები და დინამიური ჟღერადობა',
-        '🔋 მთელი დღის ავტონომია — ხანგრძლივი მუშაობა და სწრაფი USB-C დატენვა',
-        '🎧 ულტრა-რბილი ერგონომიული ბალიშები — შეუდარებელი კომფორტი ხანგრძლივი ტარებისას',
-        '🎙️ ხმაურისგან იზოლირებული მიკროფონი — იდეალურად სუფთა ხმა სატელეფონო საუბრისას',
-      ];
-    }
-
-    const fallbackData = {
-      titleEn: rawTitle,
-      titleKa: titleKa || rawTitle,
-      descriptionEn: descEn,
-      descriptionKa: descKa,
-      featuresEn: fEn,
-      featuresKa: fKa,
-      customSlug: cleanSlug || 'smart-living-product',
-      badge: 'Hot Deal',
-    };
-
-    return res.json({ success: true, data: fallbackData });
+    return res.status(lastStatus >= 400 ? lastStatus : 502).json({
+      success: false,
+      error: lastError,
+    });
   } catch (err: any) {
     console.error('Error generating product copy:', err);
-    res.status(500).json({ success: false, error: err?.message || 'Generation failed' });
+    return res.status(500).json({ success: false, error: err?.message || 'Generation failed' });
   }
 });
 
@@ -7338,9 +7475,13 @@ app.get('/api/auth/session', (req, res) => {
     const email = String(matchedUser.email).trim().toLowerCase();
     const provider = matchedUser.provider || matchedUser.authProvider || (matchedUser.googleId ? 'google' : 'email');
 
+    const isAdminUser = email === 'lashaarsiashvili@gmail.com' || matchedUser.role === 'admin';
+
     res.json({
       success: true,
       authenticated: true,
+      isAdmin: isAdminUser,
+      sessionToken: token,
       user: {
         id: matchedUser.id || matchedUser.userId || `usr_${email.replace(/[^a-z0-9]/gi, '_')}`,
         userId: matchedUser.userId || matchedUser.id || `usr_${email.replace(/[^a-z0-9]/gi, '_')}`,
@@ -7348,10 +7489,11 @@ app.get('/api/auth/session', (req, res) => {
         email,
         name: matchedUser.name || 'Customer',
         picture: matchedUser.picture || undefined,
-        role: email === 'lashaarsiashvili@gmail.com' || matchedUser.role === 'admin' ? 'admin' : 'customer',
+        role: isAdminUser ? 'admin' : 'customer',
         provider,
         authProvider: provider,
         isRegistered: matchedUser.isRegistered !== false,
+        sessionToken: token,
         country: matchedUser.country || 'Georgia',
         city: matchedUser.city || 'Tbilisi',
         zip: matchedUser.zip || '',
@@ -11652,6 +11794,111 @@ app.all('/api/*', (req, res) => {
     success: false,
     error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
   });
+});
+
+// Homepage Collages API & AI Generator
+app.get('/api/collages', (req, res) => {
+  if (!Array.isArray((storeDb as any).homepageCollages)) {
+    (storeDb as any).homepageCollages = [];
+  }
+  res.json({ success: true, collages: (storeDb as any).homepageCollages });
+});
+
+app.post('/api/collages', (req, res) => {
+  try {
+    if (!Array.isArray((storeDb as any).homepageCollages)) {
+      (storeDb as any).homepageCollages = [];
+    }
+    const newCollage = req.body;
+    if (newCollage && newCollage.id) {
+      if (newCollage.isActive || newCollage.is_active) {
+        (storeDb as any).homepageCollages.forEach((c: any) => {
+          c.isActive = false;
+          c.is_active = false;
+        });
+      }
+      const idx = (storeDb as any).homepageCollages.findIndex((c: any) => c.id === newCollage.id);
+      if (idx >= 0) {
+        (storeDb as any).homepageCollages[idx] = newCollage;
+      } else {
+        (storeDb as any).homepageCollages.unshift(newCollage);
+      }
+      saveStoreDatabase();
+    }
+    res.json({ success: true, collages: (storeDb as any).homepageCollages });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to save collage' });
+  }
+});
+
+app.post('/api/collages/activate', (req, res) => {
+  try {
+    if (!Array.isArray((storeDb as any).homepageCollages)) {
+      (storeDb as any).homepageCollages = [];
+    }
+    const { id } = req.body;
+    (storeDb as any).homepageCollages.forEach((c: any) => {
+      const active = c.id === id;
+      c.isActive = active;
+      c.is_active = active;
+    });
+    saveStoreDatabase();
+    res.json({ success: true, collages: (storeDb as any).homepageCollages });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to activate collage' });
+  }
+});
+
+app.post('/api/collages/delete', (req, res) => {
+  try {
+    if (!Array.isArray((storeDb as any).homepageCollages)) {
+      (storeDb as any).homepageCollages = [];
+    }
+    const { id } = req.body;
+    (storeDb as any).homepageCollages = (storeDb as any).homepageCollages.filter((c: any) => c.id !== id);
+    saveStoreDatabase();
+    res.json({ success: true, collages: (storeDb as any).homepageCollages });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to delete collage' });
+  }
+});
+
+app.post('/api/ai/generate-collage', async (req, res) => {
+  try {
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(500).json({ success: false, error: 'Gemini AI client not configured' });
+    }
+    const { layoutStyle, campaignGoal, selectedProducts } = req.body;
+
+    const prompt = `Generate engaging, strictly English, non-seasonal promotional e-commerce marketing copy for a Mega Deals & Special Offers collage section.
+Layout Style: ${layoutStyle || '5-Column Mega Deals'}
+Campaign Theme/Goal: ${campaignGoal || 'Lowest prices of the year'}
+Selected Products: ${JSON.stringify(selectedProducts || [])}
+
+Provide strict JSON output with:
+- heroTitle (string, compelling promotional headline)
+- heroSubtitle (string, concise subheadline)
+- promoTitle (string, discount or promo code copy)
+- cards (array of 4 objects with cardTitle, cardSubtitle, badgeText, ctaText)`;
+
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      input: prompt,
+      system_instruction: 'You are an expert e-commerce copywriter. Return clean JSON matching the requested structure.',
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+      },
+      store: false,
+    });
+
+    const text = interaction.output_text?.trim() || '{}';
+    const parsed = JSON.parse(text);
+    res.json({ success: true, generated: parsed });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'AI generation failed' });
+  }
 });
 
 // Serve frontend with Vite in development or static dist in production

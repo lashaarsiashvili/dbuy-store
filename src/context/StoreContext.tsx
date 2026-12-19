@@ -68,6 +68,7 @@ import {
   loadPromotionConfig,
   savePromotionConfigToStorage,
   isPromotionalSaleBadge,
+  calculateCartTotals,
 } from '../utils/promotions';
 import {
   CANONICAL_ORIGIN,
@@ -291,6 +292,7 @@ interface StoreContextType {
   copyAdminUrl: () => void;
   loginUser: (email: string, name?: string, password?: string) => boolean;
   loginWithGoogleProfile: (profile: any) => Promise<{ isComplete: boolean; user?: User | null }> | { isComplete: boolean; user?: User | null };
+  refreshAuthSession: () => Promise<boolean>;
   demoLogin: () => void;
   logoutUser: () => void;
   registerUser: (userData: {
@@ -873,22 +875,52 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       addToast(language === 'ka' ? 'URL slug უნდა შეიცავდეს მინიმუმ 5 სიმბოლოს' : 'URL slug must be at least 5 characters', 'warning');
       return false;
     }
+    const previousSlug = adminSecretSlug || getStoredSecretSlug();
     setAdminSecretSlug(sanitized);
     localStorage.setItem('dbuy_admin_secret_slug', sanitized);
     if (currentPage === 'admin' && typeof window !== 'undefined') {
       window.history.replaceState({ page: 'admin' }, '', `/${sanitized}`);
     }
+    const token =
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') : '') ||
+      loadSession()?.sessionToken ||
+      '';
+    fetch('/api/store/sync', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(previousSlug ? { 'X-Admin-Slug': previousSlug } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ adminSecretSlug: sanitized }),
+    }).catch(() => {});
     addToast(language === 'ka' ? '🔐 საიდუმლო ადმინ URL წარმატებით განახლდა!' : '🔐 Secret Admin URL updated successfully!', 'success');
     return true;
   };
 
   const generateRandomAdminSlug = (): string => {
+    const previousSlug = adminSecretSlug || getStoredSecretSlug();
     const generated = generateCryptoSecretSlug();
     setAdminSecretSlug(generated);
     localStorage.setItem('dbuy_admin_secret_slug', generated);
     if (currentPage === 'admin' && typeof window !== 'undefined') {
       window.history.replaceState({ page: 'admin' }, '', `/${generated}`);
     }
+    const token =
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') : '') ||
+      loadSession()?.sessionToken ||
+      '';
+    fetch('/api/store/sync', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(previousSlug ? { 'X-Admin-Slug': previousSlug } : {}),
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ adminSecretSlug: generated }),
+    }).catch(() => {});
     addToast(language === 'ka' ? '🎲 ახალი კრიპტოგრაფიული საიდუმლო ადმინ URL გენერირდა!' : '🎲 New high-entropy secret Admin URL generated!', 'success');
     return generated;
   };
@@ -1459,28 +1491,27 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Updates ONLY a single product's fields (without bulk-overwriting other catalog records)
   const patchProduct = async (productId: string, patch: Partial<Product>): Promise<boolean> => {
-    let mergedProduct: Product | null = null;
+    const existingProd = products.find((p) => String(p.id) === String(productId));
+    if (!existingProd) return false;
+
+    const mergedMeta =
+      patch.metadata && typeof patch.metadata === 'object'
+        ? { ...(existingProd.metadata && typeof existingProd.metadata === 'object' ? existingProd.metadata : {}), ...patch.metadata }
+        : existingProd.metadata;
+
+    const mergedProduct = normalizeProductArrays({
+      ...existingProd,
+      ...patch,
+      ...(mergedMeta !== undefined ? { metadata: mergedMeta } : {}),
+    });
+
     setProducts((prev) => {
-      const next = prev.map((p) => {
-        if (String(p.id) !== String(productId)) return p;
-        const nextMeta =
-          patch.metadata && typeof patch.metadata === 'object'
-            ? { ...(p.metadata && typeof p.metadata === 'object' ? p.metadata : {}), ...patch.metadata }
-            : p.metadata;
-        mergedProduct = normalizeProductArrays({
-          ...p,
-          ...patch,
-          ...(nextMeta !== undefined ? { metadata: nextMeta } : {}),
-        });
-        return mergedProduct;
-      });
+      const next = prev.map((p) => (String(p.id) === String(productId) ? mergedProduct : p));
       try {
         localStorage.setItem('dbuy_products', JSON.stringify(next));
       } catch {}
       return next;
     });
-
-    if (!mergedProduct) return false;
 
     try {
       await fetch('/api/products', {
@@ -1559,6 +1590,82 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [user, setUser] = useState<User>(() => loadSession() || defaultUser);
 
   const isAdmin = user.isLoggedIn && (user.role === 'admin' || user.email?.toLowerCase().trim() === 'lashaarsiashvili@gmail.com');
+
+  const refreshAuthSession = async (): Promise<boolean> => {
+    try {
+      const candidateToken =
+        user?.sessionToken ||
+        (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') : '') ||
+        loadSession()?.sessionToken ||
+        '';
+      const res = await fetch('/api/auth/session', {
+        method: 'GET',
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          'Cache-Control': 'no-store',
+          ...(candidateToken ? { Authorization: `Bearer ${candidateToken}` } : {}),
+        },
+      });
+      const data = await res.json().catch(() => ({} as any));
+      if (!res.ok || !data?.authenticated || !data?.user?.email) {
+        return false;
+      }
+
+      const resolvedToken =
+        (typeof data.sessionToken === 'string' && data.sessionToken.trim()) ||
+        (typeof data.user?.sessionToken === 'string' && data.user.sessionToken.trim()) ||
+        candidateToken;
+
+      if (resolvedToken && typeof localStorage !== 'undefined') {
+        try {
+          localStorage.setItem('dbuy_session_token', resolvedToken);
+        } catch {}
+      }
+
+      const resolvedRole: 'customer' | 'admin' =
+        data.user.role === 'admin' ||
+        data.isAdmin === true ||
+        String(data.user.email).toLowerCase().trim() === 'lashaarsiashvili@gmail.com'
+          ? 'admin'
+          : 'customer';
+
+      setUser((prev) => {
+        const nextUser: User = {
+          ...prev,
+          id: data.user.id || prev.id,
+          userId: data.user.userId || data.user.id || prev.userId,
+          googleId: data.user.googleId || prev.googleId,
+          email: String(data.user.email).toLowerCase().trim(),
+          name: data.user.name || prev.name || 'User',
+          picture: data.user.picture || prev.picture,
+          isLoggedIn: true,
+          role: resolvedRole,
+          provider: data.user.provider || prev.provider,
+          authProvider: data.user.authProvider || prev.authProvider,
+          sessionToken: resolvedToken || prev.sessionToken,
+        };
+        saveSession(nextUser);
+        return nextUser;
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  useEffect(() => {
+    if (user?.sessionToken && typeof localStorage !== 'undefined') {
+      try {
+        if (!localStorage.getItem('dbuy_session_token')) {
+          localStorage.setItem('dbuy_session_token', user.sessionToken);
+        }
+      } catch {}
+    }
+    if (user?.isLoggedIn || currentPage === 'admin') {
+      void refreshAuthSession();
+    }
+  }, []);
 
   const [cart, setCart] = useState<CartItem[]>(() => {
     try {
@@ -1828,6 +1935,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       user?: any;
       profile?: any;
       isNewUser?: boolean;
+      skipRegisterUserSync?: boolean;
     }
   ) => {
     const cleanEmail = email.toLowerCase().trim();
@@ -1852,22 +1960,25 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       lastLoginAt: new Date().toISOString(),
     });
 
-    // Sync registered user to backend D1 database
-    fetch('/api/store/register-user', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        id: resolvedUserId,
-        userId: resolvedUserId,
-        googleId: extraData?.googleId || extraData?.user?.googleId,
-        email: cleanEmail,
-        name,
-        provider: authProvider,
-        authProvider,
-        picture: extraData?.picture || extraData?.user?.picture,
-        sessionToken: resolvedSessionToken,
-      })
-    }).catch(() => {});
+    // Sync registered user to backend D1 database when not already persisted by /api/auth/google
+    if (!extraData?.skipRegisterUserSync) {
+      fetch('/api/store/register-user', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: resolvedUserId,
+          userId: resolvedUserId,
+          googleId: extraData?.googleId || extraData?.user?.googleId,
+          email: cleanEmail,
+          name,
+          provider: authProvider,
+          authProvider,
+          picture: extraData?.picture || extraData?.user?.picture,
+          sessionToken: resolvedSessionToken,
+        })
+      }).catch(() => {});
+    }
 
     const newUser: User = { 
       id: resolvedUserId,
@@ -2015,6 +2126,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         user: profile.user,
         profile: profile.profile,
         isNewUser: profile.isNewUser,
+        skipRegisterUserSync: true,
       });
       return { isComplete: true, user: loadSession() };
     }
@@ -2047,6 +2159,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             user: data.user,
             profile: data.profile,
             isNewUser: data.isNewUser,
+            skipRegisterUserSync: true,
           });
           return { isComplete: true, user: loadSession() };
         }
@@ -2069,6 +2182,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const logoutUser = () => {
     setUser(defaultUser);
     clearSession();
+    try {
+      localStorage.removeItem('dbuy_session_token');
+    } catch (e) {}
     // Strictly isolate data: reset in-memory cart and wishlist to prevent cross-account leakage
     setCart([]);
     setWishlist([]);
@@ -2214,14 +2330,34 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const applyPromoCode = (code: string): boolean => {
-    if (code.toUpperCase() === 'SAVE20') {
-      setPromoCode('SAVE20');
-      setPromoDiscountPercent(20);
-      addToast('Promo SAVE20 applied!', 'success');
+    const cleanCode = (code || '').trim().toUpperCase();
+    let targetPercent = 0;
+    if (cleanCode === 'SAVE20') targetPercent = 20;
+    else if (cleanCode === 'DBUY10') targetPercent = 10;
+    else if (cleanCode === 'FREESHIP') {
+      setPromoCode('FREESHIP');
+      setPromoDiscountPercent(0);
+      addToast('Free shipping promo applied!', 'success');
       return true;
+    } else {
+      addToast('Invalid promo code', 'warning');
+      return false;
     }
-    addToast('Invalid promo code', 'warning');
-    return false;
+
+    const totals = calculateCartTotals(cart, cleanCode, targetPercent, promotionConfig);
+    if (!totals.promoValidOnCart) {
+      addToast(totals.promoNotice || 'This promo code is not valid on already discounted items.', 'warning');
+      return false;
+    }
+
+    setPromoCode(cleanCode);
+    setPromoDiscountPercent(targetPercent);
+    if (totals.promoNotice) {
+      addToast(totals.promoNotice, 'success');
+    } else {
+      addToast(`Promo ${cleanCode} applied!`, 'success');
+    }
+    return true;
   };
 
   const clearPromoCode = () => {
@@ -2271,11 +2407,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const wishlistCount = wishlist.length;
 
   const placeOrder = (orderDetails: any): Order => {
-    const subtotal = cartSubtotalUSD;
-    const discount = (subtotal * promoDiscountPercent) / 100;
-    const shipping = subtotal > 50 || promoCode === 'FREESHIP' ? 0 : 5.99;
-    const tax = subtotal > 0 ? (subtotal - discount) * 0.05 : 0;
-    const total = Math.max(0, subtotal - discount + shipping + tax);
+    const totals = calculateCartTotals(cart, promoCode, promoDiscountPercent, promotionConfig);
+    const subtotal = totals.subtotal;
+    const discount = totals.discount;
+    const shipping = totals.shipping;
+    const tax = totals.tax;
+    const total = totals.total;
 
     const userEmail = (orderDetails.email || user.email || 'customer@dbuystore.com').toLowerCase().trim();
     const defaultTxnId = `GPAY-TXN-${Date.now()}-${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
@@ -3193,7 +3330,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         deleteBillboard, resetBillboards, setBillboardIntervalSeconds,
         user, adminPassword, adminSecretSlug, updateAdminSecretSlug,
         generateRandomAdminSlug, getAdminUrl, copyAdminUrl,
-        loginUser, loginWithGoogleProfile, demoLogin, logoutUser,
+        loginUser, loginWithGoogleProfile, refreshAuthSession, demoLogin, logoutUser,
         registerUser, changeAdminPassword, changeUserPassword, resetUserPassword,
         isAdmin, registeredUsers, usersHydrated, usersLoading, usersSaving, usersError, usersLastSyncedAt,
         refreshRegisteredUsers, saveRegisteredUser, deleteRegisteredUser,

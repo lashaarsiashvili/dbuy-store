@@ -594,6 +594,18 @@ export const onRequest: PagesFunction<any> = async (context) => {
           specs: Array.isArray(product.specs)
             ? JSON.stringify(product.specs)
             : (typeof product.specs === 'string' ? product.specs : '[]'),
+          features: Array.isArray(product.features)
+            ? JSON.stringify(product.features)
+            : (typeof product.features === 'string' ? product.features : '[]'),
+          features_en: Array.isArray(product.features_en)
+            ? JSON.stringify(product.features_en)
+            : (typeof product.features_en === 'string' ? product.features_en : '[]'),
+          features_ka: Array.isArray(product.features_ka)
+            ? JSON.stringify(product.features_ka)
+            : (typeof product.features_ka === 'string' ? product.features_ka : '[]'),
+          videos: Array.isArray(product.videos)
+            ? JSON.stringify(product.videos)
+            : (typeof product.videos === 'string' ? product.videos : '[]'),
           image: primaryImg,
           imageurl: primaryImg,
           image_url: primaryImg,
@@ -697,6 +709,10 @@ export const onRequest: PagesFunction<any> = async (context) => {
           image: primaryImg,
           images: imagesArr,
           variants: variantsArr,
+          ...(Array.isArray(product.features) ? { features: product.features } : {}),
+          ...(Array.isArray(product.features_en) ? { features_en: product.features_en } : {}),
+          ...(Array.isArray(product.features_ka) ? { features_ka: product.features_ka } : {}),
+          ...(Array.isArray(product.videos) ? { videos: product.videos } : {}),
           ...(product.sourcePlatform ? { sourcePlatform: product.sourcePlatform } : {}),
           ...(product.productOrigin ? { productOrigin: product.productOrigin } : {}),
           ...(product.sourceUrl ? { sourceUrl: product.sourceUrl } : {}),

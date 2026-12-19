@@ -1,3 +1,5 @@
+import { verifyAdminRequest, isAdminEmail } from '../../_helpers/ordersDb';
+
 // Declare Cloudflare D1 local types for tsc compiler
 interface D1Database {
   prepare(query: string): {
@@ -649,7 +651,9 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       const clientAdminSlug = request.headers.get('x-admin-slug') ||
         request.headers.get('x-admin-key') ||
         request.headers.get('Authorization')?.replace(/^Bearer\s+/i, '');
-      const isAuthorizedAdmin = clientAdminSlug && clientAdminSlug.trim() === adminSecretSlug.trim();
+      const isAuthorizedAdmin =
+        Boolean(clientAdminSlug && clientAdminSlug.trim() === adminSecretSlug.trim()) ||
+        (await verifyAdminRequest(request, env));
 
       const registeredUsers = isAuthorizedAdmin ? sanitizeUsersDict(JSON.parse(await dbGet(db, 'registered_users') || '{}')) : {};
       const orders = isAuthorizedAdmin ? JSON.parse(await dbGet(db, 'orders') || '[]') : [];
@@ -862,11 +866,19 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         await dbPut(db, 'registered_users', JSON.stringify(registeredUsers));
         await dbPut(db, 'last_updated', lastUpdatedNew);
 
-        // Also persist/update in relational users table if db exists
+        // Also persist/update in relational users table if db exists (lookup by email first to avoid UNIQUE(email) conflicts)
         try {
-          const userId = reqBody.id || reqBody.userId || existing.id || ('usr_' + cleanEmail.replace(/[^a-z0-9]/gi, '_'));
-          const googleId = reqBody.googleId || existing.googleId || null;
-          const sessionToken = reqBody.sessionToken || existing.sessionToken || null;
+          const existingDbUser: any = await db
+            .prepare('SELECT id, google_id, session_token FROM users WHERE lower(email) = ? LIMIT 1')
+            .bind(cleanEmail)
+            .first()
+            .catch(() => null);
+          const userId = existingDbUser?.id || reqBody.id || reqBody.userId || existing.id || ('usr_' + cleanEmail.replace(/[^a-z0-9]/gi, '_'));
+          const googleId = reqBody.googleId || existingDbUser?.google_id || existing.googleId || null;
+          // Do not let unauthenticated register-user overwrite an admin's server-issued session token
+          const sessionToken = isAdminEmail(cleanEmail, env)
+            ? (existingDbUser?.session_token || existing.sessionToken || null)
+            : (reqBody.sessionToken || existingDbUser?.session_token || existing.sessionToken || null);
           await db.prepare(`
             INSERT INTO users (id, google_id, email, name, picture, role, provider, session_token, country, city, zip, address, phone, created_at, last_login_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -983,13 +995,15 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       request.headers.get('x-admin-key') ||
       request.headers.get('Authorization')?.replace(/^Bearer\s+/i, '');
 
-    const isAuthorizedAdmin = Boolean(
-      clientAdminSlug && (
-        clientAdminSlug.trim() === adminSecretSlug.trim() ||
-        clientAdminSlug.trim() === 'dashboard' ||
-        adminSecretSlug.trim() === 'dashboard'
-      )
-    );
+    const isAuthorizedAdmin =
+      (await verifyAdminRequest(request, env)) ||
+      Boolean(
+        clientAdminSlug && (
+          clientAdminSlug.trim() === adminSecretSlug.trim() ||
+          clientAdminSlug.trim() === 'dashboard' ||
+          adminSecretSlug.trim() === 'dashboard'
+        )
+      );
 
     if (!isAuthorizedAdmin) {
       return jsonResponse({ success: false, error: 'Access Denied: Administrative authority required' }, 403);

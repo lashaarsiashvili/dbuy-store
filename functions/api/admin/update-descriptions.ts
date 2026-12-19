@@ -1,5 +1,5 @@
 import { GoogleGenAI } from '@google/genai';
-import { verifyAdminRequest, getOrderCorsHeaders } from '../../_helpers/ordersDb';
+import { verifyAdminRequestDetailed, getOrderCorsHeaders } from '../../_helpers/ordersDb';
 
 export const onRequestOptions = async (context: { request: Request }) => {
   const corsHeaders = getOrderCorsHeaders(context.request);
@@ -471,16 +471,20 @@ export const onRequestPost = async (context: { request: Request; env: any }) => 
   const { request, env } = context;
   const corsHeaders = getOrderCorsHeaders(request);
 
-  const isAdmin = await verifyAdminRequest(request, env);
-  if (!isAdmin) {
+  const authCheck = await verifyAdminRequestDetailed(request, env);
+  if (!authCheck.authorized) {
     return jsonResponse(
       {
         success: false,
-        status: 403,
-        error: 'Unauthorized: Admin access required (sign in with admin Google account or verify admin slug)',
+        status: authCheck.status,
+        code: authCheck.status === 401 ? 'AUTH_SESSION_EXPIRED' : 'ADMIN_FORBIDDEN',
+        error:
+          authCheck.status === 401
+            ? `${authCheck.reason} (sign in with admin Google account or verify admin slug)`
+            : 'Unauthorized: Admin access required (sign in with admin Google account or verify admin slug)',
       },
       corsHeaders,
-      403
+      authCheck.status
     );
   }
 

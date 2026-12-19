@@ -289,3 +289,88 @@ export const isProductOnSale = (
   const discount = getProductDiscountPercent(product);
   return Boolean(product.isDeal || product.hasDiscount || discount > 0);
 };
+
+export const isItemDiscounted = (
+  product: {
+    price?: number;
+    origPrice?: number;
+    originalPrice?: number;
+    original_price?: number | null;
+    isDeal?: boolean;
+    hasDiscount?: boolean;
+  },
+  promotionConfig?: PromotionConfig | null
+): boolean => {
+  if (!product) return false;
+  if (product.isDeal || product.hasDiscount) return true;
+  const price = Number(product.price) || 0;
+  const orig = Number(product.origPrice ?? product.originalPrice ?? product.original_price ?? 0);
+  if (orig > price && price > 0) return true;
+  if (isProductOnSale(product as Product, promotionConfig) && orig > price) return true;
+  return false;
+};
+
+export const calculateCartTotals = (
+  cart: Array<{ product: any; quantity: number }>,
+  promoCode: string,
+  promoDiscountPercent: number,
+  promotionConfig?: PromotionConfig | null
+) => {
+  let subtotal = 0;
+  let fullPriceSubtotal = 0;
+  let discountedSubtotal = 0;
+
+  const safeCart = Array.isArray(cart) ? cart : [];
+
+  for (const item of safeCart) {
+    const unitPrice = Number(item.product?.price) || 0;
+    const qty = Number(item.quantity) || 1;
+    const itemTotal = unitPrice * qty;
+    subtotal += itemTotal;
+
+    if (isItemDiscounted(item.product, promotionConfig)) {
+      discountedSubtotal += itemTotal;
+    } else {
+      fullPriceSubtotal += itemTotal;
+    }
+  }
+
+  let discount = 0;
+  let promoValidOnCart = true;
+  let promoNotice = '';
+
+  const cleanCode = (promoCode || '').trim().toUpperCase();
+
+  if (cleanCode && (promoDiscountPercent > 0 || cleanCode === 'SAVE20' || cleanCode === 'DBUY10')) {
+    const effectivePercent = cleanCode === 'SAVE20' ? 20 : cleanCode === 'DBUY10' ? 10 : promoDiscountPercent;
+
+    if (fullPriceSubtotal === 0 && safeCart.length > 0) {
+      promoValidOnCart = false;
+      discount = 0;
+      promoNotice = 'This promo code is not valid on already discounted items.';
+    } else if (discountedSubtotal > 0 && fullPriceSubtotal > 0) {
+      discount = (fullPriceSubtotal * effectivePercent) / 100;
+      promoNotice = 'Promo code applied to full-price items only. Additional discounts do not apply to sale items.';
+    } else {
+      discount = (fullPriceSubtotal * effectivePercent) / 100;
+    }
+  }
+
+  const isFreeShipping = subtotal >= 50 || cleanCode === 'FREESHIP';
+  const shipping = safeCart.length === 0 ? 0 : isFreeShipping ? 0 : 5.99;
+  const tax = subtotal > 0 ? Math.max(0, (subtotal - discount) * 0.05) : 0;
+  const total = Math.max(0, subtotal - discount + shipping + tax);
+
+  return {
+    subtotal: Math.round(subtotal * 100) / 100,
+    fullPriceSubtotal: Math.round(fullPriceSubtotal * 100) / 100,
+    discountedSubtotal: Math.round(discountedSubtotal * 100) / 100,
+    discount: Math.round(discount * 100) / 100,
+    shipping,
+    tax: Math.round(tax * 100) / 100,
+    total: Math.round(total * 100) / 100,
+    promoValidOnCart,
+    promoNotice,
+  };
+};
+

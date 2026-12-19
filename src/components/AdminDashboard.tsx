@@ -16,9 +16,16 @@ import { PayhipImportModal } from './PayhipImportModal';
 import { ThemeCustomizer } from './ThemeCustomizer';
 import { ProductUrlImporter } from './ProductUrlImporter';
 import { AdminHomepageManager } from './AdminHomepageManager';
+import { AdminCollageGenerator } from './AdminCollageGenerator';
 import { SupplierVaultTab, type VaultRowSaveState } from './SupplierVaultTab';
 import { AdminPromotionsTab } from './AdminPromotionsTab';
 import { AdminDescriptionsTab } from './AdminDescriptionsTab';
+import {
+  AdminProductModal,
+  MAX_PRODUCT_IMAGES,
+  type HtmlImportCopySnapshot,
+  type GeneratedLuxuryCopyCache,
+} from './AdminProductModal';
 import { EDIT_PRODUCT_BADGE_OPTIONS, resolveEffectiveProductBadge } from '../utils/promotions';
 import {
   SupplierVaultEntry,
@@ -187,6 +194,8 @@ export const AdminDashboard: React.FC = () => {
     t,
     promotionConfig,
     setSingleProductBadge,
+    setIsAuthModalOpen,
+    setActiveAuthTab,
   } = useStore();
 
   const isKa = language === 'ka';
@@ -274,7 +283,7 @@ export const AdminDashboard: React.FC = () => {
   }, [inspectingUser?.email]);
 
   // Tabs
-  const [activeTab, setActiveTab] = useState<'homepage' | 'analytics' | 'products' | 'descriptions' | 'promotions' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault'>('homepage');
+  const [activeTab, setActiveTab] = useState<'homepage' | 'analytics' | 'products' | 'descriptions' | 'promotions' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault' | 'collage'>('homepage');
 
   // Supplier Vault & Net Profit Calculator State (Authoritative D1 persistence)
   const [supplierVault, setSupplierVault] = useState<Record<string, SupplierVaultEntry>>(() => loadSupplierVault());
@@ -1294,6 +1303,12 @@ export const AdminDashboard: React.FC = () => {
   const [newVideoTitle, setNewVideoTitle] = useState('');
   const videoFileInputRef = useRef<HTMLInputElement>(null);
 
+  const [copySourceMode, setCopySourceMode] = useState<'imported' | 'generated'>('imported');
+  const [htmlImportSnapshot, setHtmlImportSnapshot] = useState<HtmlImportCopySnapshot | null>(null);
+  const [generatedCopyCache, setGeneratedCopyCache] = useState<GeneratedLuxuryCopyCache | null>(null);
+  const [youtubeTags, setYoutubeTags] = useState('');
+  const [socialHashtags, setSocialHashtags] = useState('');
+
   const [prodForm, setProdForm] = useState({
     title: '',
     titleKa: '',
@@ -1858,9 +1873,12 @@ export const AdminDashboard: React.FC = () => {
     if (fileArray.length === 0) return;
 
     const currentCount = prodForm.images.length;
-    const availableSlots = 5 - currentCount;
+    const availableSlots = MAX_PRODUCT_IMAGES - currentCount;
     if (availableSlots <= 0) {
-      addToast(isKa ? 'მაქსიმუმ 5 სურათია დაშვებული' : 'Maximum 5 images allowed per product', 'warning');
+      addToast(
+        isKa ? `მაქსიმუმ ${MAX_PRODUCT_IMAGES} სურათია დაშვებული` : `Maximum ${MAX_PRODUCT_IMAGES} images allowed per product`,
+        'warning'
+      );
       return;
     }
 
@@ -1883,19 +1901,20 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const appendProdImage = (url: string, name?: string) => {
+    let added = false;
     setProdForm(prev => {
       const currentList = prev.images.length > 0 ? [...prev.images] : (prev.image ? [prev.image] : []);
-      if (currentList.length >= 5) {
-        addToast(isKa ? 'მაქსიმუმ 5 სურათია დაშვებული' : 'Maximum 5 images allowed', 'warning');
+      if (currentList.length >= MAX_PRODUCT_IMAGES) {
+        addToast(
+          isKa ? `მაქსიმუმ ${MAX_PRODUCT_IMAGES} სურათია დაშვებული` : `Maximum ${MAX_PRODUCT_IMAGES} images allowed`,
+          'warning'
+        );
         return prev;
       }
       if (currentList.includes(url)) return prev;
 
-      // If the list only contains a default Unsplash stock photo, replace it with the new custom image.
-      // Otherwise, append the new image to the end of the list.
-      const hasOnlyUnsplash = currentList.length === 1 && currentList[0].includes('unsplash.com');
-      const updated = hasOnlyUnsplash ? [url] : [...currentList, url];
-
+      const updated = [...currentList, url];
+      added = true;
       return {
         ...prev,
         images: updated,
@@ -1903,7 +1922,7 @@ export const AdminDashboard: React.FC = () => {
       };
     });
 
-    if (name) {
+    if (name && added) {
       setUploadedFileInfo({ name, size: 'Ready' });
       addToast(
         isKa ? `სურათი „${name}“ დაემატა!` : `Image "${name}" added!`,
@@ -1959,6 +1978,24 @@ export const AdminDashboard: React.FC = () => {
     });
   };
 
+  const reorderProdImages = (fromIndex: number, toIndex: number) => {
+    if (fromIndex === toIndex) return;
+    setProdForm(prev => {
+      const currentList = prev.images.length > 0 ? [...prev.images] : (prev.image ? [prev.image] : []);
+      if (fromIndex < 0 || fromIndex >= currentList.length || toIndex < 0 || toIndex >= currentList.length) {
+        return prev;
+      }
+      const updated = [...currentList];
+      const [moved] = updated.splice(fromIndex, 1);
+      updated.splice(toIndex, 0, moved);
+      return {
+        ...prev,
+        images: updated,
+        image: updated[0] || prev.image,
+      };
+    });
+  };
+
   const handleAddImageUrl = () => {
     if (!newImageUrl.trim()) return;
     if (!newImageUrl.startsWith('http://') && !newImageUrl.startsWith('https://')) {
@@ -1969,81 +2006,132 @@ export const AdminDashboard: React.FC = () => {
     setNewImageUrl('');
   };
 
-  // AI Product Ad Copywriter & Marketing Description Generator
+  // Grounded Luxury Copy Engine (Title + Live Web Search + Product Photos)
   const [isGeneratingCopy, setIsGeneratingCopy] = useState(false);
-  const [adTone, setAdTone] = useState<'high-converting' | 'tech' | 'luxury'>('high-converting');
 
-  const handleGenerateAdCopy = async (fieldTarget: 'all' | 'descriptionEn' | 'descriptionKa' | 'features' = 'all') => {
-    const currentTitle = prodForm.title?.trim() || prodForm.titleKa?.trim();
+  const handleGenerateLuxuryCopy = async () => {
+    const currentTitle = (prodForm.title || prodForm.titleKa || '').trim();
     if (!currentTitle && prodForm.images.length === 0) {
       addToast(
-        isKa
-          ? 'გთხოვთ შეიყვანოთ პროდუქტის სათაური ან ატვირთოთ სურათი სარეკლამო აღწერის დასაგენერირებლად'
-          : 'Please enter a product title or upload an image to generate advertising copy',
+        'Please enter a product title or add at least one product image.',
         'warning'
       );
       return;
     }
 
+    // Preserve pre-generation HTML import snapshot non-destructively if not captured yet
+    if (!htmlImportSnapshot) {
+      const cleanBaselineFeats = [...(prodForm.featuresEn || ['', '', '', ''])];
+      while (cleanBaselineFeats.length < 4) cleanBaselineFeats.push('');
+      setHtmlImportSnapshot({
+        description: prodForm.description || '',
+        featuresEn: cleanBaselineFeats.slice(0, 4),
+        specs: Array.isArray(prodForm.specs) ? [...prodForm.specs] : [],
+        capturedAt: new Date().toISOString(),
+        sourcePlatform: prodForm.sourcePlatform || undefined,
+        sourceUrl: prodForm.sourceUrl || undefined,
+      });
+    }
+
     setIsGeneratingCopy(true);
     try {
       const result = await generateProductAdCopy({
-        title: prodForm.title || '',
+        title: prodForm.title || prodForm.titleKa || '',
         titleKa: prodForm.titleKa || '',
         category: prodForm.category,
         price: prodForm.price,
-        images: prodForm.images,
-        tone: adTone,
-        language: isKa ? 'ka' : 'both',
+        images: prodForm.images.slice(0, 5),
+        specs: Array.isArray(prodForm.specs) ? prodForm.specs : [],
+        existingDescription:
+          copySourceMode === 'imported'
+            ? prodForm.description || ''
+            : htmlImportSnapshot?.description || prodForm.description || '',
+        tone: 'luxury',
+        language: 'en',
       });
 
-      setProdForm(prev => {
-        const next = { ...prev };
-        if (fieldTarget === 'descriptionEn') {
-          if (result.descriptionEn) next.description = result.descriptionEn;
-        } else if (fieldTarget === 'descriptionKa') {
-          if (result.descriptionKa) next.descriptionKa = result.descriptionKa;
-        } else if (fieldTarget === 'features') {
-          if (result.featuresEn && result.featuresEn.length > 0) {
-            next.featuresEn = result.featuresEn.slice(0, 4);
-          }
-          if (result.featuresKa && result.featuresKa.length > 0) {
-            next.featuresKa = result.featuresKa.slice(0, 4);
-          }
-          next.features = (isKa && next.featuresKa.length > 0) ? next.featuresKa : next.featuresEn;
-        } else {
-          // all
-          if (result.descriptionEn) next.description = result.descriptionEn;
-          if (result.descriptionKa) next.descriptionKa = result.descriptionKa;
-          if (result.featuresEn && result.featuresEn.length > 0) {
-            next.featuresEn = result.featuresEn.slice(0, 4);
-          }
-          if (result.featuresKa && result.featuresKa.length > 0) {
-            next.featuresKa = result.featuresKa.slice(0, 4);
-          }
-          next.features = (isKa && next.featuresKa.length > 0) ? next.featuresKa : next.featuresEn;
-          if (!prev.titleKa && result.titleKa) next.titleKa = result.titleKa;
-          if (!prev.title && result.titleEn) next.title = result.titleEn;
-          if (!prev.customSlug && result.customSlug) next.customSlug = result.customSlug;
-          if (result.badge && (!prev.badge || prev.badge === 'New')) next.badge = result.badge;
-        }
-        return next;
-      });
+      const nextFeatures = Array.isArray(result.featuresEn) ? [...result.featuresEn.slice(0, 4)] : [];
+      while (nextFeatures.length < 4) nextFeatures.push('');
+
+      const nextGeneratedCache: GeneratedLuxuryCopyCache = {
+        description: result.descriptionEn || '',
+        featuresEn: nextFeatures,
+        youtubeTags: result.youtubeTags || '',
+        socialHashtags: result.socialHashtags || '',
+        modelUsed: result.modelUsed,
+        grounded: result.grounded,
+        photoCountUsed: result.photoCountUsed,
+        generatedAt: new Date().toISOString(),
+      };
+
+      setGeneratedCopyCache(nextGeneratedCache);
+      setYoutubeTags(nextGeneratedCache.youtubeTags);
+      setSocialHashtags(nextGeneratedCache.socialHashtags);
+      setCopySourceMode('generated');
+
+      setProdForm((prev) => ({
+        ...prev,
+        description: nextGeneratedCache.description,
+        featuresEn: nextFeatures,
+        features: nextFeatures,
+        customSlug: prev.customSlug || result.customSlug || generateCleanSlug(prev.title || 'product'),
+      }));
 
       addToast(
-        isKa
-          ? '✨ სარეკლამო აღწერა და მახასიათებლები წარმატებით ჩაისვა!'
-          : '✨ High-converting ad copy and selling points generated & inserted!',
+        'Luxury English description, 4 key features & viral tags generated (review & click Save Changes).',
         'success'
       );
-    } catch (err) {
-      console.error('Ad copy generation error:', err);
-      addToast(
-        isKa ? 'აღწერის გენერირება ვერ მოხერხდა' : 'Failed to generate ad copy',
-        'error'
-      );
+    } catch (err: any) {
+      console.error('Grounded luxury copy generation error:', err);
+      addToast(err?.message || 'Failed to generate grounded luxury copy', 'error');
     } finally {
       setIsGeneratingCopy(false);
+    }
+  };
+
+  const handleRestoreOrSwitchCopyMode = () => {
+    if (copySourceMode === 'generated' && htmlImportSnapshot) {
+      // Cache current edited generated state before restoring original HTML import
+      const currentGenFeats = [...(prodForm.featuresEn || ['', '', '', ''])];
+      while (currentGenFeats.length < 4) currentGenFeats.push('');
+      setGeneratedCopyCache((prev) => ({
+        description: prodForm.description || prev?.description || '',
+        featuresEn: currentGenFeats.slice(0, 4),
+        youtubeTags: youtubeTags || prev?.youtubeTags || '',
+        socialHashtags: socialHashtags || prev?.socialHashtags || '',
+        modelUsed: prev?.modelUsed,
+        grounded: prev?.grounded,
+        photoCountUsed: prev?.photoCountUsed,
+        generatedAt: prev?.generatedAt || new Date().toISOString(),
+      }));
+
+      const restoredFeats = [...(htmlImportSnapshot.featuresEn || [])];
+      while (restoredFeats.length < 4) restoredFeats.push('');
+      setProdForm((prev) => ({
+        ...prev,
+        description: htmlImportSnapshot.description,
+        featuresEn: restoredFeats.slice(0, 4),
+        features: restoredFeats.slice(0, 4),
+        specs: htmlImportSnapshot.specs?.length ? [...htmlImportSnapshot.specs] : prev.specs,
+      }));
+      setCopySourceMode('imported');
+      addToast('Original HTML import description & specs restored in editor.', 'info');
+      return;
+    }
+
+    if (copySourceMode === 'imported' && generatedCopyCache) {
+      const genFeats = [...(generatedCopyCache.featuresEn || [])];
+      while (genFeats.length < 4) genFeats.push('');
+      setProdForm((prev) => ({
+        ...prev,
+        description: generatedCopyCache.description,
+        featuresEn: genFeats.slice(0, 4),
+        features: genFeats.slice(0, 4),
+      }));
+      setYoutubeTags(generatedCopyCache.youtubeTags || youtubeTags);
+      setSocialHashtags(generatedCopyCache.socialHashtags || socialHashtags);
+      setCopySourceMode('generated');
+      addToast('Switched to generated Luxury Copy in editor.', 'info');
     }
   };
 
@@ -2241,6 +2329,11 @@ export const AdminDashboard: React.FC = () => {
       amazonRating: undefined,
       amazonReviewsCount: undefined,
     });
+    setCopySourceMode('imported');
+    setHtmlImportSnapshot(null);
+    setGeneratedCopyCache(null);
+    setYoutubeTags('');
+    setSocialHashtags('');
     setFeaturesTab(isKa ? 'ka' : 'en');
     setIsProductModalOpen(true);
   };
@@ -2251,7 +2344,7 @@ export const AdminDashboard: React.FC = () => {
     setImageInputMode('url');
     setNewImageUrl('');
 
-    const normImages = (data.images || []).filter(Boolean);
+    const normImages = (data.images || []).filter(Boolean).slice(0, MAX_PRODUCT_IMAGES);
     const coverImg = normImages[0] || '';
     const featuresList = [...(data.features || [])];
     while (featuresList.length < 4) {
@@ -2270,6 +2363,20 @@ export const AdminDashboard: React.FC = () => {
         : detectSourcePlatform({ sourceUrl: data.sourceUrl });
 
     const cleanTitle = stripAlibabaSuffix(data.title);
+    const importedSpecs = Array.isArray(data.specs) ? [...data.specs] : [];
+
+    setCopySourceMode('imported');
+    setHtmlImportSnapshot({
+      description: data.description || '',
+      featuresEn: featuresList.slice(0, 4),
+      specs: importedSpecs,
+      capturedAt: new Date().toISOString(),
+      sourcePlatform: detectedPlatform,
+      sourceUrl: data.sourceUrl || '',
+    });
+    setGeneratedCopyCache(null);
+    setYoutubeTags('');
+    setSocialHashtags('');
 
     setProdForm({
       title: cleanTitle,
@@ -2309,7 +2416,7 @@ export const AdminDashboard: React.FC = () => {
           : data.price > 0
           ? data.price
           : undefined,
-      specs: Array.isArray(data.specs) ? data.specs : [],
+      specs: importedSpecs,
       pendingReviews: Array.isArray(data.reviews) ? data.reviews.slice(0, 10) : [],
       amazonRating: undefined,
       amazonReviewsCount: undefined,
@@ -2410,6 +2517,14 @@ export const AdminDashboard: React.FC = () => {
         sourcePlatform: detectedPlatform,
         productOrigin: detectedOrigin,
         ...(data.sourceUrl ? { sourceUrl: data.sourceUrl } : {}),
+        htmlImportOriginal: {
+          description: data.description || '',
+          featuresEn: featuresList.slice(0, 4),
+          specs: specsWithOrigin,
+          capturedAt: new Date().toISOString(),
+          sourcePlatform: detectedPlatform,
+          ...(data.sourceUrl ? { sourceUrl: data.sourceUrl } : {}),
+        },
       },
       isPublishedGlobally: true,
       publishedAt: new Date().toISOString(),
@@ -2459,9 +2574,10 @@ export const AdminDashboard: React.FC = () => {
     setNewImageUrl('');
 
     const rawProdImages = parseImages(prod.images);
-    const prodImages = rawProdImages.length > 0
-      ? rawProdImages
-      : (prod.image ? [prod.image] : []);
+    const prodImages = (rawProdImages.length > 0 ? rawProdImages : prod.image ? [prod.image] : []).slice(
+      0,
+      MAX_PRODUCT_IMAGES
+    );
 
     const parsedVideos: ProductVideo[] = parseVideos(prod.videos);
 
@@ -2475,41 +2591,108 @@ export const AdminDashboard: React.FC = () => {
       )
     );
 
+    // Non-destructive read: preserve original features & specs verbatim without overwriting with generic templates
     const rawFeaturesEn = parseStringArray(prod.features_en);
     const rawFeaturesKa = parseStringArray(prod.features_ka);
     const rawFeatures = parseStringArray(prod.features);
 
-    const prodFeaturesEn = rawFeaturesEn.length >= 3
-      ? [...rawFeaturesEn.slice(0, 4)]
-      : (rawFeatures.length >= 3 && !isGeorgianText(rawFeatures.join(' ')))
-      ? [...rawFeatures.slice(0, 4)]
-      : generateProductFeatures({
-          title: prod.title_en || prod.title,
-          description: prod.description_en || prod.description,
-          category: prod.category,
-          price: prod.price,
-        }, 'en');
+    const prodFeaturesEn =
+      rawFeaturesEn.length > 0
+        ? [...rawFeaturesEn.slice(0, 4)]
+        : rawFeatures.length > 0 && !isGeorgianText(rawFeatures.join(' '))
+        ? [...rawFeatures.slice(0, 4)]
+        : [];
 
     while (prodFeaturesEn.length < 4) {
       prodFeaturesEn.push('');
     }
 
-    const prodFeaturesKa = rawFeaturesKa.length >= 3
-      ? [...rawFeaturesKa.slice(0, 4)]
-      : (rawFeatures.length >= 3 && isGeorgianText(rawFeatures.join(' ')))
-      ? [...rawFeatures.slice(0, 4)]
-      : generateProductFeatures({
-          title: prod.title_ka || prod.titleKa || prod.title,
-          description: prod.description_ka || prod.descriptionKa || prod.description,
-          category: prod.category,
-          price: prod.price,
-        }, 'ka');
+    const prodFeaturesKa =
+      rawFeaturesKa.length > 0
+        ? [...rawFeaturesKa.slice(0, 4)]
+        : rawFeatures.length > 0 && isGeorgianText(rawFeatures.join(' '))
+        ? [...rawFeatures.slice(0, 4)]
+        : [];
 
     while (prodFeaturesKa.length < 4) {
       prodFeaturesKa.push('');
     }
 
-    setFeaturesTab(isKa ? 'ka' : 'en');
+    setFeaturesTab('en');
+
+    const existingDescriptionEn = prod.description_en || prod.description || '';
+    const existingSpecs = Array.isArray(prod.specs) ? [...prod.specs] : [];
+    const savedHtmlOriginal = prod.metadata?.htmlImportOriginal;
+
+    const baselineSnapshot: HtmlImportCopySnapshot =
+      savedHtmlOriginal && typeof savedHtmlOriginal === 'object'
+        ? {
+            description: String(savedHtmlOriginal.description || existingDescriptionEn),
+            featuresEn: Array.isArray(savedHtmlOriginal.featuresEn)
+              ? [...savedHtmlOriginal.featuresEn.slice(0, 4)]
+              : [...prodFeaturesEn],
+            specs: Array.isArray(savedHtmlOriginal.specs)
+              ? [...savedHtmlOriginal.specs]
+              : existingSpecs,
+            capturedAt: savedHtmlOriginal.capturedAt,
+            sourcePlatform: savedHtmlOriginal.sourcePlatform || prod.sourcePlatform,
+            sourceUrl: savedHtmlOriginal.sourceUrl || prod.sourceUrl,
+          }
+        : {
+            description: existingDescriptionEn,
+            featuresEn: [...prodFeaturesEn],
+            specs: existingSpecs,
+            capturedAt: new Date().toISOString(),
+            sourcePlatform: prod.sourcePlatform || detectSourcePlatform(prod),
+            sourceUrl: prod.sourceUrl || supplierVault[prod.id]?.source_url || '',
+          };
+
+    while (baselineSnapshot.featuresEn.length < 4) {
+      baselineSnapshot.featuresEn.push('');
+    }
+
+    let storedYtTags = '';
+    let storedSocialTags = '';
+    try {
+      const metaTags = prod.metadata?.viralTags;
+      if (metaTags && typeof metaTags === 'object') {
+        storedYtTags = String(metaTags.youtubeTags || '');
+        storedSocialTags = String(metaTags.socialHashtags || '');
+      }
+      if ((!storedYtTags || !storedSocialTags) && typeof localStorage !== 'undefined') {
+        const rawMap = localStorage.getItem('dbuy_admin_viral_tags_v1');
+        if (rawMap) {
+          const parsedMap = JSON.parse(rawMap);
+          const row = parsedMap?.[String(prod.id)];
+          if (row && typeof row === 'object') {
+            if (!storedYtTags && row.youtubeTags) storedYtTags = String(row.youtubeTags);
+            if (!storedSocialTags && row.socialHashtags) storedSocialTags = String(row.socialHashtags);
+          }
+        }
+      }
+    } catch {
+      // Ignore storage read error
+    }
+
+    const savedGeneratedCopy = prod.metadata?.generatedLuxuryCopy;
+    setHtmlImportSnapshot(baselineSnapshot);
+    setGeneratedCopyCache(
+      savedGeneratedCopy && typeof savedGeneratedCopy === 'object'
+        ? {
+            description: String(savedGeneratedCopy.description || ''),
+            featuresEn: Array.isArray(savedGeneratedCopy.featuresEn) ? savedGeneratedCopy.featuresEn : [...prodFeaturesEn],
+            youtubeTags: String(savedGeneratedCopy.youtubeTags || storedYtTags || ''),
+            socialHashtags: String(savedGeneratedCopy.socialHashtags || storedSocialTags || ''),
+            modelUsed: savedGeneratedCopy.modelUsed,
+            grounded: savedGeneratedCopy.grounded,
+            photoCountUsed: savedGeneratedCopy.photoCountUsed,
+            generatedAt: savedGeneratedCopy.generatedAt,
+          }
+        : null
+    );
+    setCopySourceMode(prod.metadata?.copySourceMode === 'generated' ? 'generated' : 'imported');
+    setYoutubeTags(storedYtTags);
+    setSocialHashtags(storedSocialTags);
 
     setProdForm({
       title: prod.title_en || prod.title,
@@ -2524,9 +2707,9 @@ export const AdminDashboard: React.FC = () => {
       images: prodImages,
       videos: parsedVideos,
       variants: parsedVariants,
-      description: prod.description_en || prod.description,
+      description: existingDescriptionEn,
       descriptionKa: prod.description_ka || prod.descriptionKa || '',
-      features: isKa ? prodFeaturesKa : prodFeaturesEn,
+      features: prodFeaturesEn,
       featuresEn: prodFeaturesEn,
       featuresKa: prodFeaturesKa,
       sourcePlatform: prod.sourcePlatform || detectSourcePlatform(prod),
@@ -2537,7 +2720,7 @@ export const AdminDashboard: React.FC = () => {
         supplierVault[prod.id]?.supplier_price !== undefined
           ? supplierVault[prod.id]?.supplier_price ?? undefined
           : undefined,
-      specs: Array.isArray(prod.specs) ? prod.specs : [],
+      specs: existingSpecs,
       pendingReviews: [],
       amazonRating:
         typeof prod.amazonRating === 'number' && prod.amazonRating > 0
@@ -2593,58 +2776,22 @@ export const AdminDashboard: React.FC = () => {
       return img;
     }))).filter(Boolean);
 
-    // Prepare 4 Key Features for English and Georgian
-    let finalFeaturesEn = (prodForm.featuresEn || [])
-      .map(f => (f || '').trim())
-      .filter(f => f.length > 0);
+    // Prepare 4 Key Features cleanly without injecting generic boilerplate
+    const finalFeaturesEn = (prodForm.featuresEn || [])
+      .map(f => (f || '').replace(/\r?\n+/g, ' ').trim())
+      .filter(f => f.length > 0)
+      .slice(0, 4);
 
-    let finalFeaturesKa = (prodForm.featuresKa || [])
-      .map(f => (f || '').trim())
-      .filter(f => f.length > 0);
+    const finalFeaturesKa = (prodForm.featuresKa || [])
+      .map(f => (f || '').replace(/\r?\n+/g, ' ').trim())
+      .filter(f => f.length > 0)
+      .slice(0, 4);
 
-    const isNewHtmlImportedProduct = !editingProduct && Boolean(prodForm.sourceUrl || prodForm.sourcePlatform);
-
-    // Auto-generate English features only if empty (never overwrite or pad individualized imported features with generic filler)
-    if ((!isNewHtmlImportedProduct && finalFeaturesEn.length < 4) || finalFeaturesEn.length === 0) {
-      const generatedEn = generateProductFeatures({
-        title: prodForm.title || effectiveTitle,
-        description: prodForm.description,
-        category: prodForm.category,
-        price: Number(prodForm.price) || 0,
-      }, 'en');
-
-      while (finalFeaturesEn.length < 4 && generatedEn.length > 0) {
-        const nextFeat = generatedEn.shift();
-        if (nextFeat && !finalFeaturesEn.includes(nextFeat)) {
-          finalFeaturesEn.push(nextFeat);
-        }
-      }
-    }
-
-    // Auto-generate Georgian features if empty (reuse individualized English features on new English imports instead of generic filler)
-    if (finalFeaturesKa.length === 0 && isNewHtmlImportedProduct && finalFeaturesEn.length > 0) {
-      finalFeaturesKa = [...finalFeaturesEn];
-    } else if ((!isNewHtmlImportedProduct && finalFeaturesKa.length < 4) || finalFeaturesKa.length === 0) {
-      const generatedKa = generateProductFeatures({
-        title: prodForm.titleKa || prodForm.title || effectiveTitle,
-        description: prodForm.descriptionKa || prodForm.description,
-        category: prodForm.category,
-        price: Number(prodForm.price) || 0,
-      }, 'ka');
-
-      while (finalFeaturesKa.length < 4 && generatedKa.length > 0) {
-        const nextFeat = generatedKa.shift();
-        if (nextFeat && !finalFeaturesKa.includes(nextFeat)) {
-          finalFeaturesKa.push(nextFeat);
-        }
-      }
-    }
-
-    const finalFeatures = (isKa && finalFeaturesKa.length > 0) ? finalFeaturesKa : (finalFeaturesEn.length > 0 ? finalFeaturesEn : finalFeaturesKa);
+    const finalFeatures = finalFeaturesEn.length > 0 ? finalFeaturesEn : finalFeaturesKa;
 
     const numPrice = Number(prodForm.price) || 0;
-    const numOrigPrice = prodForm.origPrice !== '' && prodForm.origPrice !== undefined ? Number(prodForm.origPrice) : undefined;
-    const numStock = prodForm.stock !== '' && prodForm.stock !== undefined ? Number(prodForm.stock) : 0;
+    const numOrigPrice = prodForm.origPrice !== ('' as any) && prodForm.origPrice !== undefined ? Number(prodForm.origPrice) : undefined;
+    const numStock = prodForm.stock !== ('' as any) && prodForm.stock !== undefined ? Number(prodForm.stock) : 0;
 
     setIsSavingProduct(true);
     let success = false;
@@ -2666,6 +2813,7 @@ export const AdminDashboard: React.FC = () => {
         : undefined;
 
     try {
+      const hasViralTags = Boolean(youtubeTags.trim() || socialHashtags.trim());
       const mergedMetadata: Record<string, any> = {
         ...(editingProduct?.metadata && typeof editingProduct.metadata === 'object' ? editingProduct.metadata : {}),
         ...(prodForm.sourcePlatform || prodForm.productOrigin
@@ -2677,9 +2825,21 @@ export const AdminDashboard: React.FC = () => {
           : {}),
         ...(typeof existingAmazonRating === 'number' ? { amazonRating: existingAmazonRating } : {}),
         ...(typeof existingAmazonCount === 'number' ? { amazonReviewsCount: existingAmazonCount } : {}),
+        ...(htmlImportSnapshot ? { htmlImportOriginal: htmlImportSnapshot } : {}),
+        copySourceMode,
+        ...(generatedCopyCache ? { generatedLuxuryCopy: generatedCopyCache } : {}),
+        ...(hasViralTags
+          ? {
+              viralTags: {
+                youtubeTags: youtubeTags.trim(),
+                socialHashtags: socialHashtags.trim(),
+                updatedAt: new Date().toISOString(),
+              },
+            }
+          : {}),
       };
 
-      const productPayload = {
+      const productPayload: Product = {
         id: editingProduct ? editingProduct.id : generatedNewId,
         title: prodForm.title || prodForm.titleKa || 'Product',
         titleKa: prodForm.titleKa,
@@ -2716,19 +2876,12 @@ export const AdminDashboard: React.FC = () => {
         views: editingProduct ? (editingProduct.views || 0) : 0,
       };
 
-      const adminSlug = adminSecretSlug || 
-        localStorage.getItem('dbuy_admin_secret_slug') || 
-        localStorage.getItem('admin_token') || 
-        sessionStorage.getItem('admin_token') || 
-        sessionStorage.getItem('admin_slug') || 
-        localStorage.getItem('admin_slug') || 
-        'dashboard';
-
-      console.log('PAYLOAD:', productPayload);
-      console.log('[BEARER TOKEN CHECK]: Bearer Token Header:', `Bearer ${adminSlug}`);
-
       if (editingProduct) {
-        success = await updateProduct(productPayload);
+        // Scoped single-product update only (never overwrites unrelated catalog/D1 rows)
+        success = await patchProduct(editingProduct.id, productPayload);
+        if (success) {
+          addToast(isKa ? 'პროდუქტი განახლდა!' : 'Saved changes to this product!', 'success');
+        }
       } else {
         success = await addProduct(productPayload);
         if (success && pendingReviews.length > 0) {
@@ -2742,6 +2895,18 @@ export const AdminDashboard: React.FC = () => {
       if (success) {
         const savedId = editingProduct ? editingProduct.id : generatedNewId;
         setSingleProductBadge(savedId, prodForm.badge || '');
+        if (hasViralTags && typeof localStorage !== 'undefined') {
+          try {
+            const rawMap = localStorage.getItem('dbuy_admin_viral_tags_v1');
+            const parsedMap = rawMap ? JSON.parse(rawMap) : {};
+            parsedMap[String(savedId)] = {
+              youtubeTags: youtubeTags.trim(),
+              socialHashtags: socialHashtags.trim(),
+              updatedAt: new Date().toISOString(),
+            };
+            localStorage.setItem('dbuy_admin_viral_tags_v1', JSON.stringify(parsedMap));
+          } catch {}
+        }
         if (prodForm.sourceUrl || typeof prodForm.supplierPrice === 'number') {
           void handleUpdateSupplierVaultEntry(savedId, {
             ...(prodForm.sourceUrl ? { source_url: prodForm.sourceUrl } : {}),
@@ -2752,10 +2917,9 @@ export const AdminDashboard: React.FC = () => {
           });
         }
       }
-      console.log('[PRODUCT SAVE RESULT]: success =', success);
     } catch (err: any) {
       console.error('Error in handleSaveProduct:', err);
-      alert('Save failed: ' + err.message);
+      addToast('Save failed: ' + (err?.message || 'Unknown error'), 'error');
     } finally {
       setIsSavingProduct(false);
     }
@@ -2928,16 +3092,6 @@ export const AdminDashboard: React.FC = () => {
     return true;
   });
 
-  // Preset image choices
-  const presetImages = [
-    { label: 'Smart Bottle', url: 'https://images.unsplash.com/photo-1602143407151-7111542de6e8?auto=format&fit=crop&w=800&q=80' },
-    { label: 'Keyboard', url: 'https://images.unsplash.com/photo-1587829741301-dc798b83add3?auto=format&fit=crop&w=800&q=80' },
-    { label: 'Fitness Band', url: 'https://images.unsplash.com/photo-1575311373937-040b8e1fd5b6?auto=format&fit=crop&w=800&q=80' },
-    { label: 'Microphone', url: 'https://images.unsplash.com/photo-1590658268037-6bf12165a8df?auto=format&fit=crop&w=800&q=80' },
-    { label: 'Flashlight', url: 'https://images.unsplash.com/photo-1542291026-7eec264c27ff?auto=format&fit=crop&w=800&q=80' },
-    { label: 'Headphones', url: 'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=800&q=80' },
-  ];
-
   // 1. Gate if not authenticated as admin
   if (!isAdmin) {
     return (
@@ -3042,6 +3196,25 @@ export const AdminDashboard: React.FC = () => {
               <span>{isKa ? 'ადმინ პანელში შესვლა' : 'Sign in to Admin Panel'}</span>
             </button>
           </form>
+
+          <div className="space-y-3">
+            <div className="flex items-center gap-2 text-[11px] text-slate-400">
+              <div className="h-px flex-1 bg-slate-200 dark:bg-slate-700" />
+              <span>{isKa ? 'ან' : 'OR'}</span>
+              <div className="h-px flex-1 bg-slate-200 dark:bg-slate-700" />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveAuthTab('login');
+                setIsAuthModalOpen(true);
+              }}
+              className="w-full py-2.5 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-900 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 font-bold text-xs border border-slate-200 dark:border-slate-700 transition-colors flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <Globe className="w-4 h-4 text-blue-500" />
+              <span>{isKa ? 'ავტორიზაცია Google / ადმინის ანგარიშით' : 'Sign in with Google Admin Account'}</span>
+            </button>
+          </div>
 
           <div className="pt-2 border-t border-slate-200 dark:border-slate-700/80">
             <button
@@ -3363,6 +3536,18 @@ export const AdminDashboard: React.FC = () => {
           </button>
 
           <button
+            onClick={() => setActiveTab('collage')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
+              activeTab === 'collage'
+                ? 'bg-white dark:bg-slate-800 text-red-700 dark:text-red-400 shadow-sm border border-red-200/80 dark:border-red-700'
+                : 'text-slate-600 dark:text-slate-400 hover:text-red-700 dark:hover:text-red-300 hover:bg-white/50 dark:hover:bg-slate-800/50'
+            }`}
+          >
+            <Sparkles className="w-4 h-4 text-red-600 dark:text-red-400" />
+            <span>{isKa ? 'AI კოლაჟის გენერატორი' : 'AI Collage Generator'}</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('supplier_vault')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
               activeTab === 'supplier_vault'
@@ -3385,6 +3570,8 @@ export const AdminDashboard: React.FC = () => {
 
         {/* TAB: HOMEPAGE (HERO SLIDER & FEATURED CATEGORIES) */}
         {activeTab === 'homepage' && <AdminHomepageManager />}
+        {activeTab === 'collage' && <AdminCollageGenerator />}
+        {activeTab === 'supplier_vault' && <SupplierVaultTab />}
 
         {/* TAB 0: TRAFFIC & COUNTRY ANALYTICS */}
         {activeTab === 'analytics' && <AdminAnalytics />}
@@ -6710,884 +6897,73 @@ export const AdminDashboard: React.FC = () => {
         </div>
       )}
 
-      {/* Add / Edit Product Modal */}
-      {isProductModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs animate-in fade-in duration-200">
-          <div className="absolute inset-0" onClick={() => setIsProductModalOpen(false)} />
-
-          <div className="relative w-full max-w-xl bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-3xl shadow-2xl border border-slate-100 dark:border-slate-800 overflow-hidden z-10 p-6 sm:p-8 animate-in zoom-in-95 duration-200 max-h-[90vh] overflow-y-auto">
-            <button
-              onClick={() => setIsProductModalOpen(false)}
-              className="absolute top-4 right-4 p-2 rounded-full text-slate-400 hover:text-slate-700 dark:text-slate-200 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              <X className="w-5 h-5" />
-            </button>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-4 pr-10">
-              <h3 className="text-lg font-bold text-slate-900 dark:text-white">
-                {editingProduct
-                  ? (isKa ? 'პროდუქტის რედაქტირება' : 'Edit Product')
-                  : (isKa ? 'ახალი პროდუქტის დამატება' : 'Add New Product')}
-              </h3>
-
-              {editingProduct && (
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleOpenSocialShare(editingProduct)}
-                    className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-blue-600 via-indigo-600 to-pink-600 hover:opacity-95 text-white text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-all cursor-pointer"
-                    title={isKa ? 'სარეკლამო პოსტი (Facebook & Instagram)' : 'Social Ad Post (FB & IG)'}
-                  >
-                    <Megaphone className="w-3.5 h-3.5 text-amber-300" />
-                    <span>{isKa ? 'სარეკლამო პოსტი (FB/IG)' : 'Social Ad Post'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenYouTubeShorts(editingProduct)}
-                    className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-red-600 to-rose-600 hover:opacity-95 text-white text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-all cursor-pointer"
-                    title={isKa ? 'YouTube Shorts პუბლიკატორი' : 'YouTube Shorts Publisher'}
-                  >
-                    <YouTubeShortsLogo size="xs" showHoverEffect={false} />
-                    <span>YouTube Shorts</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenKlingStudio(editingProduct)}
-                    className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-pink-600 hover:opacity-95 text-white text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-all cursor-pointer"
-                    title={isKa ? 'Kling AI 9:16 ვიდეო გენერატორი' : 'Generate 9:16 Video with Kling AI'}
-                  >
-                    <Video className="w-3.5 h-3.5 text-amber-300" />
-                    <span>Kling AI Video</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleImportReviewsButtonClick(editingProduct)}
-                    disabled={isAutoFetchingProductReviews}
-                    className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 hover:opacity-95 disabled:opacity-60 text-white text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-all cursor-pointer"
-                    title={isKa ? 'Amazon-ის შეფასებების იმპორტი (Import Reviews)' : 'Import Amazon Customer Reviews'}
-                  >
-                    {isAutoFetchingProductReviews ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
-                    ) : (
-                      <Star className="w-3.5 h-3.5 fill-amber-200 text-amber-100" />
-                    )}
-                    <span>Import Reviews</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            <form onSubmit={handleSaveProduct} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  {isKa ? 'პროდუქტის სათაური (EN) *' : 'Product Title (EN) *'}
-                </label>
-                <input type="text"
-                  required
-                  value={prodForm.title ?? ''}
-                  onChange={e => setProdForm({ ...prodForm, title: e.target.value })}
-                  placeholder=""
-                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                  {isKa ? 'პროდუქტის სათაური ქართულად (KA)' : 'Product Title in Georgian (KA)'}
-                </label>
-                <input type="text"
-                  value={prodForm.titleKa ?? ''}
-                  onChange={e => setProdForm({ ...prodForm, titleKa: e.target.value })}
-                  placeholder=""
-                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
-                />
-              </div>
-
-              {/* Product URL Slug (Auto-generated from title, fully editable) */}
-              <div className="bg-slate-50/80 p-3 rounded-2xl border border-slate-200/80 space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-200">
-                    {isKa ? 'პროდუქტის URL მისამართი (Slug)' : 'Product URL Slug'}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const autoSlug = generateCleanSlug(prodForm.title || prodForm.titleKa || 'product');
-                      setProdForm({ ...prodForm, customSlug: autoSlug });
-                    }}
-                    className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 hover:underline flex items-center space-x-1 cursor-pointer"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    <span>{isKa ? 'სათაურიდან გენერირება' : 'Reset from Title'}</span>
-                  </button>
-                </div>
-                <div className="flex items-center space-x-1.5 bg-white px-3 py-2 rounded-xl border border-slate-200">
-                  <span className="text-xs text-slate-400 select-none font-mono">/product/{editingProduct ? editingProduct.id : 'prod-id'}/</span>
-                  <input type="text"
-                    value={prodForm.customSlug || ''}
-                    onChange={e => setProdForm({ ...prodForm, customSlug: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-') })}
-                    placeholder=""
-                    className="flex-1 text-xs font-mono text-slate-800 dark:text-slate-100 focus:outline-hidden"
-                  />
-                </div>
-                <p className="text-[10px] text-slate-500 leading-tight">
-                  {isKa 
-                    ? 'ეს ტექსტი ავტომატურად ჯდება პროდუქტის უნიკალურ ბმულში (მაგ: /product/prod-2/Mechanical-Wireless-Keyboard). შეგიძლიათ თავისუფლად ჩაასწოროთ.'
-                    : 'This slug is included in the canonical product URL (e.g. /product/prod-2/mechanical-wireless-keyboard). You can edit it manually.'}
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1">
-                    {isKa ? 'კატეგორია *' : 'Category *'}
-                  </label>
-                  <select
-                    value={normalizeProductCategory(prodForm.category, prodForm.title)}
-                    onChange={e => setProdForm({ ...prodForm, category: e.target.value as Product['category'] })}
-                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-hidden font-medium cursor-pointer"
-                  >
-                    {ADMIN_PRODUCT_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100">
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                      {isKa ? 'ბეიჯის იარლიყი' : 'Badge Label'}
-                    </label>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={Boolean(prodForm.badge)}
-                      onClick={() =>
-                        setProdForm({
-                          ...prodForm,
-                          badge: prodForm.badge ? '' : (promotionConfig.activeCampaign || 'Black Friday'),
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 text-[11px] font-bold cursor-pointer"
-                      title={isKa ? 'ბეიჯის ჩვენება / დამალვა' : 'Show or hide badge label on storefront'}
-                    >
-                      <span className={prodForm.badge ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-400'}>
-                        {prodForm.badge ? (isKa ? 'ჩართულია' : 'On') : (isKa ? 'გამორთულია' : 'Off')}
-                      </span>
-                      <span
-                        className={`relative inline-flex h-4 w-7 shrink-0 rounded-full transition-colors ${
-                          prodForm.badge ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-slate-600'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-3 w-3 mt-0.5 rounded-full bg-white shadow-xs transition-transform ${
-                            prodForm.badge ? 'translate-x-3.5' : 'translate-x-0.5'
-                          }`}
-                        />
-                      </span>
-                    </button>
-                  </div>
-                  <select
-                    value={prodForm.badge ?? ''}
-                    onChange={e => setProdForm({ ...prodForm, badge: e.target.value })}
-                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-hidden cursor-pointer"
-                  >
-                    {EDIT_PRODUCT_BADGE_OPTIONS.map((opt) => (
-                      <option
-                        key={opt.value || 'none'}
-                        value={opt.value}
-                        className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                      >
-                        {isKa ? opt.labelKa : opt.labelEn}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
-                    {isKa ? 'ფასი ($ USD) *' : 'Price ($ USD) *'}
-                  </label>
-                  <input type="number"
-                    step="0.01"
-                    required
-                    value={prodForm.price === '' || prodForm.price === 0 ? '' : prodForm.price}
-                    onChange={e => setProdForm({ ...prodForm, price: e.target.value === '' ? ('' as any) : Number(e.target.value) })}
-                    placeholder=""
-                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
-                    {isKa ? 'ძველი ფასი ($)' : 'Orig Price ($)'}
-                  </label>
-                  <input type="number"
-                    step="0.01"
-                    value={prodForm.origPrice === '' || prodForm.origPrice === undefined || prodForm.origPrice === 0 ? '' : prodForm.origPrice}
-                    onChange={e => setProdForm({ ...prodForm, origPrice: e.target.value === '' ? ('' as any) : Number(e.target.value) })}
-                    placeholder=""
-                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 dark:text-slate-200 mb-1">
-                    {isKa ? 'მარაგი (ერთეული)' : 'Stock Units'}
-                  </label>
-                  <input type="number"
-                    value={prodForm.stock === '' || prodForm.stock === undefined ? '' : prodForm.stock}
-                    onChange={e => setProdForm({ ...prodForm, stock: e.target.value === '' ? ('' as any) : Number(e.target.value) })}
-                    placeholder=""
-                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
-                  />
-                </div>
-              </div>
-
-              {/* Product Images Manager: Up to 5 Images Support */}
-              <div className="space-y-3 bg-slate-50/80 p-4 rounded-3xl border border-slate-200/80">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <div className="flex items-center space-x-2">
-                    <label className="text-xs font-black text-slate-800 dark:text-slate-100 flex items-center space-x-1.5">
-                      <ImageIcon className="w-4 h-4 text-blue-600" />
-                      <span>{isKa ? 'პროდუქტის სურათები' : 'Product Images'}</span>
-                    </label>
-                    <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full ${
-                      prodForm.images.length >= 5
-                        ? 'bg-amber-100 text-amber-800 border border-amber-200'
-                        : 'bg-blue-100 text-blue-700 border border-blue-200'
-                    }`}>
-                      {prodForm.images.length}/5
-                    </span>
-                  </div>
-
-                  <div className="flex items-center space-x-2">
-                    {/* Vision AI Auto-Fill from Primary Image Button */}
-                    <button
-                      type="button"
-                      disabled={isVisionGenerating || (prodForm.images.length === 0 && !prodForm.image)}
-                      onClick={handleVisionAutoFill}
-                      className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white font-extrabold text-[11px] shadow-sm flex items-center space-x-1.5 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
-                      title={isKa ? 'სურათის ანალიზი და მონაცემების ავტო-შევსება' : 'Vision AI: Identify product from image & auto-fill title, description & features'}
-                    >
-                      {isVisionGenerating ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-white" />
-                          <span>{isKa ? 'ანალიზი...' : 'Analyzing Image...'}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="w-3.5 h-3.5 text-amber-300 animate-pulse" />
-                          <span>{isKa ? '✨ სურათიდან ავტო-შევსება' : '✨ Auto-Fill from Image'}</span>
-                        </>
-                      )}
-                    </button>
-
-                    {/* Mode switcher */}
-                    <div className="inline-flex p-0.5 bg-white rounded-xl border border-slate-200 text-[11px] shadow-2xs">
-                      <button
-                        type="button"
-                        onClick={() => setImageInputMode('upload')}
-                        className={`px-2.5 py-1 rounded-lg font-semibold transition-all flex items-center space-x-1 cursor-pointer ${
-                          imageInputMode === 'upload'
-                            ? 'bg-blue-600 text-white shadow-xs'
-                            : 'text-slate-500 hover:text-slate-800 dark:text-slate-100'
-                        }`}
-                      >
-                        <Upload className="w-3 h-3" />
-                        <span>{isKa ? 'ატვირთვა' : 'Upload'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setImageInputMode('url')}
-                        className={`px-2.5 py-1 rounded-lg font-semibold transition-all flex items-center space-x-1 cursor-pointer ${
-                          imageInputMode === 'url'
-                            ? 'bg-blue-600 text-white shadow-xs'
-                            : 'text-slate-500 hover:text-slate-800 dark:text-slate-100'
-                        }`}
-                      >
-                        <LinkIcon className="w-3 h-3" />
-                        <span>{isKa ? 'ლინკი (URL)' : 'Link (URL)'}</span>
-                      </button>
-                    </div>
-                  </div>
-                </div>
-
-                <p className="text-[11px] text-slate-500 leading-relaxed">
-                  {isKa 
-                    ? 'შეგიძლიათ დაამატოთ 5-მდე სურათი. პირველი სურათი (⭐ მთავარი) გამოჩნდება კატალოგში.'
-                    : 'You can add up to 5 images. The first image (⭐ Primary) is displayed on catalog cards.'}
-                </p>
-
-                {/* Upload or URL Inputs */}
-                {imageInputMode === 'upload' ? (
-                  <div className="space-y-2">
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      multiple
-                      accept="image/png, image/jpeg, image/jpg, image/webp, image/gif, image/svg+xml"
-                      onChange={handleFileInputChange}
-                      className="hidden dark:bg-slate-800 dark:text-white dark:border-slate-700 dark:placeholder-slate-400"
-                    />
-
-                    {/* Drag and drop dropzone */}
-                    <div
-                      onDragOver={handleDragOver}
-                      onDragLeave={handleDragLeave}
-                      onDrop={handleDrop}
-                      onClick={() => {
-                        if (prodForm.images.length >= 5) {
-                          addToast(isKa ? 'მაქსიმუმ 5 სურათია დაშვებული' : 'Maximum 5 images allowed', 'warning');
-                        } else {
-                          fileInputRef.current?.click();
-                        }
-                      }}
-                      className={`border-2 border-dashed rounded-2xl p-4 text-center cursor-pointer transition-all ${
-                        isDragging
-                          ? 'border-blue-500 bg-blue-50/80 scale-[1.01]'
-                          : prodForm.images.length >= 5
-                          ? 'border-slate-200 bg-slate-100 opacity-80 cursor-not-allowed'
-                          : 'border-slate-300 bg-white hover:border-blue-500 hover:bg-blue-50/30'
-                      }`}
-                    >
-                      <div className="flex flex-col items-center justify-center space-y-1.5 py-1">
-                        <div className="w-9 h-9 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center">
-                          <UploadCloud className="w-4 h-4" />
-                        </div>
-                        <p className="text-xs font-bold text-slate-800 dark:text-slate-100">
-                          {prodForm.images.length >= 5
-                            ? (isKa ? 'მიღწეულია 5 სურათის ლიმიტი' : '5 images limit reached')
-                            : (isKa ? 'დააჭირეთ ან გადმოათრიეთ სურათები (1-5 ფაილი)' : 'Click to select or drag & drop images (1-5 files)')}
-                        </p>
-                        <p className="text-[10px] text-slate-400">
-                          PNG, JPG, WEBP, GIF
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    <div className="flex items-center space-x-2">
-                      <input type="text"
-                        value={newImageUrl}
-                        onChange={e => setNewImageUrl(e.target.value)}
-                        onKeyDown={e => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleAddImageUrl();
-                          }
-                        }}
-                        placeholder=""
-                        disabled={prodForm.images.length >= 5}
-                        className="flex-1 px-3 py-2 text-xs bg-white border border-slate-200 rounded-xl focus:ring-2 focus:ring-blue-500 focus:outline-hidden disabled:bg-slate-100"
-                      />
-                      <button
-                        type="button"
-                        onClick={handleAddImageUrl}
-                        disabled={prodForm.images.length >= 5 || !newImageUrl.trim()}
-                        className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white font-bold text-xs flex items-center space-x-1 transition-all cursor-pointer shrink-0"
-                      >
-                        <Plus className="w-3.5 h-3.5" />
-                        <span>{isKa ? 'დამატება' : 'Add Image'}</span>
-                      </button>
-                    </div>
-
-                    {/* Presets Quick Selector */}
-                    <div>
-                      <span className="text-[10px] font-bold text-slate-500 block mb-1">
-                        {isKa ? 'სწრაფი ფოტო-შაბლონები (დააჭირეთ დასამატებლად):' : 'Quick image presets (click to add):'}
-                      </span>
-                      <div className="flex items-center space-x-2 overflow-x-auto pb-1">
-                        {presetImages.map((preset, idx) => (
-                          <button
-                            key={idx}
-                            type="button"
-                            onClick={() => appendProdImage(preset.url, preset.label)}
-                            disabled={prodForm.images.length >= 5}
-                            className="shrink-0 p-1 rounded-xl border border-slate-200 bg-white hover:border-blue-500 transition-all disabled:opacity-40 cursor-pointer"
-                            title={preset.label}
-                          >
-                            <CachedImage
-                              src={preset.url}
-                              alt={preset.label}
-                              className="w-9 h-9 object-cover rounded-lg"
-                            />
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* 5-Images Gallery Grid Preview */}
-                {prodForm.images.length > 0 && (
-                  <div className="pt-2 border-t border-slate-200/60 space-y-2">
-                    <div className="flex items-center justify-between flex-wrap gap-2">
-                      <span className="text-[11px] font-bold text-slate-700 dark:text-slate-200 block">
-                        {isKa ? `დამატებული სურათები (${prodForm.images.length}/5):` : `Added Gallery Images (${prodForm.images.length}/5):`}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                      {prodForm.images.map((imgUrl, idx) => {
-                        return (
-                          <div
-                            key={idx}
-                            className={`relative p-2 rounded-2xl border transition-all flex items-center space-x-2.5 bg-white ${
-                              idx === 0
-                                ? 'border-blue-500 ring-2 ring-blue-500/20 shadow-xs'
-                                : 'border-slate-200 hover:border-slate-300'
-                            }`}
-                          >
-                            <div className="relative shrink-0">
-                              <CachedImage
-                                src={imgUrl}
-                                alt={`Product img ${idx + 1}`}
-                                referrerPolicy="no-referrer"
-                                className="w-14 h-14 object-cover rounded-xl border border-slate-100 bg-slate-50"
-                              />
-                            </div>
-                            <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
-                              <div className="flex items-center justify-between">
-                                <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-md ${
-                                  idx === 0
-                                    ? 'bg-blue-600 text-white'
-                                    : 'bg-slate-100 text-slate-600 dark:text-slate-300'
-                                }`}>
-                                  {idx === 0 ? (isKa ? '⭐ მთავარი' : '⭐ Cover') : `#${idx + 1}`}
-                                </span>
-                                
-                                <div className="flex items-center space-x-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => removeProdImage(idx)}
-                                    className="p-1 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                                    title={isKa ? 'სურათის წაშლა' : 'Delete image'}
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-
-                              <div className="flex items-center space-x-1 mt-1.5">
-                                {idx !== 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setPrimaryProdImage(idx)}
-                                    className="text-[10px] font-bold text-blue-600 hover:text-blue-700 hover:underline cursor-pointer"
-                                  >
-                                    {isKa ? 'მთავარად' : 'Set Cover'}
-                                  </button>
-                                )}
-                                <div className="ml-auto flex items-center space-x-0.5">
-                                  {idx > 0 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => moveProdImage(idx, 'left')}
-                                      className="p-1 rounded-md text-slate-400 hover:text-slate-800 dark:text-slate-100 hover:bg-slate-100"
-                                      title="Move left"
-                                    >
-                                      <ArrowLeft className="w-3 h-3" />
-                                    </button>
-                                  )}
-                                  {idx < prodForm.images.length - 1 && (
-                                    <button
-                                      type="button"
-                                      onClick={() => moveProdImage(idx, 'right')}
-                                      className="p-1 rounded-md text-slate-400 hover:text-slate-800 dark:text-slate-100 hover:bg-slate-100"
-                                      title="Move right"
-                                    >
-                                      <ArrowRight className="w-3 h-3" />
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* AI Marketing Ad Copywriter Banner */}
-              <div className="bg-gradient-to-br from-blue-900 via-indigo-900 to-slate-900 p-4 rounded-3xl text-white shadow-xl border border-blue-500/30 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex items-center space-x-2">
-                      <div className="p-1.5 rounded-xl bg-blue-500/20 border border-blue-400/30 text-amber-300">
-                        <Sparkles className="w-4 h-4 animate-pulse" />
-                      </div>
-                      <span className="font-extrabold text-sm tracking-wide text-white">
-                        {isKa ? 'AI აღწერების გენერატორი (სურათებისა და სათაურის მიხედვით)' : 'AI Description Generator (From Images & Title)'}
-                      </span>
-                    </div>
-                    <p className="text-xs text-blue-200 leading-relaxed max-w-xl">
-                      {isKa 
-                        ? 'ატვირთული სურათებისა და სათაურის მიხედვით ქმნის გაყიდვებზე ორიენტირებულ მიმზიდველ სარეკლამო აღწერას (ქართულად & ინგლისურად), 4 მთავარ მახასიათებელს და SEO ბმულს.'
-                        : 'Analyzes your uploaded photos and title to craft high-converting, benefit-driven product descriptions (EN & KA), 4 key selling points, and SEO slug.'}
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={isGeneratingCopy || (!prodForm.title?.trim() && !prodForm.titleKa?.trim() && prodForm.images.length === 0)}
-                    onClick={() => handleGenerateAdCopy('all')}
-                    className="px-4 py-2.5 bg-gradient-to-r from-blue-500 to-indigo-600 hover:from-blue-400 hover:to-indigo-500 text-white font-extrabold text-xs rounded-2xl shadow-lg hover:shadow-blue-500/25 border border-white/20 flex items-center justify-center space-x-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0 active:scale-95"
-                  >
-                    {isGeneratingCopy ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin text-white" />
-                        <span>{isKa ? 'მიმდინარეობს გენერირება...' : 'Generating Description...'}</span>
-                      </>
-                    ) : (
-                      <>
-                        <Wand2 className="w-4 h-4 text-amber-300" />
-                        <span>{isKa ? '✨ აღწერის გენერაცია (სურათებით & სათაურით)' : '✨ Generate Description from Images & Title'}</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-
-                {/* Copy Style / Tone selector pills */}
-                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/10 text-[11px]">
-                  <span className="text-blue-200 font-semibold">{isKa ? 'სარეკლამო სტილი:' : 'Ad Copy Style:'}</span>
-                  <button
-                    type="button"
-                    onClick={() => setAdTone('high-converting')}
-                    className={`px-3 py-1 rounded-xl font-bold transition-all cursor-pointer ${
-                      adTone === 'high-converting' 
-                        ? 'bg-white text-blue-900 shadow-md font-extrabold' 
-                        : 'bg-white/10 text-white/90 hover:bg-white/20'
-                    }`}
-                  >
-                    🔥 {isKa ? 'მაღალკონვერსიული რეკლამა' : 'High-Converting Sales'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAdTone('tech')}
-                    className={`px-3 py-1 rounded-xl font-bold transition-all cursor-pointer ${
-                      adTone === 'tech' 
-                        ? 'bg-white text-blue-900 shadow-md font-extrabold' 
-                        : 'bg-white/10 text-white/90 hover:bg-white/20'
-                    }`}
-                  >
-                    ⚡ {isKa ? 'ტექნიკური & დეტალური' : 'Tech & Specs'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAdTone('luxury')}
-                    className={`px-3 py-1 rounded-xl font-bold transition-all cursor-pointer ${
-                      adTone === 'luxury' 
-                        ? 'bg-white text-blue-900 shadow-md font-extrabold' 
-                        : 'bg-white/10 text-white/90 hover:bg-white/20'
-                    }`}
-                  >
-                    💎 {isKa ? 'პრემიუმ / ელიტარული' : 'Luxury & Premium'}
-                  </button>
-                </div>
-              </div>
-
-               {/* Product Description (EN) */}
-              <div className="space-y-3">
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                      {isKa ? 'პროდუქტის სარეკლამო აღწერა (EN - Strictly English)' : 'Product Description (EN - Strictly English)'}
-                    </label>
-                    <button
-                      type="button"
-                      disabled={isGeneratingCopy}
-                      onClick={() => handleGenerateAdCopy('descriptionEn')}
-                      className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center space-x-1 cursor-pointer disabled:opacity-50"
-                      title="Generate English advertising copy"
-                    >
-                      <Sparkles className="w-3 h-3 text-blue-500" />
-                      <span>{isKa ? '✨ AI აღწერა (EN)' : '✨ AI Copy (EN)'}</span>
-                    </button>
-                  </div>
-                  <textarea 
-                    rows={4}
-                    value={prodForm.description ?? ''}
-                    onChange={e => setProdForm({ ...prodForm, description: e.target.value })}
-                    placeholder="Enter unique product description in English based strictly on the product title..."
-                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-hidden leading-relaxed"
-                  />
-                </div>
-              </div>
-
-              {/* 4 Key Features Section (Strictly English) */}
-              <div className="bg-blue-50/50 p-4 rounded-3xl border border-blue-100 space-y-3">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <label className="text-xs font-black text-slate-900 dark:text-white flex items-center space-x-1.5">
-                      <Sparkles className="w-4 h-4 text-blue-600" />
-                      <span>{isKa ? '4 ძირითადი მახასიათებელი (Key Features - EN)' : '4 Key Features (Selling Points - EN)'}</span>
-                    </label>
-                    <p className="text-[11px] text-slate-500 mt-0.5">
-                      {isKa 
-                        ? 'მყიდველისთვის მიმზიდველი 4 მთავარი პუნქტი ინგლისურ ენაზე' 
-                        : 'Attractive highlights displayed on product detail & quick view'}
-                    </p>
-                  </div>
-
-                  <button
-                    type="button"
-                    disabled={isGeneratingCopy}
-                    onClick={() => handleGenerateAdCopy('features')}
-                    className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] shadow-xs transition-all cursor-pointer shrink-0 disabled:opacity-50"
-                    title="Auto-generate 4 features in English"
-                  >
-                    <Wand2 className="w-3.5 h-3.5 text-amber-300" />
-                    <span>{isKa ? '🪄 AI 4 მახასიათებელი' : '🪄 AI 4 Features'}</span>
-                  </button>
-                </div>
-
-                <div className="space-y-2 pt-1">
-                  {[0, 1, 2, 3].map((featIdx) => {
-                    const currentVal = prodForm.featuresEn?.[featIdx] ?? '';
-                    return (
-                      <div key={featIdx} className="flex items-center space-x-2 bg-white p-1.5 pl-2.5 rounded-xl border border-slate-200 shadow-2xs">
-                        <div className="w-5 h-5 rounded-full bg-emerald-50 text-emerald-600 border border-emerald-200 flex items-center justify-center font-bold text-[10px] shrink-0">
-                          {featIdx + 1}
-                        </div>
-                        <input type="text"
-                          value={currentVal}
-                          onChange={e => handleFeatureChange(featIdx, e.target.value, 'en')}
-                          placeholder={`Key feature #${featIdx + 1} (English selling point)`}
-                          className="flex-1 text-xs text-slate-800 dark:text-slate-100 focus:outline-hidden"
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Queued Imported Customer Reviews Preview */}
-              {!editingProduct && Array.isArray(prodForm.pendingReviews) && prodForm.pendingReviews.length > 0 && (
-                <div className="bg-slate-900 text-white p-4 rounded-3xl border border-slate-800 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-black flex items-center gap-2 text-white">
-                      <MessageSquare className="w-4 h-4 text-amber-400" />
-                      <span>Imported Customer Reviews Queued ({prodForm.pendingReviews.length})</span>
-                    </span>
-                    <span className="text-[10px] text-emerald-300 font-semibold">
-                      Saved to D1 product_reviews on publish
-                    </span>
-                  </div>
-                  <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                    {prodForm.pendingReviews.map((rev, idx) => (
-                      <div
-                        key={`modal-rev-${idx}`}
-                        className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 flex items-start justify-between gap-2 text-xs"
-                      >
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex items-center gap-2 text-[11px]">
-                            <span className="font-bold text-white">{rev.author_name}</span>
-                            <span className="text-amber-400">{'★'.repeat(rev.rating)}</span>
-                            {rev.review_date && <span className="text-slate-400 text-[10px]">{rev.review_date}</span>}
-                          </div>
-                          {rev.title && <p className="font-semibold text-slate-200 text-[11px]">{rev.title}</p>}
-                          <p className="text-slate-400 text-[11px] line-clamp-2">{rev.comment}</p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setProdForm((prev) => ({
-                              ...prev,
-                              pendingReviews: (prev.pendingReviews || []).filter((_, i) => i !== idx),
-                            }))
-                          }
-                          className="p-1 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer shrink-0"
-                          title="Remove review"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* GLOBAL PRODUCT VIDEOS SECTION */}
-              <div className="bg-slate-900 text-white p-4 rounded-3xl border border-slate-800 space-y-3">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-black flex items-center space-x-2 text-white">
-                    <Video className="w-4 h-4 text-red-500" />
-                    <span>{isKa ? '🎥 პროდუქტის ვიდეოები (Global Product Videos)' : '🎥 Global Product Videos'}</span>
-                  </label>
-                  <span className="text-[10px] text-slate-400">
-                    {isKa ? 'ჩნდება გალერეაში ყველა ფერისთვის' : 'Appears in media gallery for all variants'}
-                  </span>
-                </div>
-
-                {/* Add YouTube / Upload Video form */}
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 bg-slate-950 p-3 rounded-2xl border border-slate-800">
-                  <div className="sm:col-span-6">
-                    <input type="text"
-                      value={newVideoUrl}
-                      onChange={e => setNewVideoUrl(e.target.value)}
-                      placeholder={isKa ? 'YouTube URL ბმული (https://youtube.com/watch?v=...)' : 'YouTube URL (https://youtube.com/...)'}
-                      className="w-full px-3 py-2 text-xs bg-slate-900 border border-slate-800 rounded-xl text-white focus:outline-hidden focus:ring-1 focus:ring-red-500"
-                    />
-                  </div>
-                  <div className="sm:col-span-4">
-                    <input type="text"
-                      value={newVideoTitle}
-                      onChange={e => setNewVideoTitle(e.target.value)}
-                      placeholder={isKa ? 'ვიდეოს სათაური' : 'Video title (optional)'}
-                      className="w-full px-3 py-2 text-xs bg-slate-900 border border-slate-800 rounded-xl text-white focus:outline-hidden focus:ring-1 focus:ring-red-500"
-                    />
-                  </div>
-                  <div className="sm:col-span-2 flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={handleAddYouTubeVideo}
-                      className="w-full py-2 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-xl transition-colors cursor-pointer flex items-center justify-center space-x-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>YouTube</span>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Upload MP4 File directly */}
-                <div className="flex items-center justify-between pt-1">
-                  <input
-                    ref={videoFileInputRef}
-                    type="file"
-                    accept="video/mp4,video/webm,video/ogg"
-                    onChange={handleUploadVideoFile}
-                    className="hidden dark:bg-slate-800 dark:text-white dark:border-slate-700 dark:placeholder-slate-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => videoFileInputRef.current?.click()}
-                    className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold border border-slate-700 transition-colors flex items-center space-x-1.5 cursor-pointer"
-                  >
-                    <Upload className="w-3.5 h-3.5 text-blue-400" />
-                    <span>{isKa ? 'MP4/WebM ვიდეო ფაილის ატვირთვა R2-ში' : 'Upload MP4/WebM Video to R2'}</span>
-                  </button>
-                  <span className="text-[10px] text-slate-500">Max 50MB</span>
-                </div>
-
-                {/* Video items list */}
-                {parseVideos(prodForm.videos).length > 0 && (
-                  <div className="space-y-2 pt-2 border-t border-slate-800">
-                    {parseVideos(prodForm.videos).map((vid, idx) => (
-                      <div key={vid.id || idx} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs">
-                        <div className="flex items-center space-x-2.5 min-w-0">
-                          <div className={`p-1.5 rounded-lg ${vid.type === 'youtube' ? 'bg-red-500/20 text-red-400' : 'bg-blue-500/20 text-blue-400'}`}>
-                            <Film className="w-4 h-4" />
-                          </div>
-                          <div className="min-w-0">
-                            <p className="font-bold text-white truncate">{vid.title || 'Product Video'}</p>
-                            <p className="text-[10px] text-slate-400 font-mono truncate">{vid.url}</p>
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveVideo(idx)}
-                          className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* VARIANTS BUILDER SECTION (Colors, Sizes, Prices & Images) */}
-              <div className="space-y-2">
-                {prodForm.images.length > 0 && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                      {isKa
-                        ? 'AI Vision სურათებიდან ფერის ვარიანტების ავტომატური ამოცნობა'
-                        : 'AutoColorVision: Detect color swatches from product gallery'}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={isDetectingModalColors}
-                      onClick={handleAutoDetectModalColors}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 shadow-xs"
-                    >
-                      {isDetectingModalColors ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          <span>{isKa ? 'ფერების ამოცნობა...' : 'Detecting Colors...'}</span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                          <span>{isKa ? '✨ ფერების ამოცნობა სურათებიდან' : '✨ Auto-Detect Colors from Photos'}</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                )}
-
-                <AdminVariantBuilder
-                  variants={parseVariants(prodForm.variants)}
-                  onChange={(nextVariants) =>
-                    setProdForm((prev) => ({ ...prev, variants: nextVariants }))
-                  }
-                  availableImages={prodForm.images}
-                  defaultPrice={Number(prodForm.price) || 0}
-                  onUploadImage={async (file) => {
-                    addToast(
-                      isKa
-                        ? `იტვირთება „${file.name}“ Cloudflare R2-ში...`
-                        : `Uploading "${file.name}" to Cloudflare R2...`,
-                      'info'
-                    );
-                    const url = await uploadImageToR2(file, prodForm.title || 'variant');
-                    addToast(
-                      isKa ? 'ვარიანტის სურათი აიტვირთა!' : 'Variant image uploaded!',
-                      'success'
-                    );
-                    return url;
-                  }}
-                  isKa={isKa}
-                />
-              </div>
-
-              <div className="pt-2 flex justify-end space-x-2">
-                <button
-                  type="button"
-                  onClick={() => setIsProductModalOpen(false)}
-                  className="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 dark:text-slate-200 font-bold text-xs transition-colors cursor-pointer"
-                >
-                  {isKa ? 'გაუქმება' : 'Cancel'}
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSavingProduct}
-                  className={`px-5 py-2.5 rounded-xl text-white font-bold text-xs shadow-md transition-all cursor-pointer flex items-center space-x-2 ${
-                    isSavingProduct ? 'bg-slate-400 cursor-not-allowed opacity-80' : 'bg-blue-600 hover:bg-blue-700'
-                  }`}
-                >
-                  {isSavingProduct ? (
-                    <>
-                      <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></span>
-                      <span>{isKa ? 'ინახება...' : 'Saving...'}</span>
-                    </>
-                  ) : (
-                    <span>{isKa ? 'შენახვა' : 'Save Product'}</span>
-                  )}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      {/* Add / Edit Product Modal (Frosted Ice Luxury Dark Mode) */}
+      <AdminProductModal
+        isOpen={isProductModalOpen}
+        isKa={isKa}
+        editingProduct={editingProduct}
+        prodForm={prodForm}
+        setProdForm={setProdForm}
+        imageInputMode={imageInputMode}
+        setImageInputMode={setImageInputMode}
+        newImageUrl={newImageUrl}
+        setNewImageUrl={setNewImageUrl}
+        isDragging={isDragging}
+        fileInputRef={fileInputRef}
+        videoFileInputRef={videoFileInputRef}
+        newVideoUrl={newVideoUrl}
+        setNewVideoUrl={setNewVideoUrl}
+        newVideoTitle={newVideoTitle}
+        setNewVideoTitle={setNewVideoTitle}
+        isVisionGenerating={isVisionGenerating}
+        isGeneratingCopy={isGeneratingCopy}
+        isDetectingModalColors={isDetectingModalColors}
+        isSavingProduct={isSavingProduct}
+        isAutoFetchingProductReviews={isAutoFetchingProductReviews}
+        activeCampaignBadge={promotionConfig.activeCampaign || 'Black Friday'}
+        copySourceMode={copySourceMode}
+        htmlImportSnapshot={htmlImportSnapshot}
+        generatedCopyCache={generatedCopyCache}
+        youtubeTags={youtubeTags}
+        setYoutubeTags={setYoutubeTags}
+        socialHashtags={socialHashtags}
+        setSocialHashtags={setSocialHashtags}
+        onClose={() => setIsProductModalOpen(false)}
+        onSubmit={handleSaveProduct}
+        onOpenSocialShare={handleOpenSocialShare}
+        onOpenYouTubeShorts={handleOpenYouTubeShorts}
+        onOpenKlingStudio={handleOpenKlingStudio}
+        onImportReviewsClick={handleImportReviewsButtonClick}
+        onVisionAutoFill={handleVisionAutoFill}
+        onGenerateLuxuryCopy={handleGenerateLuxuryCopy}
+        onRestoreOrSwitchCopyMode={handleRestoreOrSwitchCopyMode}
+        onHandleFileInputChange={handleFileInputChange}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        onAddImageUrl={handleAddImageUrl}
+        onRemoveImage={removeProdImage}
+        onSetPrimaryImage={setPrimaryProdImage}
+        onMoveImage={moveProdImage}
+        onReorderImages={reorderProdImages}
+        onFeatureChange={handleFeatureChange}
+        onAddYouTubeVideo={handleAddYouTubeVideo}
+        onUploadVideoFile={handleUploadVideoFile}
+        onRemoveVideo={handleRemoveVideo}
+        onAutoDetectColors={handleAutoDetectModalColors}
+        onUploadVariantImage={async (file) => {
+          addToast(
+            isKa
+              ? `იტვირთება „${file.name}“ Cloudflare R2-ში...`
+              : `Uploading "${file.name}" to Cloudflare R2...`,
+            'info'
+          );
+          const url = await uploadImageToR2(file, prodForm.title || 'variant');
+          addToast(isKa ? 'ვარიანტის სურათი აიტვირთა!' : 'Variant image uploaded!', 'success');
+          return url;
+        }}
+        onNotify={(msg, type) => addToast(msg, type || 'info')}
+      />
 
       {/* Logo Preview Modal with 5 options selector */}
       <LogoPreviewModal

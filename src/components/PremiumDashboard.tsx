@@ -237,7 +237,42 @@ const CustomChartTooltip = ({ active, payload, label }: any) => {
 };
 
 export default function PremiumDashboard() {
-  const [dateFilter, setDateFilter] = useState('last7d');
+  const [dateFilter, setDateFilter] = useState(() => {
+    try {
+      return localStorage.getItem('dbuy_admin_date_filter') || 'today';
+    } catch {
+      return 'today';
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('dbuy_admin_date_filter', dateFilter);
+    } catch {}
+  }, [dateFilter]);
+
+  const [activeNowCount, setActiveNowCount] = useState(0);
+  useEffect(() => {
+    let isMounted = true;
+    const fetchActiveNow = async () => {
+      if (document.hidden) return;
+      try {
+        const res = await fetch('/api/analytics');
+        if (res.ok) {
+          const d = await res.json();
+          if (isMounted) setActiveNowCount(Number(d.liveNow || 0));
+        }
+      } catch {}
+    };
+    fetchActiveNow();
+    const interval = setInterval(fetchActiveNow, 20000);
+    const handleVis = () => { if (!document.hidden) fetchActiveNow(); };
+    document.addEventListener('visibilitychange', handleVis);
+    return () => {
+      isMounted = false;
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVis);
+    };
+  }, []);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [customStartDate, setCustomStartDate] = useState(() => {
     const d = new Date(Date.now() - 6 * DAY_MS);
@@ -997,7 +1032,13 @@ export default function PremiumDashboard() {
           {/* Card 2: Total Visitors */}
           <div className="bg-[#0e131f] border border-slate-800/90 p-7 rounded-3xl flex items-center justify-between relative overflow-hidden shadow-xl">
             <div className="space-y-4">
-              <p className="text-slate-400 text-base font-medium">Total Visitors</p>
+              <div className="flex flex-wrap items-center gap-3">
+                <p className="text-slate-400 text-base font-medium">Total Visitors</p>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-bold">
+                  <span className={`w-2 h-2 rounded-full ${activeNowCount > 0 ? 'bg-emerald-400 animate-ping' : 'bg-slate-500'}`} />
+                  {activeNowCount} Active Now
+                </span>
+              </div>
               <h3 className="text-4xl font-extrabold text-white tracking-tight">
                 {kpiMetrics.totalVisitors.toLocaleString()}
               </h3>

@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
 import { CachedImage } from './CachedImage';
 import { smartApiFetch } from '../lib/api';
@@ -21,6 +21,10 @@ import {
   Hash,
   Youtube,
   Share2,
+  KeyRound,
+  RefreshCw,
+  LogIn,
+  X,
 } from 'lucide-react';
 
 interface AdminDescriptionsTabProps {
@@ -139,7 +143,17 @@ function isTransientGatewayStatus(status: number): boolean {
 }
 
 export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa }) => {
-  const { products, user, adminSecretSlug, refreshServerStore, addToast } = useStore();
+  const {
+    products,
+    user,
+    adminSecretSlug,
+    updateAdminSecretSlug,
+    refreshAuthSession,
+    setIsAuthModalOpen,
+    setActiveAuthTab,
+    refreshServerStore,
+    addToast,
+  } = useStore();
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
@@ -159,6 +173,79 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
   const [completedCount, setCompletedCount] = useState(0);
   const [batchTotalCount, setBatchTotalCount] = useState(0);
   const cancelRequestedRef = useRef(false);
+  const authAbortRef = useRef(false);
+
+  // Re-authentication state when HTTP 401/403 occurs (preserves selectedIds & previews)
+  const [authIssue, setAuthIssue] = useState<{ status: number; message: string } | null>(null);
+  const [isRefreshingAuth, setIsRefreshingAuth] = useState(false);
+  const [showSlugVerify, setShowSlugVerify] = useState(false);
+  const [slugVerifyInput, setSlugVerifyInput] = useState(() => adminSecretSlug || '');
+  const prevAuthSigRef = useRef(`${user?.email || ''}|${user?.sessionToken || ''}|${user?.isLoggedIn ? '1' : '0'}`);
+
+  useEffect(() => {
+    const nextSig = `${user?.email || ''}|${user?.sessionToken || ''}|${user?.isLoggedIn ? '1' : '0'}`;
+    if (nextSig !== prevAuthSigRef.current) {
+      prevAuthSigRef.current = nextSig;
+      if (authIssue && user?.isLoggedIn && user?.sessionToken) {
+        setAuthIssue(null);
+        addToast(
+          isKa
+            ? 'ავტორიზაცია განახლდა — შეგიძლიათ გაიმეოროთ შეცდომები ან დაიწყოთ თავიდან.'
+            : 'Admin session updated — your selected items & previews are preserved and ready to retry.',
+          'success'
+        );
+      }
+    }
+  }, [user?.email, user?.sessionToken, user?.isLoggedIn, authIssue, isKa, addToast]);
+
+  const handleRefreshSession = async () => {
+    if (isRefreshingAuth) return;
+    setIsRefreshingAuth(true);
+    try {
+      const ok = await refreshAuthSession();
+      if (ok) {
+        setAuthIssue(null);
+        addToast(
+          isKa
+            ? 'სესია წარმატებით განახლდა! დააჭირეთ Retry Failed ან Generate.'
+            : 'Session verified & refreshed! You can now retry without losing selections or previews.',
+          'success'
+        );
+      } else {
+        addToast(
+          isKa
+            ? 'აქტიური სერვერის სესია ვერ მოიძებნა — გთხოვთ შეხვიდეთ ადმინის Google ანგარიშით ან დაადასტუროთ Admin Slug.'
+            : 'No active server session found — sign in with your admin Google account or verify your admin slug.',
+          'warning'
+        );
+      }
+    } finally {
+      setIsRefreshingAuth(false);
+    }
+  };
+
+  const handleOpenGoogleReauth = () => {
+    setActiveAuthTab('login');
+    setIsAuthModalOpen(true);
+  };
+
+  const handleVerifySlugSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = slugVerifyInput.trim().toLowerCase().replace(/[^a-z0-9-_]/g, '');
+    if (!trimmed || trimmed.length < 5) {
+      addToast(
+        isKa ? 'Admin slug უნდა შეიცავდეს მინიმუმ 5 სიმბოლოს' : 'Admin slug must be at least 5 characters',
+        'warning'
+      );
+      return;
+    }
+    const updated = updateAdminSecretSlug(trimmed);
+    if (updated) {
+      setSlugVerifyInput(trimmed);
+      setShowSlugVerify(false);
+      setAuthIssue(null);
+    }
+  };
 
   // Filtered products
   const filteredProducts = useMemo(() => {
@@ -380,6 +467,12 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
       const { httpStatus, parsed: genData, message, attempts } = await parseApiResponsePayload(genResponse);
 
       if (!genResponse.ok || !genData?.success) {
+        if (httpStatus === 401 || httpStatus === 403) {
+          setAuthIssue({
+            status: httpStatus,
+            message: message || 'Admin authentication required (sign in with admin Google account or verify admin slug)',
+          });
+        }
         addToast(
           `[HTTP ${httpStatus}] ${message || 'Failed to generate viral tags'}`,
           'error'
@@ -459,6 +552,14 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
       const genPayload = await parseApiResponsePayload(genResponse);
 
       if (!genResponse.ok) {
+        if (genPayload.httpStatus === 401 || genPayload.httpStatus === 403) {
+          authAbortRef.current = true;
+          cancelRequestedRef.current = true;
+          setAuthIssue({
+            status: genPayload.httpStatus,
+            message: genPayload.message,
+          });
+        }
         setProgressMap((prev) => ({
           ...prev,
           [id]: {
@@ -505,6 +606,14 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
           : Array.isArray(firstResult?.attempts)
           ? firstResult.attempts.map(String)
           : genPayload.attempts;
+        if (errStatus === 401 || errStatus === 403) {
+          authAbortRef.current = true;
+          cancelRequestedRef.current = true;
+          setAuthIssue({
+            status: errStatus,
+            message: String(errMsg),
+          });
+        }
         setProgressMap((prev) => ({
           ...prev,
           [id]: {
@@ -543,6 +652,14 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
       const savePayload = await parseApiResponsePayload(saveResponse);
 
       if (!saveResponse.ok) {
+        if (savePayload.httpStatus === 401 || savePayload.httpStatus === 403) {
+          authAbortRef.current = true;
+          cancelRequestedRef.current = true;
+          setAuthIssue({
+            status: savePayload.httpStatus,
+            message: savePayload.message,
+          });
+        }
         setProgressMap((prev) => ({
           ...prev,
           [id]: {
@@ -561,6 +678,14 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
         const errMsg =
           saveData?.error ||
           (saveData === null ? savePayload.message : 'Failed to persist description to D1');
+        if (errStatus === 401 || errStatus === 403) {
+          authAbortRef.current = true;
+          cancelRequestedRef.current = true;
+          setAuthIssue({
+            status: errStatus,
+            message: String(errMsg),
+          });
+        }
         setProgressMap((prev) => ({
           ...prev,
           [id]: {
@@ -629,6 +754,7 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
     setPendingTargetIds(null);
     setIsProcessing(true);
     cancelRequestedRef.current = false;
+    authAbortRef.current = false;
     setCompletedCount(0);
     setBatchTotalCount(idsList.length);
 
@@ -672,20 +798,48 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
     await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
     const wasCancelled = cancelRequestedRef.current;
+    const stoppedForAuth = authAbortRef.current;
     setIsProcessing(false);
+
+    // Clear unstarted 'pending' placeholders if cancelled/stopped early so selectedIds & previews remain cleanly intact
+    if (wasCancelled) {
+      setProgressMap((prev) => {
+        const next = { ...prev };
+        for (const id of idsList) {
+          if (next[id]?.status === 'pending') {
+            delete next[id];
+          }
+        }
+        return next;
+      });
+    }
+
     if (successCount > 0) {
+      if (!stoppedForAuth) {
+        setAuthIssue(null);
+      }
       await refreshServerStore(true);
     }
 
     addToast(
-      wasCancelled
+      stoppedForAuth
+        ? isKa
+          ? 'ავტორიზაციის განახლებაა საჭირო (HTTP 401/403) — მონიშნული პროდუქტები და აღწერების პრევიუ შენახულია.'
+          : 'Re-authentication required (HTTP 401/403) — selected items and description previews are preserved.'
+        : wasCancelled
         ? isKa
           ? `შეჩერდა! განახლდა: ${successCount}, შეცდომა: ${failCount}`
           : `Batch stopped. Updated: ${successCount}, Failed: ${failCount}`
         : isKa
         ? `დასრულდა! წარმატებული: ${successCount}, წარუმატებელი: ${failCount}`
         : `Description update complete! Updated: ${successCount}, Failed: ${failCount}`,
-      failCount === 0 && successCount > 0 ? 'success' : successCount > 0 ? 'warning' : 'error'
+      stoppedForAuth
+        ? 'warning'
+        : failCount === 0 && successCount > 0
+        ? 'success'
+        : successCount > 0
+        ? 'warning'
+        : 'error'
     );
   };
 
@@ -769,6 +923,102 @@ export const AdminDescriptionsTab: React.FC<AdminDescriptionsTabProps> = ({ isKa
           </div>
         </div>
       </div>
+
+      {/* Re-Authentication Action Banner (HTTP 401 / 403 without losing selections or description previews) */}
+      {authIssue && (
+        <div className="p-5 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 shadow-sm space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-xl bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-400/30 shrink-0 mt-0.5">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2 py-0.5 rounded-md bg-amber-200/80 dark:bg-amber-900 text-amber-900 dark:text-amber-200 font-mono text-[11px] font-black">
+                    HTTP {authIssue.status}
+                  </span>
+                  <h3 className="text-sm font-black text-amber-950 dark:text-amber-100">
+                    {isKa
+                      ? 'საჭიროა ადმინისტრატორის სესიის განახლება / დადასტურება'
+                      : 'Admin Re-Authentication Required'}
+                  </h3>
+                </div>
+                <p className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed">
+                  {authIssue.message}
+                </p>
+                <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                  {isKa
+                    ? `თქვენი ${selectedIds.size} მონიშნული პროდუქტი და არსებული აღწერების პრევიუ უსაფრთხოდ შენახულია. განაახლეთ სესია და დააჭირეთ Retry Failed.`
+                    : `Your ${selectedIds.size} selected item${selectedIds.size === 1 ? '' : 's'} and all existing description previews are safely preserved. Refresh or re-sign in, then click Retry Failed.`}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAuthIssue(null)}
+              aria-label="Dismiss auth notice"
+              className="p-1.5 rounded-lg text-amber-700 dark:text-amber-300 hover:bg-amber-200/50 dark:hover:bg-amber-900/50 transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 pl-0 sm:pl-12">
+            <button
+              type="button"
+              disabled={isRefreshingAuth}
+              onClick={handleRefreshSession}
+              className="px-3.5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-60 text-white text-xs font-bold shadow-sm transition-colors cursor-pointer inline-flex items-center gap-1.5"
+            >
+              {isRefreshingAuth ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <RefreshCw className="w-3.5 h-3.5" />
+              )}
+              <span>{isKa ? 'სესიის განახლება' : 'Refresh Session'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleOpenGoogleReauth}
+              className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 text-xs font-bold shadow-sm transition-colors cursor-pointer inline-flex items-center gap-1.5"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>{isKa ? 'Google-ით ხელახლა შესვლა' : 'Sign In with Google'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSlugVerifyInput(adminSecretSlug || '');
+                setShowSlugVerify((prev) => !prev);
+              }}
+              className="px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 hover:bg-amber-100/60 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 text-xs font-bold transition-colors cursor-pointer inline-flex items-center gap-1.5"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>{isKa ? 'Admin Slug-ის დადასტურება' : 'Verify Admin Slug'}</span>
+            </button>
+          </div>
+
+          {showSlugVerify && (
+            <form onSubmit={handleVerifySlugSubmit} className="flex flex-wrap items-center gap-2 pl-0 sm:pl-12 pt-1">
+              <input
+                type="text"
+                value={slugVerifyInput}
+                onChange={(e) => setSlugVerifyInput(e.target.value)}
+                placeholder={isKa ? 'შეიყვანეთ საიდუმლო Admin Slug...' : 'Enter configured secret admin slug...'}
+                className="flex-1 min-w-[220px] max-w-sm px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 text-xs font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-amber-500"
+              />
+              <button
+                type="submit"
+                className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer transition-colors"
+              >
+                {isKa ? 'გააქტიურება' : 'Apply Slug'}
+              </button>
+            </form>
+          )}
+        </div>
+      )}
 
       {/* Filter & Search Bar */}
       <div className="bg-white dark:bg-slate-900 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm flex flex-wrap items-center justify-between gap-4">

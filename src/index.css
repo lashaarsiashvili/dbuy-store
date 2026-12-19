@@ -1964,4 +1964,32 @@ html.theme-glacier .glacier-footer input[type="email"]::placeholder {
   }
 }
 
+/* ==========================================================================
+   FROSTED ICE ADMIN PRODUCT MODAL SCOPED PALETTE
+   Protects the luxury dark-mode modal from global .dark utility overrides.
+   ========================================================================== */
+.glacier-product-modal input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not([type="range"]):not(.bg-transparent),
+.glacier-product-modal textarea:not(.bg-transparent),
+.glacier-product-modal select:not(.bg-transparent) {
+  background-color: #071a25 !important;
+  color: #f8fcff !important;
+  border-color: rgba(148, 224, 255, 0.26) !important;
+}
 
+.glacier-product-modal input:focus:not(.bg-transparent),
+.glacier-product-modal textarea:focus:not(.bg-transparent),
+.glacier-product-modal select:focus:not(.bg-transparent) {
+  background-color: #071a25 !important;
+  color: #ffffff !important;
+  border-color: #7dd3fc !important;
+}
+
+.glacier-product-modal input::placeholder,
+.glacier-product-modal textarea::placeholder {
+  color: #6e98b3 !important;
+}
+
+.glacier-product-modal option {
+  background-color: #061620 !important;
+  color: #f8fcff !important;
+}

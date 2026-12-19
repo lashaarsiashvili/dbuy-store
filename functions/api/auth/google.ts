@@ -6,6 +6,7 @@ import {
   ensureUsersRegistrationColumns,
   getOrderCorsHeaders,
   buildSessionCookieHeader,
+  isAdminEmail,
 } from '../../_helpers/ordersDb';
 
 interface D1Database {
@@ -25,6 +26,8 @@ interface D1Database {
 export interface Env {
   DB?: D1Database;
   STORE_KV?: any;
+  ADMIN_EMAIL?: string;
+  ADMIN_EMAILS?: string;
 }
 
 function generateSecureSessionToken(): string {
@@ -56,9 +59,70 @@ export const onRequestOptions = async (context: { request: Request }) => {
   return new Response(null, { status: 204, headers: corsHeaders });
 };
 
+async function verifyGoogleToken(params: {
+  expectedEmail: string;
+  accessToken?: string;
+  idToken?: string;
+}): Promise<{ ok: boolean; email?: string; sub?: string; name?: string; picture?: string; error?: string }> {
+  const { expectedEmail, accessToken, idToken } = params;
+
+  if (accessToken) {
+    try {
+      const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (!res.ok) {
+        return { ok: false, error: `Google userinfo verification failed (HTTP ${res.status})` };
+      }
+      const info: any = await res.json().catch(() => null);
+      const verifiedEmail = typeof info?.email === 'string' ? info.email.trim().toLowerCase() : '';
+      if (!verifiedEmail || verifiedEmail !== expectedEmail) {
+        return { ok: false, error: 'Google token email mismatch' };
+      }
+      return {
+        ok: true,
+        email: verifiedEmail,
+        sub: typeof info?.sub === 'string' ? info.sub : undefined,
+        name: typeof info?.name === 'string' ? info.name : undefined,
+        picture: typeof info?.picture === 'string' ? info.picture : undefined,
+      };
+    } catch {
+      return { ok: false, error: 'Failed to reach Google OAuth verification service' };
+    }
+  }
+
+  if (idToken) {
+    try {
+      const res = await fetch(
+        `https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`
+      );
+      if (!res.ok) {
+        return { ok: false, error: `Google ID token verification failed (HTTP ${res.status})` };
+      }
+      const info: any = await res.json().catch(() => null);
+      const verifiedEmail = typeof info?.email === 'string' ? info.email.trim().toLowerCase() : '';
+      const isVerifiedFlag = info?.email_verified === true || info?.email_verified === 'true';
+      if (!verifiedEmail || !isVerifiedFlag || verifiedEmail !== expectedEmail) {
+        return { ok: false, error: 'Google ID token email verification failed' };
+      }
+      return {
+        ok: true,
+        email: verifiedEmail,
+        sub: typeof info?.sub === 'string' ? info.sub : undefined,
+        name: typeof info?.name === 'string' ? info.name : undefined,
+        picture: typeof info?.picture === 'string' ? info.picture : undefined,
+      };
+    } catch {
+      return { ok: false, error: 'Failed to verify Google ID token' };
+    }
+  }
+
+  return { ok: false, error: 'Missing Google OAuth token' };
+}
+
 async function ensureAuthTables(db: D1Database): Promise<void> {
   try {
-    // 1. Main Users Table (plus safe additive migration for is_registered & updated_at)
+    // 1. Main Users & Sessions Tables (plus safe additive migrations)
     await ensureUsersRegistrationColumns(db);
 
     // 2. Isolated Personal Profile & Data Space Table
@@ -76,18 +140,7 @@ async function ensureAuthTables(db: D1Database): Promise<void> {
       );
     `);
 
-    // 3. User Sessions Table
-    await db.exec(`
-      CREATE TABLE IF NOT EXISTS user_sessions (
-        session_token TEXT PRIMARY KEY,
-        user_id TEXT NOT NULL,
-        email TEXT NOT NULL,
-        expires_at DATETIME,
-        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-      );
-    `);
-
-    // 4. Ensure store_kv exists for backward compatibility
+    // 3. Ensure store_kv exists for backward compatibility
     await db.exec(`
       CREATE TABLE IF NOT EXISTS store_kv (
         key TEXT PRIMARY KEY,
@@ -104,16 +157,48 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
   const corsHeaders = getOrderCorsHeaders(request);
   try {
     const body: any = await request.json().catch(() => ({}));
-    const { email, name, googleId, picture } = body;
+    const { email, name, googleId, picture, accessToken, idToken } = body;
 
     if (!email || typeof email !== 'string' || !email.includes('@')) {
       return jsonResponse({ success: false, error: 'Valid email is required' }, corsHeaders, 400);
     }
 
     const cleanEmail = email.trim().toLowerCase();
-    const cleanName = (name && typeof name === 'string' ? name.trim() : '') || 'Google User';
-    const cleanGoogleId = (googleId && typeof googleId === 'string' ? googleId.trim() : '') || '';
-    const cleanPicture = (picture && typeof picture === 'string' ? picture.trim() : '') || '';
+    const cleanAccessToken = typeof accessToken === 'string' ? accessToken.trim() : '';
+    const cleanIdToken = typeof idToken === 'string' ? idToken.trim() : '';
+
+    // Verify Google OAuth token whenever provided, and strictly require it for admin accounts
+    let verifiedGoogle: { sub?: string; name?: string; picture?: string } | null = null;
+    if (cleanAccessToken || cleanIdToken) {
+      const check = await verifyGoogleToken({
+        expectedEmail: cleanEmail,
+        accessToken: cleanAccessToken || undefined,
+        idToken: cleanIdToken || undefined,
+      });
+      if (!check.ok) {
+        return jsonResponse({ success: false, error: check.error || 'Google verification failed' }, corsHeaders, 401);
+      }
+      verifiedGoogle = check;
+    } else if (isAdminEmail(cleanEmail, env)) {
+      return jsonResponse(
+        { success: false, error: 'Google OAuth token verification required for admin sign-in' },
+        corsHeaders,
+        401
+      );
+    }
+
+    const cleanName =
+      (verifiedGoogle?.name && verifiedGoogle.name.trim()) ||
+      (name && typeof name === 'string' ? name.trim() : '') ||
+      'Google User';
+    const cleanGoogleId =
+      (verifiedGoogle?.sub && verifiedGoogle.sub.trim()) ||
+      (googleId && typeof googleId === 'string' ? googleId.trim() : '') ||
+      '';
+    const cleanPicture =
+      (verifiedGoogle?.picture && verifiedGoogle.picture.trim()) ||
+      (picture && typeof picture === 'string' ? picture.trim() : '') ||
+      '';
 
     const db = env.DB;
     let isNewUser = false;
@@ -126,15 +211,15 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     if (db) {
       await ensureAuthTables(db);
 
-      // Check if user exists by google_id or email
+      // Check if user exists by google_id or lower(email)
       let existingUser: any = null;
       if (cleanGoogleId) {
-        existingUser = await db.prepare('SELECT * FROM users WHERE google_id = ? OR email = ? LIMIT 1')
+        existingUser = await db.prepare('SELECT * FROM users WHERE google_id = ? OR lower(email) = ? LIMIT 1')
           .bind(cleanGoogleId, cleanEmail)
           .first()
           .catch(() => null);
       } else {
-        existingUser = await db.prepare('SELECT * FROM users WHERE email = ? LIMIT 1')
+        existingUser = await db.prepare('SELECT * FROM users WHERE lower(email) = ? LIMIT 1')
           .bind(cleanEmail)
           .first()
           .catch(() => null);
@@ -144,7 +229,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
         // --- NEW USER: Automatically insert into main admin database as registered Google user ---
         isNewUser = true;
         const newUserId = `usr_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 8)}`;
-        const role = cleanEmail === 'lashaarsiashvili@gmail.com' ? 'admin' : 'customer';
+        const role = isAdminEmail(cleanEmail, env) ? 'admin' : 'customer';
 
         await db.prepare(`
           INSERT INTO users (
@@ -193,7 +278,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
         // --- EXISTING USER: Upsert Google details, mark registered, update login time & session token ---
         isNewUser = false;
         const userId = existingUser.id;
-        const role = cleanEmail === 'lashaarsiashvili@gmail.com' || existingUser.role === 'admin' ? 'admin' : 'customer';
+        const role = isAdminEmail(cleanEmail, env) || String(existingUser.role || '').toLowerCase() === 'admin' ? 'admin' : 'customer';
 
         await db.prepare(`
           UPDATE users SET
@@ -307,7 +392,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
         email: cleanEmail,
         name: cleanName,
         picture: cleanPicture,
-        role: cleanEmail === 'lashaarsiashvili@gmail.com' ? 'admin' : 'customer',
+        role: isAdminEmail(cleanEmail, env) ? 'admin' : 'customer',
         provider: 'google',
         authProvider: 'google',
         isRegistered: true,

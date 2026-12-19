@@ -28,6 +28,7 @@ import {
   resolveCountryCode,
   summarizeCartDeliveryRange,
 } from '../utils/deliveryEstimate';
+import { calculateCartTotals } from '../utils/promotions';
 import {
   AppleLogoIcon,
   GooglePayMark,
@@ -71,7 +72,6 @@ export const CheckoutPage: React.FC = () => {
     t,
     language,
     cart,
-    cartSubtotalUSD,
     promoCode,
     promoDiscountPercent,
     formatPrice,
@@ -85,6 +85,7 @@ export const CheckoutPage: React.FC = () => {
     convertPrice,
     visitorCountryCode,
     visitorCountryName,
+    promotionConfig,
   } = useStore();
 
   const isGPayAvailable = isGooglePayAvailable();
@@ -137,14 +138,13 @@ export const CheckoutPage: React.FC = () => {
     analytics.trackCheckoutAttempt(isCurrentAdmin);
   }, []);
 
-  const discountAmountUSD = (cartSubtotalUSD * promoDiscountPercent) / 100;
-  const isFreeShipping = cartSubtotalUSD >= 50 || promoCode === "FREESHIP";
-  const shippingAmountUSD = isFreeShipping ? 0 : 5.99;
-  const taxAmountUSD = (cartSubtotalUSD - discountAmountUSD) * 0.05;
-  const totalAmountUSD = Math.max(
-    0,
-    cartSubtotalUSD - discountAmountUSD + shippingAmountUSD + taxAmountUSD,
-  );
+  const cartTotals = calculateCartTotals(cart, promoCode, promoDiscountPercent, promotionConfig);
+  const discountAmountUSD = cartTotals.discount;
+  const isFreeShipping = cartTotals.shipping === 0;
+  const shippingAmountUSD = cartTotals.shipping;
+  const taxAmountUSD = cartTotals.tax;
+  const totalAmountUSD = cartTotals.total;
+  const cartSubtotalUSD = cartTotals.subtotal;
 
   const handleBackToStore = () => {
     setCurrentPage("home");

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { analytics } from './AdminAnalyticsDashboard';
 import { ApplePayLogo, GooglePayVector, PayPalLogo, VisaLogo, MastercardLogo } from './PaymentLogos';
+import { calculateCartTotals } from '../utils/promotions';
 
 export const CartDrawer: React.FC = () => {
   const {
@@ -27,7 +28,6 @@ export const CartDrawer: React.FC = () => {
     updateCartQuantity,
     removeFromCart,
     clearCart,
-    cartSubtotalUSD,
     promoCode,
     promoDiscountPercent,
     applyPromoCode,
@@ -38,6 +38,7 @@ export const CartDrawer: React.FC = () => {
     isAdmin,
     visitorCountryCode,
     visitorCountryFlag,
+    promotionConfig,
   } = useStore();
 
   const [inputCode, setInputCode] = useState('');
@@ -46,11 +47,13 @@ export const CartDrawer: React.FC = () => {
 
   const localizedVisitorCountry = getLocalizedCountryName(visitorCountryCode, language);
 
-  const discountAmountUSD = (cartSubtotalUSD * promoDiscountPercent) / 100;
-  const isFreeShipping = cartSubtotalUSD >= 50 || promoCode === 'FREESHIP';
-  const shippingAmountUSD = cart.length === 0 ? 0 : isFreeShipping ? 0 : 5.99;
-  const taxAmountUSD = cart.length === 0 ? 0 : (cartSubtotalUSD - discountAmountUSD) * 0.05;
-  const totalAmountUSD = Math.max(0, cartSubtotalUSD - discountAmountUSD + shippingAmountUSD + taxAmountUSD);
+  const cartTotals = calculateCartTotals(cart, promoCode, promoDiscountPercent, promotionConfig);
+  const discountAmountUSD = cartTotals.discount;
+  const shippingAmountUSD = cartTotals.shipping;
+  const taxAmountUSD = cartTotals.tax;
+  const totalAmountUSD = cartTotals.total;
+  const cartSubtotalUSD = cartTotals.subtotal;
+  const isFreeShipping = shippingAmountUSD === 0;
 
   const freeShippingThreshold = 50;
   const freeShippingRemaining = Math.max(0, freeShippingThreshold - cartSubtotalUSD);
@@ -256,6 +259,16 @@ export const CartDrawer: React.FC = () => {
           {/* Footer & Checkout Summary */}
           {cart.length > 0 && (
             <div className="p-4 sm:p-6 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/50 space-y-4">
+              {/* Promo Code Banner */}
+              <div className="p-3 bg-blue-50/80 dark:bg-blue-950/50 border border-blue-100 dark:border-blue-900/60 rounded-xl space-y-1">
+                <p className="text-xs font-bold text-blue-900 dark:text-blue-200">
+                  Get $10 off your first order • Use code DBUY10
+                </p>
+                <p className="text-[10px] text-blue-600 dark:text-blue-400 italic">
+                  *Excludes already discounted items.
+                </p>
+              </div>
+
               {/* Promo Code input */}
               <form onSubmit={handleApplyPromo} className="flex space-x-2">
                 <div className="relative flex-1">
@@ -275,19 +288,26 @@ export const CartDrawer: React.FC = () => {
                 </button>
               </form>
 
-              {/* Active Promo Tag */}
+              {/* Active Promo Tag & Notice */}
               {promoCode && (
-                <div className="flex items-center justify-between px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs font-semibold text-emerald-800 dark:text-emerald-300">
-                  <span className="flex items-center space-x-1.5">
-                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                    <span>{t('cart.codeApplied', { code: promoCode, percent: String(promoDiscountPercent) })}</span>
-                  </span>
-                  <button
-                    onClick={clearPromoCode}
-                    className="text-slate-400 hover:text-red-600"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between px-3 py-1.5 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs font-semibold text-emerald-800 dark:text-emerald-300">
+                    <span className="flex items-center space-x-1.5">
+                      <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>{t('cart.codeApplied', { code: promoCode, percent: String(promoDiscountPercent) })}</span>
+                    </span>
+                    <button
+                      onClick={clearPromoCode}
+                      className="text-slate-400 hover:text-red-600"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {cartTotals.promoNotice && (
+                    <p className="text-[11px] text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/50 p-2 rounded-lg border border-amber-200 dark:border-amber-900/50">
+                      {cartTotals.promoNotice}
+                    </p>
+                  )}
                 </div>
               )}
 
