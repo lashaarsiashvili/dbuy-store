@@ -218,6 +218,50 @@ async function inspectSupplierVaultTables(db: any): Promise<VaultTableStatus> {
   }
 }
 
+async function ensureSupplierVaultCostsTable(db: any): Promise<boolean> {
+  if (!db || typeof db.prepare !== 'function') return false;
+  try {
+    await db
+      .prepare(
+        `CREATE TABLE IF NOT EXISTS supplier_vault_costs (
+          product_id TEXT PRIMARY KEY,
+          source_cost REAL,
+          shipping_cost REAL,
+          tax_percent REAL,
+          source_platform TEXT DEFAULT '',
+          source_url TEXT DEFAULT '',
+          net_profit REAL,
+          margin_percent REAL,
+          updated_at TEXT DEFAULT ''
+        )`
+      )
+      .run();
+    await db
+      .prepare(
+        'CREATE INDEX IF NOT EXISTS idx_supplier_vault_costs_updated_at ON supplier_vault_costs(updated_at)'
+      )
+      .run()
+      .catch(() => {});
+    return true;
+  } catch (err) {
+    console.warn('[supplier-vault] additive supplier_vault_costs ensure warning:', err);
+    return false;
+  }
+}
+
+async function ensureStoreKvTable(db: any): Promise<boolean> {
+  if (!db || typeof db.prepare !== 'function') return false;
+  try {
+    await db
+      .prepare('CREATE TABLE IF NOT EXISTS store_kv (key TEXT PRIMARY KEY, value TEXT)')
+      .run();
+    return true;
+  } catch (err) {
+    console.warn('[supplier-vault] additive store_kv ensure warning:', err);
+    return false;
+  }
+}
+
 async function readGlobalTaxSetting(
   db: any,
   hasStoreKvTable = true
@@ -241,7 +285,7 @@ async function readGlobalTaxSetting(
   return { globalTaxFeePercent: DEFAULT_GLOBAL_TAX_FEE_PERCENT };
 }
 
-async function readProductPricesMap(db: any): Promise<Map<string, number>> {
+async function readProductPricesMap(db: any, hasStoreKvTable = true): Promise<Map<string, number>> {
   const prices = new Map<string, number>();
   try {
     // Strictly read-only SELECT against existing products table
@@ -259,6 +303,25 @@ async function readProductPricesMap(db: any): Promise<Map<string, number>> {
     }
   } catch (err) {
     console.warn('[supplier-vault] read-only product price lookup warning:', err);
+  }
+  if (prices.size === 0 && hasStoreKvTable) {
+    try {
+      const kvRow: any = await db
+        .prepare("SELECT value FROM store_kv WHERE key = 'products' LIMIT 1")
+        .first()
+        .catch(() => null);
+      if (kvRow?.value) {
+        const parsed = typeof kvRow.value === 'string' ? JSON.parse(kvRow.value) : kvRow.value;
+        if (Array.isArray(parsed)) {
+          for (const row of parsed) {
+            if (row && row.id !== undefined && row.id !== null) {
+              const p = Number(row.price);
+              prices.set(String(row.id), Number.isFinite(p) ? Math.max(0, p) : 0);
+            }
+          }
+        }
+      }
+    } catch {}
   }
   return prices;
 }
@@ -407,12 +470,16 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
   try {
     const tables = await inspectSupplierVaultTables(db);
     if (!tables.hasCostsTable) {
-      return missingCostsTableResponse(corsHeaders);
+      const created = await ensureSupplierVaultCostsTable(db);
+      if (!created) {
+        return missingCostsTableResponse(corsHeaders);
+      }
+      tables.hasCostsTable = true;
     }
 
     const [settings, pricesMap, mergedRows] = await Promise.all([
       readGlobalTaxSetting(db, tables.hasStoreKvTable),
-      readProductPricesMap(db),
+      readProductPricesMap(db, tables.hasStoreKvTable),
       readMergedVaultRows(db, tables),
     ]);
 
@@ -463,7 +530,11 @@ async function handleUpsert(context: { request: Request; env: any }) {
   try {
     const tables = await inspectSupplierVaultTables(db);
     if (!tables.hasCostsTable) {
-      return missingCostsTableResponse(corsHeaders);
+      const created = await ensureSupplierVaultCostsTable(db);
+      if (!created) {
+        return missingCostsTableResponse(corsHeaders);
+      }
+      tables.hasCostsTable = true;
     }
 
     const body = await request.json<any>().catch(() => null);
@@ -494,15 +565,19 @@ async function handleUpsert(context: { request: Request; env: any }) {
     }
 
     if (hasSettings && !tables.hasStoreKvTable) {
-      return jsonResponse(
-        {
-          success: false,
-          tableMissing: true,
-          error: MISSING_STORE_KV_TABLE_MESSAGE,
-        },
-        corsHeaders,
-        503
-      );
+      const createdKv = await ensureStoreKvTable(db);
+      if (!createdKv) {
+        return jsonResponse(
+          {
+            success: false,
+            tableMissing: true,
+            error: MISSING_STORE_KV_TABLE_MESSAGE,
+          },
+          corsHeaders,
+          503
+        );
+      }
+      tables.hasStoreKvTable = true;
     }
 
     let settings = await readGlobalTaxSetting(db, tables.hasStoreKvTable);
@@ -516,7 +591,7 @@ async function handleUpsert(context: { request: Request; env: any }) {
     }
 
     const [pricesMap, existingRows] = await Promise.all([
-      readProductPricesMap(db),
+      readProductPricesMap(db, tables.hasStoreKvTable),
       readMergedVaultRows(db, tables),
     ]);
 

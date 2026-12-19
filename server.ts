@@ -6514,40 +6514,142 @@ app.post('/api/store/pull-remote', async (req, res) => {
   }
 });
 
+function extractExpressGeminiDiagnostic(err: any): { status: number; message: string } {
+  const rawMsg = String(err?.message || err || 'Unknown error').trim();
+  let status = Number(err?.status || err?.statusCode || err?.code);
+  if (!Number.isFinite(status) || status < 100 || status > 599) {
+    const m = rawMsg.match(/\b(400|401|403|404|408|409|429|500|502|503|504)\b/);
+    status = m ? Number(m[1]) : 500;
+  }
+  let message = rawMsg;
+  const jsonStart = rawMsg.indexOf('{');
+  if (jsonStart !== -1) {
+    try {
+      const parsed = JSON.parse(rawMsg.slice(jsonStart));
+      const nested = parsed?.error || parsed;
+      if (nested?.code && Number(nested.code) >= 100 && Number(nested.code) <= 599) {
+        status = Number(nested.code);
+      }
+      if (typeof nested?.message === 'string' && nested.message.trim()) {
+        message = nested.message.trim();
+      }
+    } catch {}
+  }
+  return { status, message: message.slice(0, 500) };
+}
+
+function extractExpressInteractionText(interaction: any): string {
+  if (typeof interaction?.output_text === 'string' && interaction.output_text.trim()) {
+    return interaction.output_text.trim();
+  }
+  if (Array.isArray(interaction?.steps)) {
+    const parts: string[] = [];
+    for (const step of interaction.steps) {
+      if (step?.type === 'model_output' && Array.isArray(step.content)) {
+        for (const block of step.content) {
+          if (block?.type === 'text' && typeof block.text === 'string' && block.text.trim()) {
+            parts.push(block.text.trim());
+          }
+        }
+      }
+    }
+    return parts.join('\n\n').trim();
+  }
+  return '';
+}
+
 app.post('/api/admin/update-descriptions', async (req, res) => {
   try {
     res.setHeader('Cache-Control', 'no-store');
     if (!verifyExpressAdmin(req)) {
-      return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
+      return res.status(403).json({
+        success: false,
+        status: 403,
+        error: 'Unauthorized: Admin access required (check session or admin slug)',
+      });
     }
 
     const body = req.body || {};
-    const productIds: string[] = Array.isArray(body?.productIds) ? body.productIds : [];
+    const mode = typeof body?.mode === 'string' ? body.mode.trim().toLowerCase() : 'all';
 
-    if (productIds.length === 0) {
-      return res.status(400).json({ success: false, error: 'No product IDs provided' });
+    if (mode === 'save') {
+      const cleanId = String(body?.productId || body?.id || '').trim();
+      const description = typeof body?.description === 'string' ? body.description.trim() : '';
+      if (!cleanId) {
+        return res.status(400).json({ success: false, status: 400, error: 'Product ID is required' });
+      }
+      if (!description || description.length < 15) {
+        return res.status(400).json({ success: false, status: 400, error: 'Generated description is empty or too short to save' });
+      }
+      const product = storeDb.products.find(
+        (p: any) => String(p.id) === cleanId || String(p.customSlug) === cleanId || String(p.slug) === cleanId
+      );
+      if (!product) {
+        return res.status(404).json({ success: false, status: 404, error: `Product not found: ${cleanId}` });
+      }
+      product.description = description;
+      saveStoreDatabase();
+      return res.json({ success: true, status: 200, productId: String(product.id), description });
     }
 
-    const apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY;
+    const productIds: string[] = Array.isArray(body?.productIds)
+      ? body.productIds
+      : body?.productId
+      ? [String(body.productId)]
+      : [];
+
+    if (productIds.length === 0) {
+      return res.status(400).json({ success: false, status: 400, error: 'No product IDs provided' });
+    }
+
+    const rawKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.VITE_GEMINI_API_KEY || '';
+    const apiKey = rawKey && rawKey !== 'MY_GEMINI_API_KEY' ? rawKey.trim() : '';
     if (!apiKey) {
-      return res.status(500).json({ success: false, error: 'Gemini API key unavailable' });
+      return res.status(500).json({
+        success: false,
+        status: 500,
+        error: 'Gemini API key unavailable on server (GEMINI_API_KEY is not configured)',
+      });
     }
 
     const ai = new GoogleGenAI({
       apiKey,
-      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      httpOptions: { timeout: 12000, headers: { 'User-Agent': 'aistudio-build' } },
     });
 
     let successCount = 0;
     const errors: string[] = [];
+    const results: Array<{
+      productId: string;
+      ok: boolean;
+      status: number;
+      description?: string;
+      modelUsed?: string;
+      grounded?: boolean;
+      error?: string;
+      attempts?: string[];
+    }> = [];
+
+    const attempts: Array<{ model: string; useSearch: boolean }> = [
+      { model: 'gemini-4-hydrogen', useSearch: true },
+      { model: 'gemini-helium', useSearch: true },
+      { model: 'gemini-3.5-flash-lite', useSearch: true },
+      { model: 'gemini-4-hydrogen', useSearch: false },
+      { model: 'gemini-helium', useSearch: false },
+      { model: 'gemini-3.5-flash-lite', useSearch: false },
+    ];
 
     for (const id of productIds) {
       const cleanId = String(id || '').trim();
       if (!cleanId) continue;
 
-      const product = storeDb.products.find((p: any) => String(p.id) === cleanId || String(p.customSlug) === cleanId || String(p.slug) === cleanId);
+      const product = storeDb.products.find(
+        (p: any) => String(p.id) === cleanId || String(p.customSlug) === cleanId || String(p.slug) === cleanId
+      );
       if (!product) {
-        errors.push(`Product not found: ${cleanId}`);
+        const msg = `Product not found: ${cleanId}`;
+        errors.push(msg);
+        results.push({ productId: cleanId, ok: false, status: 404, error: msg });
         continue;
       }
 
@@ -6555,9 +6657,7 @@ app.post('/api/admin/update-descriptions', async (req, res) => {
       const prodCategory = product.category || 'general';
       const existingDesc = product.description || '';
 
-      let generatedDescription = '';
-      try {
-        const prompt = `You are an expert e-commerce copywriter. Analyze the product title and category, and use web search grounding (Google Search) to look up verified specifications, materials, dimensions, compatibility, and real-world features for this exact item.
+      const prompt = `You are an expert e-commerce copywriter. Analyze the product title and category, and use web search grounding (Google Search) when available to verify specifications, materials, dimensions, compatibility, and real-world features for this exact item.
 Product Title: ${prodTitle}
 Category: ${prodCategory}
 Existing Description: ${existingDesc}
@@ -6567,41 +6667,140 @@ Strict Instructions:
 2. Clean, persuasive, human-sounding like leading global e-commerce brands (zero generic template filler, zero exaggerated or unverified claims, zero keyword-stuffed title dumps).
 3. Do NOT include any introductory or concluding conversational filler. Return only the polished product description paragraphs.`;
 
-        const interaction = await ai.interactions.create({
-          model: 'gemini-4-hydrogen',
-          input: prompt,
-          tools: [{ type: 'google_search' }],
-          store: false,
-        });
+      const startedAt = Date.now();
+      const TOTAL_BUDGET_MS = 22_000;
+      let generatedDescription = '';
+      let modelUsed = '';
+      let grounded = false;
+      let lastStatus = 500;
+      let lastError = `AI generation failed for product ${cleanId}`;
+      const exhaustedKeys = new Set<string>();
+      const attemptTrace: string[] = [];
 
-        generatedDescription = (interaction.output_text || '').trim();
-      } catch (aiErr: any) {
-        console.warn(`[AI-DESC-GEN] Gemini AI error for product ${cleanId}:`, aiErr?.message || aiErr);
+      for (const attempt of attempts) {
+        const attemptKey = `${attempt.model}:${attempt.useSearch ? 'search' : 'plain'}`;
+        if (exhaustedKeys.has(attemptKey)) continue;
+
+        const remainingMs = TOTAL_BUDGET_MS - (Date.now() - startedAt);
+        if (remainingMs < 2500) break;
+
+        let shouldStop = false;
+        for (let retry = 0; retry <= 1; retry++) {
+          const remForCall = TOTAL_BUDGET_MS - (Date.now() - startedAt);
+          if (remForCall < 2000) break;
+
+          try {
+            const interaction: any = await ai.interactions.create(
+              {
+                model: attempt.model,
+                input: prompt,
+                ...(attempt.useSearch ? { tools: [{ type: 'google_search' }] } : {}),
+                store: false,
+              },
+              {
+                maxRetries: 0,
+                timeout: Math.min(11_000, remForCall),
+              } as any
+            );
+            const text = extractExpressInteractionText(interaction);
+            if (text.length >= 15) {
+              generatedDescription = text;
+              modelUsed = attempt.model;
+              grounded = attempt.useSearch;
+              break;
+            }
+            lastStatus = 502;
+            lastError = `[${attempt.model}${attempt.useSearch ? '+search' : ''}] Model returned empty output.`;
+            attemptTrace.push(`${attemptKey} -> HTTP 502: empty output`);
+            break;
+          } catch (aiErr: any) {
+            const diag = extractExpressGeminiDiagnostic(aiErr);
+            lastStatus = diag.status;
+            lastError = `[${attempt.model}${attempt.useSearch ? '+search' : ''}] ${diag.message}`;
+            attemptTrace.push(`${attemptKey} -> HTTP ${diag.status}: ${diag.message}`);
+            console.warn(`[AI-DESC-GEN] ${lastError}`);
+            if (diag.status === 401 || (diag.status === 403 && /api.?key|permission/i.test(diag.message))) {
+              shouldStop = true;
+              break;
+            }
+            if (
+              diag.status === 429 &&
+              /exceeded your current quota|billing|plan and billing|requests per day|rate limit exceeded for model|please retry in \d+[hm]/i.test(
+                diag.message
+              )
+            ) {
+              exhaustedKeys.add(attemptKey);
+              if (/rate limit exceeded for model|requests per day|per day on free tier|please retry in \d+h/i.test(diag.message)) {
+                exhaustedKeys.add(`${attempt.model}:plain`);
+                exhaustedKeys.add(`${attempt.model}:search`);
+              }
+              break;
+            }
+            if (diag.status === 400 || diag.status === 404) {
+              exhaustedKeys.add(attemptKey);
+              break;
+            }
+            if (
+              (diag.status === 429 || diag.status === 500 || diag.status === 502 || diag.status === 503 || diag.status === 504) &&
+              retry < 1 &&
+              TOTAL_BUDGET_MS - (Date.now() - startedAt) > 5000
+            ) {
+              await new Promise((r) => setTimeout(r, 650));
+              continue;
+            }
+            break;
+          }
+        }
+        if (generatedDescription || shouldStop) break;
       }
 
       if (!generatedDescription || generatedDescription.length < 15) {
-        errors.push(`AI generation failed for product ${cleanId}`);
+        errors.push(lastError);
+        results.push({ productId: cleanId, ok: false, status: lastStatus, error: lastError, attempts: attemptTrace });
         continue;
       }
 
-      // STRICT FIELD-LEVEL SAFETY: UPDATE ONLY description
-      product.description = generatedDescription;
-      product.updated_at = new Date().toISOString();
+      if (mode !== 'generate') {
+        // STRICT FIELD-LEVEL SAFETY: UPDATE ONLY description in local sandbox
+        product.description = generatedDescription;
+      }
       successCount++;
+      results.push({
+        productId: String(product.id),
+        ok: true,
+        status: 200,
+        description: generatedDescription,
+        modelUsed,
+        grounded,
+      });
     }
 
-    if (successCount > 0) {
+    if (successCount > 0 && mode !== 'generate') {
       saveStoreDatabase();
-      syncCatalogToInitialProducts(storeDb.products);
     }
 
-    res.json({
-      success: successCount > 0,
+    const firstFailure = results.find((r) => !r.ok);
+    const responseStatus = successCount === 0 && results.length === 1 && firstFailure ? firstFailure.status : 200;
+
+    res.status(responseStatus).json({
+      success: successCount > 0 && (mode !== 'generate' || errors.length === 0),
+      status: responseStatus,
       successCount,
+      description: results.length === 1 && results[0].ok ? results[0].description : undefined,
+      modelUsed: results.length === 1 && results[0].ok ? results[0].modelUsed : undefined,
+      grounded: results.length === 1 && results[0].ok ? results[0].grounded : undefined,
+      error: firstFailure?.error,
       errors: errors.length > 0 ? errors : undefined,
+      attempts: firstFailure?.attempts,
+      results,
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Failed to update descriptions' });
+    const diag = extractExpressGeminiDiagnostic(err);
+    res.status(diag.status).json({
+      success: false,
+      status: diag.status,
+      error: diag.message || 'Failed to update descriptions',
+    });
   }
 });
 

@@ -132,7 +132,9 @@ export async function verifyAdminRequest(request: Request, env: any): Promise<bo
     ''
   ).trim();
   const authHeader = request.headers.get('Authorization') || '';
-  const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim() || extractSessionTokenCookie(request);
+  const headerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const cookieToken = extractSessionTokenCookie(request);
+  const candidateTokens = Array.from(new Set([headerToken, cookieToken].filter(Boolean)));
 
   if (env?.ADMIN_SECRET_SLUG && clientSlug && clientSlug === String(env.ADMIN_SECRET_SLUG).trim()) {
     return true;
@@ -151,7 +153,7 @@ export async function verifyAdminRequest(request: Request, env: any): Promise<bo
         }
       }
 
-      if (bearerToken) {
+      for (const bearerToken of candidateTokens) {
         const sessionRow: any = await db
           .prepare(
             `SELECT u.role, u.email

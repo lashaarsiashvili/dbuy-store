@@ -1286,10 +1286,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setReviewSummaries(prev => ({ ...prev, ...nextSummaries }));
   };
 
-  const refreshProducts = async () => {
+  const refreshProducts = async (bypassCache = false) => {
     try {
       // Fetch ALL real products from Cloudflare D1 without artificial pagination caps
-      const res = await ProductsManager.getProducts();
+      const res = await ProductsManager.getProducts(undefined, undefined, bypassCache);
       if (res && Array.isArray(res.products) && res.products.length > 0) {
         const merged = sanitizeProducts(res.products);
         setProducts(merged);
@@ -1545,7 +1545,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [lastPlacedOrder, setLastPlacedOrder] = useState<Order | null>(null);
 
   const refreshServerStore = async (force?: boolean) => {
-    await refreshProducts();
+    await refreshProducts(Boolean(force));
     if (isAdmin) {
       await refreshRegisteredUsers(force);
     }

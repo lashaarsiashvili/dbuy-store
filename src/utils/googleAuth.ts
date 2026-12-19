@@ -125,6 +125,7 @@ export async function syncGoogleUserWithDatabase(payload: {
   try {
     const res = await fetch('/api/auth/google', {
       method: 'POST',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
       },
