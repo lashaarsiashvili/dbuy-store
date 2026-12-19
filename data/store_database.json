@@ -1161,6 +1161,10 @@
   "users": {},
   "userProfiles": {},
   "userSessions": {},
+  "supplierVault": {},
+  "supplierVaultSettings": {
+    "globalTaxFeePercent": 10
+  },
   "lastUpdated": "2026-12-05T09:20:56.863Z",
   "dbVersion": "2026_v7_clean_real_catalog",
   "smtpConfig": {

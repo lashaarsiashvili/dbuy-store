@@ -540,14 +540,6 @@ export const STATIC_PAGE_SEO: Record<string, {
     descKa: 'ავტორიზაციის დასრულება DBUY Store-ში.',
     indexable: false,
   },
-  'promo-video': {
-    canonicalPath: '/promo-video',
-    titleEn: 'Promo Video Studio | DBUY Store',
-    titleKa: 'პრომო ვიდეო სტუდია | DBUY Store',
-    descEn: 'Promotional video tools for DBUY Store.',
-    descKa: 'DBUY Store ვიდეო სტუდია.',
-    indexable: false,
-  },
   campaigns: {
     canonicalPath: '/campaigns',
     titleEn: 'Ad Campaigns | DBUY Store',

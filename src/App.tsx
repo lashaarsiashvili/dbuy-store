@@ -27,11 +27,12 @@ import { ProductDetailPage } from './components/ProductDetailPage';
 import { CategoryPage } from './components/CategoryPage';
 import { VerifiedDeliveriesPage } from './components/VerifiedDeliveriesPage';
 import { AdsGallery } from './components/AdsGallery';
-import { PromoVideoStudioPage } from './components/PromoVideoStudioPage';
 import { AuthCallbackPage } from './components/AuthCallbackPage';
 import { InstagramBioPage } from './components/InstagramBioPage';
 import { ToastContainer } from './components/ToastContainer';
 import { FrostAtmosphere } from './components/FrostAtmosphere';
+import { CookieConsentBanner } from './components/CookieConsentBanner';
+import { applyCookieConsent, getCookieConsent } from './utils/cookieConsent';
 import { getPayPalV6Instance } from './utils/paypalV6';
 import { analytics, isUserAdmin } from './components/AdminAnalyticsDashboard';
 import { useAnalytics } from './hooks/useAnalytics';
@@ -395,7 +396,6 @@ const MainLayout: React.FC = () => {
         {currentPage === 'my-orders' && <MyOrdersPage />}
         {currentPage === 'deliveries' && <PolicyPages policyType="deliveries" />}
         {currentPage === 'campaigns' && <AdsGallery />}
-        {currentPage === 'promo-video' && <PromoVideoStudioPage />}
         {currentPage === 'admin' && <AdminDashboard />}
         {currentPage === 'checkout' && <CheckoutPage />}
         {currentPage === 'auth-callback' && <AuthCallbackPage />}
@@ -407,6 +407,9 @@ const MainLayout: React.FC = () => {
 
       {/* Ambient Frosted Ice / Winter Glacier Overlay (pointer-events-none) */}
       <FrostAtmosphere />
+
+      {/* Slim Non-Blocking Frosted Ice Cookie Notice */}
+      <CookieConsentBanner />
 
       {/* Global Modals & Overlays */}
       <QuickViewModal />
@@ -422,6 +425,10 @@ const MainLayout: React.FC = () => {
 export function App() {
   useEffect(() => {
     initPostHog();
+    const savedConsent = getCookieConsent();
+    if (savedConsent) {
+      applyCookieConsent(savedConsent);
+    }
   }, []);
 
   return (

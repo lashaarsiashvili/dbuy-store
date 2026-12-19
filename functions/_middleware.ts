@@ -27,6 +27,17 @@ export const onRequest: PagesFunction<{ DB?: D1Database }> = async (context) => 
     );
   }
 
+  // 1b. Permanently redirect removed Promo Video routes back to the homepage (/)
+  const lowerPath = pathname.toLowerCase();
+  if (
+    lowerPath === '/promo-video' ||
+    lowerPath.startsWith('/promo-video/') ||
+    lowerPath === '/promo' ||
+    lowerPath.startsWith('/promo/')
+  ) {
+    return Response.redirect(new URL('/', url.origin).toString(), 301);
+  }
+
   // 2. Delegate /sitemap.xml, /api/*, /product/*, /b/*, and static assets directly to dedicated handlers
   if (
     pathname === '/sitemap.xml' ||

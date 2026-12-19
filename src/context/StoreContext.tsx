@@ -416,6 +416,16 @@ const getStoredSecretSlug = (): string => {
   return generated;
 };
 
+const isRemovedPromoRoute = (pathname: string): boolean => {
+  const lower = pathname.replace(/^\/+|\/+$/g, '').toLowerCase();
+  return (
+    lower === 'promo-video' ||
+    lower.startsWith('promo-video/') ||
+    lower === 'promo' ||
+    lower.startsWith('promo/')
+  );
+};
+
 const parseRouteFromLocation = (
   pathname: string,
   secretSlug?: string,
@@ -471,7 +481,7 @@ const parseRouteFromLocation = (
   if (lower === 'privacy-policy' || lower === 'privacy') return { page: 'privacy-policy', productId: null };
   if (lower === 'guarantee') return { page: 'guarantee', productId: null };
   if (lower === 'deliveries') return { page: 'deliveries', productId: null };
-  if (lower === 'promo-video' || lower === 'promo') return { page: 'promo-video', productId: null };
+  if (isRemovedPromoRoute(pathname)) return { page: 'home', productId: null };
   if (lower === 'bio' || lower === 'instagram' || lower === 'ig' || lower.startsWith('bio/') || lower.startsWith('instagram/')) {
     return { page: 'bio', productId: null };
   }
@@ -639,7 +649,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   });
 
   useEffect(() => {
+    if (typeof window !== 'undefined' && isRemovedPromoRoute(window.location.pathname)) {
+      window.history.replaceState({ page: 'home', productId: null }, '', '/');
+    }
+
     const handlePopState = () => {
+      if (isRemovedPromoRoute(window.location.pathname)) {
+        window.history.replaceState({ page: 'home', productId: null }, '', '/');
+        setCurrentPageState('home');
+        setActiveProductId(null);
+        return;
+      }
       const route = parseRouteFromLocation(window.location.pathname, adminSecretSlug);
       setCurrentPageState(route.page);
       setActiveProductId(route.productId);
@@ -684,9 +704,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setActiveProductId(null);
     } else if (page === 'bio') {
       targetPath = '/bio';
-      setActiveProductId(null);
-    } else if (page === 'promo-video') {
-      targetPath = '/promo-video';
       setActiveProductId(null);
     } else if (page === 'terms' || page === 'terms-and-conditions') {
       targetPath = '/terms';
