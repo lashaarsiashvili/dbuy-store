@@ -301,28 +301,61 @@ export const AdminDashboard: React.FC = () => {
     return headers;
   }, [adminSecretSlug, user?.sessionToken]);
 
-  const hydrateSupplierVaultFromD1 = useCallback(async () => {
-    if (!isAdmin) return;
-    setIsVaultHydrating(true);
-    setVaultLoadError(null);
-    const result = await fetchSupplierVaultFromCloud(adminHeaders);
-    if (result.ok) {
-      if (result.settings && Number.isFinite(result.settings.globalTaxFeePercent)) {
-        setGlobalTaxFeePercent(result.settings.globalTaxFeePercent);
+  const productsRef = useRef(products);
+  useEffect(() => {
+    productsRef.current = products;
+  }, [products]);
+
+  const hydrateSupplierVaultFromD1 = useCallback(
+    async (options?: { preserveSaveStatus?: boolean }): Promise<boolean> => {
+      if (!isAdmin) return false;
+      setIsVaultHydrating(true);
+      if (!options?.preserveSaveStatus) {
+        setVaultLoadError(null);
       }
-      setSupplierVault((prev) => {
-        // Hydrated D1 records always take precedence over local/default shells
-        const merged = { ...prev, ...(result.vault || {}) };
-        saveSupplierVault(merged);
-        return merged;
-      });
-      setIsVaultHydrated(true);
-      setVaultLoadError(null);
-    } else {
-      setVaultLoadError(result.error || 'Failed to load Supplier Vault from D1');
-    }
-    setIsVaultHydrating(false);
-  }, [isAdmin, adminHeaders]);
+      const result = await fetchSupplierVaultFromCloud(adminHeaders);
+      if (result.ok) {
+        if (result.settings && Number.isFinite(result.settings.globalTaxFeePercent)) {
+          setGlobalTaxFeePercent(result.settings.globalTaxFeePercent);
+        }
+        // Build from authoritative D1 snapshot so stale local errors/values cannot skew KPIs.
+        const d1Vault = result.vault || {};
+        const { vault: catalogShells } = syncProductsToSupplierVault(productsRef.current, {});
+        const nextVault: Record<string, SupplierVaultEntry> = { ...d1Vault };
+        for (const [pid, shell] of Object.entries(catalogShells)) {
+          if (!(pid in nextVault)) {
+            nextVault[pid] = shell;
+          }
+        }
+        saveSupplierVault(nextVault);
+        setSupplierVault(nextVault);
+        setIsVaultHydrated(true);
+        setVaultLoadError(null);
+        setVaultSaveError(null);
+        setVaultRowErrors({});
+        setVaultRowStatuses((prev) => {
+          const cleaned: Record<string, VaultRowSaveState> = {};
+          if (options?.preserveSaveStatus) {
+            for (const pid of Object.keys(prev)) {
+              const status = prev[pid];
+              if (status && status !== 'error') cleaned[pid] = status;
+            }
+          }
+          return cleaned;
+        });
+        if (!options?.preserveSaveStatus) {
+          setVaultSaveStatus((prev) => (prev === 'error' ? 'idle' : prev));
+        }
+        setIsVaultHydrating(false);
+        return true;
+      } else {
+        setVaultLoadError(result.error || 'Failed to load Supplier Vault from D1');
+        setIsVaultHydrating(false);
+        return false;
+      }
+    },
+    [isAdmin, adminHeaders]
+  );
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -355,8 +388,11 @@ export const AdminDashboard: React.FC = () => {
           return next;
         });
       }
+      setVaultLoadError(null);
+      setVaultSaveError(null);
       setVaultSaveStatus('saved');
       setVaultLastSavedAt(result.updatedAt || new Date().toISOString());
+      await hydrateSupplierVaultFromD1({ preserveSaveStatus: true });
       return true;
     } else {
       setVaultSaveStatus('error');
@@ -364,7 +400,7 @@ export const AdminDashboard: React.FC = () => {
       addToast(result.error || 'Failed to save global tax setting to D1', 'error');
       return false;
     }
-  }, [adminHeaders, addToast]);
+  }, [adminHeaders, addToast, hydrateSupplierVaultFromD1]);
 
   const handleUpdateSupplierVaultEntry = useCallback(
     async (productId: string, patch: Partial<SupplierVaultEntry>): Promise<boolean> => {
@@ -388,9 +424,18 @@ export const AdminDashboard: React.FC = () => {
           saveSupplierVault(next);
           return next;
         });
+        setVaultLoadError(null);
+        setVaultSaveError(null);
+        setVaultRowErrors((prev) => {
+          if (!(productId in prev)) return prev;
+          const next = { ...prev };
+          delete next[productId];
+          return next;
+        });
         setVaultRowStatuses((prev) => ({ ...prev, [productId]: 'saved' }));
         setVaultSaveStatus('saved');
         setVaultLastSavedAt(result.updatedAt || new Date().toISOString());
+        await hydrateSupplierVaultFromD1({ preserveSaveStatus: true });
         return true;
       } else {
         const msg = result.error || 'Failed to save to D1';
@@ -402,7 +447,7 @@ export const AdminDashboard: React.FC = () => {
         return false;
       }
     },
-    [adminHeaders, addToast]
+    [adminHeaders, addToast, hydrateSupplierVaultFromD1]
   );
 
   const handleJumpToSupplierVault = useCallback((productId: string) => {
@@ -6181,7 +6226,7 @@ export const AdminDashboard: React.FC = () => {
             lastSavedAt={vaultLastSavedAt}
             rowStatuses={vaultRowStatuses}
             rowErrors={vaultRowErrors}
-            onRetryHydrate={() => void hydrateSupplierVaultFromD1()}
+            onRetryHydrate={() => hydrateSupplierVaultFromD1()}
           />
         )}
 

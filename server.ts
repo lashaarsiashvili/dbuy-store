@@ -6724,39 +6724,44 @@ function handleExpressSupplierVaultUpsert(req: express.Request, res: express.Res
     const savedEntries: Record<string, any> = {};
     let savedCount = 0;
 
+    const hasOwn = (obj: any, key: string) =>
+      Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined;
+    const sanitizeUrl = (raw: any): string => {
+      if (typeof raw !== 'string') return '';
+      const trimmed = raw.trim();
+      if (!trimmed || /^(javascript|vbscript|data):/i.test(trimmed)) return '';
+      return trimmed.slice(0, 2048);
+    };
+
     for (const item of entries as any[]) {
-      if (!item || !item.product_id) continue;
+      if (!item || typeof item !== 'object' || !item.product_id) continue;
       const pid = String(item.product_id).trim();
-      if (!pid) continue;
+      if (!pid || pid.length > 256) continue;
 
       const prev: any = storeDb.supplierVault[pid] || { product_id: pid, source_url: '' };
+      const hasSourceCost = hasOwn(item, 'source_cost') || hasOwn(item, 'supplier_price');
+      const nextSourceCost = hasSourceCost
+        ? (hasOwn(item, 'source_cost') ? item.source_cost : item.supplier_price)
+        : undefined;
+      const hasShippingCost = hasOwn(item, 'shipping_cost') || hasOwn(item, 'extra_shipping_cost');
+      const nextShippingCost = hasShippingCost
+        ? (hasOwn(item, 'shipping_cost') ? item.shipping_cost : item.extra_shipping_cost)
+        : undefined;
+      const hasTaxPercent = hasOwn(item, 'tax_percent') || hasOwn(item, 'tax_fee_override_percent');
+      const nextTaxPercent = hasTaxPercent
+        ? (hasOwn(item, 'tax_percent') ? item.tax_percent : item.tax_fee_override_percent)
+        : undefined;
+
       const merged = {
         ...prev,
         product_id: pid,
-        ...(typeof item.source_url === 'string' || 'source_url' in item
-          ? { source_url: typeof item.source_url === 'string' ? item.source_url.trim() : '' }
+        ...(hasOwn(item, 'source_url') ? { source_url: sanitizeUrl(item.source_url) } : {}),
+        ...(hasOwn(item, 'source_platform')
+          ? { source_platform: typeof item.source_platform === 'string' ? item.source_platform.trim().slice(0, 64) : '' }
           : {}),
-        ...('source_platform' in item
-          ? { source_platform: typeof item.source_platform === 'string' ? item.source_platform.trim() : '' }
-          : {}),
-        ...('source_cost' in item || 'supplier_price' in item
-          ? {
-              source_cost: 'source_cost' in item ? item.source_cost : item.supplier_price,
-              supplier_price: 'source_cost' in item ? item.source_cost : item.supplier_price,
-            }
-          : {}),
-        ...('shipping_cost' in item || 'extra_shipping_cost' in item
-          ? {
-              shipping_cost: 'shipping_cost' in item ? item.shipping_cost : item.extra_shipping_cost,
-              extra_shipping_cost: 'shipping_cost' in item ? item.shipping_cost : item.extra_shipping_cost,
-            }
-          : {}),
-        ...('tax_percent' in item || 'tax_fee_override_percent' in item
-          ? {
-              tax_percent: 'tax_percent' in item ? item.tax_percent : item.tax_fee_override_percent,
-              tax_fee_override_percent: 'tax_percent' in item ? item.tax_percent : item.tax_fee_override_percent,
-            }
-          : {}),
+        ...(hasSourceCost ? { source_cost: nextSourceCost, supplier_price: nextSourceCost } : {}),
+        ...(hasShippingCost ? { shipping_cost: nextShippingCost, extra_shipping_cost: nextShippingCost } : {}),
+        ...(hasTaxPercent ? { tax_percent: nextTaxPercent, tax_fee_override_percent: nextTaxPercent } : {}),
         updated_at: nowIso,
       };
 

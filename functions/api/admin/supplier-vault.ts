@@ -131,48 +131,100 @@ function formatVaultEntry(
   };
 }
 
-async function ensureSupplierVaultTables(db: any): Promise<void> {
+const SUPPLIER_VAULT_COSTS_TABLE = 'supplier_vault_costs';
+const MISSING_COSTS_TABLE_CODE = 'MISSING_SUPPLIER_VAULT_COSTS_TABLE';
+const MISSING_COSTS_TABLE_MESSAGE =
+  'Supplier Vault table (supplier_vault_costs) is missing in Cloudflare D1. Run migrations/0009_add_supplier_vault_costs_table.sql in the D1 Console to create it safely (strictly additive — no existing tables, products, users, analytics, or R2 objects are modified).';
+const MISSING_STORE_KV_TABLE_MESSAGE =
+  'Settings table (store_kv) is missing in Cloudflare D1. Create it safely in the D1 Console before updating global tax settings.';
+
+interface VaultTableStatus {
+  hasCostsTable: boolean;
+  hasLegacyTable: boolean;
+  hasStoreKvTable: boolean;
+}
+
+function isMissingTableError(err: any, tableName?: string): boolean {
+  const msg = String(err?.message || err || '');
+  if (!/no such table/i.test(msg)) return false;
+  if (!tableName) return true;
+  return new RegExp(`no such table:\\s*${tableName}\\b`, 'i').test(msg);
+}
+
+function sanitizeSourceUrl(raw: any): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^(javascript|vbscript|data):/i.test(trimmed)) return '';
+  return trimmed.slice(0, 2048);
+}
+
+function sanitizePlatform(raw: any): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().slice(0, 64);
+}
+
+function missingCostsTableResponse(corsHeaders: Record<string, string>) {
+  return jsonResponse(
+    {
+      success: false,
+      code: MISSING_COSTS_TABLE_CODE,
+      tableMissing: true,
+      migration: 'migrations/0009_add_supplier_vault_costs_table.sql',
+      error: MISSING_COSTS_TABLE_MESSAGE,
+    },
+    corsHeaders,
+    503
+  );
+}
+
+async function inspectSupplierVaultTables(db: any): Promise<VaultTableStatus> {
   try {
-    await db.exec(`
-      CREATE TABLE IF NOT EXISTS supplier_vault_costs (
-        product_id TEXT PRIMARY KEY,
-        source_cost REAL,
-        shipping_cost REAL,
-        tax_percent REAL,
-        source_platform TEXT DEFAULT '',
-        source_url TEXT DEFAULT '',
-        net_profit REAL,
-        margin_percent REAL,
-        updated_at TEXT DEFAULT ''
-      );
-    `);
-    await db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_supplier_vault_costs_updated_at
-      ON supplier_vault_costs(updated_at);
-    `);
-    await db.exec(`
-      CREATE TABLE IF NOT EXISTS supplier_vault (
-        product_id TEXT PRIMARY KEY,
-        source_url TEXT DEFAULT '',
-        supplier_price REAL,
-        tax_fee_override_percent REAL,
-        extra_shipping_cost REAL,
-        source_platform TEXT DEFAULT '',
-        updated_at TEXT DEFAULT ''
-      );
-    `);
-    await db.exec(`
-      CREATE TABLE IF NOT EXISTS store_kv (
-        key TEXT PRIMARY KEY,
-        value TEXT
-      );
-    `);
-  } catch (err) {
-    console.warn('[ensureSupplierVaultTables warning]:', err);
+    const res = await db
+      .prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('supplier_vault_costs', 'supplier_vault', 'store_kv')"
+      )
+      .all();
+    const names = new Set<string>();
+    if (Array.isArray(res?.results)) {
+      for (const row of res.results) {
+        if (row && typeof row.name === 'string') {
+          names.add(row.name);
+        }
+      }
+    }
+    return {
+      hasCostsTable: names.has(SUPPLIER_VAULT_COSTS_TABLE),
+      hasLegacyTable: names.has('supplier_vault'),
+      hasStoreKvTable: names.has('store_kv'),
+    };
+  } catch {
+    let hasCostsTable = false;
+    let hasLegacyTable = false;
+    let hasStoreKvTable = false;
+    try {
+      await db.prepare('SELECT 1 FROM supplier_vault_costs LIMIT 1').first();
+      hasCostsTable = true;
+    } catch {}
+    try {
+      await db.prepare('SELECT 1 FROM supplier_vault LIMIT 1').first();
+      hasLegacyTable = true;
+    } catch {}
+    try {
+      await db.prepare('SELECT 1 FROM store_kv LIMIT 1').first();
+      hasStoreKvTable = true;
+    } catch {}
+    return { hasCostsTable, hasLegacyTable, hasStoreKvTable };
   }
 }
 
-async function readGlobalTaxSetting(db: any): Promise<{ globalTaxFeePercent: number }> {
+async function readGlobalTaxSetting(
+  db: any,
+  hasStoreKvTable = true
+): Promise<{ globalTaxFeePercent: number }> {
+  if (!hasStoreKvTable) {
+    return { globalTaxFeePercent: DEFAULT_GLOBAL_TAX_FEE_PERCENT };
+  }
   try {
     const kvRow: any = await db
       .prepare("SELECT value FROM store_kv WHERE key = 'supplier_vault_settings'")
@@ -211,7 +263,10 @@ async function readProductPricesMap(db: any): Promise<Map<string, number>> {
   return prices;
 }
 
-async function readMergedVaultRows(db: any): Promise<Map<string, {
+async function readMergedVaultRows(
+  db: any,
+  tables: VaultTableStatus
+): Promise<Map<string, {
   product_id: string;
   source_url: string;
   source_cost: number | null;
@@ -223,63 +278,100 @@ async function readMergedVaultRows(db: any): Promise<Map<string, {
   const merged = new Map<string, any>();
 
   // 1. Load legacy `supplier_vault` rows first (read-only) so existing records are preserved
-  try {
-    const legacyRes = await db.prepare('SELECT * FROM supplier_vault').all().catch(() => ({ results: [] }));
-    if (Array.isArray(legacyRes?.results)) {
-      for (const row of legacyRes.results) {
-        if (!row?.product_id) continue;
-        const pid = String(row.product_id);
-        merged.set(pid, {
-          product_id: pid,
-          source_url: typeof row.source_url === 'string' ? row.source_url : '',
-          source_cost: toFiniteNonNegative(row.supplier_price),
-          shipping_cost: toFiniteNonNegative(row.extra_shipping_cost),
-          tax_percent: toFinitePercent(row.tax_fee_override_percent),
-          source_platform: typeof row.source_platform === 'string' ? row.source_platform : '',
-          updated_at: typeof row.updated_at === 'string' ? row.updated_at : '',
-        });
+  if (tables.hasLegacyTable) {
+    try {
+      const legacyRes = await db.prepare('SELECT * FROM supplier_vault').all();
+      if (Array.isArray(legacyRes?.results)) {
+        for (const row of legacyRes.results) {
+          if (!row?.product_id) continue;
+          const pid = String(row.product_id);
+          merged.set(pid, {
+            product_id: pid,
+            source_url: sanitizeSourceUrl(row.source_url),
+            source_cost: toFiniteNonNegative(row.supplier_price),
+            shipping_cost: toFiniteNonNegative(row.extra_shipping_cost),
+            tax_percent: toFinitePercent(row.tax_fee_override_percent),
+            source_platform: sanitizePlatform(row.source_platform),
+            updated_at: typeof row.updated_at === 'string' ? row.updated_at : '',
+          });
+        }
+      }
+    } catch (err) {
+      if (!isMissingTableError(err, 'supplier_vault')) {
+        console.warn('[supplier-vault] legacy table read warning:', err);
       }
     }
-  } catch (err) {
-    console.warn('[supplier-vault] legacy table read warning:', err);
   }
 
   // 2. Overlay authoritative `supplier_vault_costs` rows
-  try {
-    const costsRes = await db.prepare('SELECT * FROM supplier_vault_costs').all().catch(() => ({ results: [] }));
-    if (Array.isArray(costsRes?.results)) {
-      for (const row of costsRes.results) {
-        if (!row?.product_id) continue;
-        const pid = String(row.product_id);
-        const prev = merged.get(pid) || {};
-        merged.set(pid, {
-          product_id: pid,
-          source_url: typeof row.source_url === 'string' ? row.source_url : (prev.source_url || ''),
-          source_cost:
-            row.source_cost !== undefined && row.source_cost !== null
-              ? toFiniteNonNegative(row.source_cost)
-              : (row.source_cost === null ? null : prev.source_cost ?? null),
-          shipping_cost:
-            row.shipping_cost !== undefined && row.shipping_cost !== null
-              ? toFiniteNonNegative(row.shipping_cost)
-              : (row.shipping_cost === null ? null : prev.shipping_cost ?? null),
-          tax_percent:
-            row.tax_percent !== undefined && row.tax_percent !== null
-              ? toFinitePercent(row.tax_percent)
-              : (row.tax_percent === null ? null : prev.tax_percent ?? null),
-          source_platform:
-            typeof row.source_platform === 'string' && row.source_platform
-              ? row.source_platform
-              : (prev.source_platform || ''),
-          updated_at: typeof row.updated_at === 'string' && row.updated_at ? row.updated_at : (prev.updated_at || ''),
-        });
-      }
+  const costsRes = await db.prepare('SELECT * FROM supplier_vault_costs').all();
+  if (Array.isArray(costsRes?.results)) {
+    for (const row of costsRes.results) {
+      if (!row?.product_id) continue;
+      const pid = String(row.product_id);
+      const prev = merged.get(pid) || {};
+      merged.set(pid, {
+        product_id: pid,
+        source_url:
+          typeof row.source_url === 'string'
+            ? sanitizeSourceUrl(row.source_url)
+            : (prev.source_url || ''),
+        source_cost:
+          row.source_cost !== undefined && row.source_cost !== null
+            ? toFiniteNonNegative(row.source_cost)
+            : (row.source_cost === null ? null : prev.source_cost ?? null),
+        shipping_cost:
+          row.shipping_cost !== undefined && row.shipping_cost !== null
+            ? toFiniteNonNegative(row.shipping_cost)
+            : (row.shipping_cost === null ? null : prev.shipping_cost ?? null),
+        tax_percent:
+          row.tax_percent !== undefined && row.tax_percent !== null
+            ? toFinitePercent(row.tax_percent)
+            : (row.tax_percent === null ? null : prev.tax_percent ?? null),
+        source_platform:
+          typeof row.source_platform === 'string' && row.source_platform
+            ? sanitizePlatform(row.source_platform)
+            : (prev.source_platform || ''),
+        updated_at:
+          typeof row.updated_at === 'string' && row.updated_at
+            ? row.updated_at
+            : (prev.updated_at || ''),
+      });
     }
-  } catch (err) {
-    console.warn('[supplier-vault] supplier_vault_costs read warning:', err);
   }
 
   return merged;
+}
+
+function buildVaultSummary(vault: Record<string, any>) {
+  let sourceLinked = 0;
+  let costedCount = 0;
+  let netProfitSum = 0;
+  let marginSum = 0;
+  let marginCount = 0;
+
+  for (const entry of Object.values(vault)) {
+    if (entry?.source_url) sourceLinked++;
+    if (entry?.net_profit !== null && entry?.net_profit !== undefined && Number.isFinite(Number(entry.net_profit))) {
+      costedCount++;
+      netProfitSum += Number(entry.net_profit);
+      if (
+        entry.margin_percent !== null &&
+        entry.margin_percent !== undefined &&
+        Number.isFinite(Number(entry.margin_percent))
+      ) {
+        marginSum += Number(entry.margin_percent);
+        marginCount++;
+      }
+    }
+  }
+
+  return {
+    source_linked: sourceLinked,
+    costed_count: costedCount,
+    net_profit_sum: Math.round(netProfitSum * 100) / 100,
+    avg_margin_percent: marginCount > 0 ? Math.round((marginSum / marginCount) * 10) / 10 : null,
+  };
 }
 
 export const onRequestGet = async (context: { request: Request; env: any }) => {
@@ -298,6 +390,12 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
         success: true,
         vault: {},
         settings: { globalTaxFeePercent: DEFAULT_GLOBAL_TAX_FEE_PERCENT },
+        summary: {
+          source_linked: 0,
+          costed_count: 0,
+          net_profit_sum: 0,
+          avg_margin_percent: null,
+        },
         count: 0,
         source: 'empty',
       },
@@ -307,11 +405,15 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
   }
 
   try {
-    await ensureSupplierVaultTables(db);
+    const tables = await inspectSupplierVaultTables(db);
+    if (!tables.hasCostsTable) {
+      return missingCostsTableResponse(corsHeaders);
+    }
+
     const [settings, pricesMap, mergedRows] = await Promise.all([
-      readGlobalTaxSetting(db),
+      readGlobalTaxSetting(db, tables.hasStoreKvTable),
       readProductPricesMap(db),
-      readMergedVaultRows(db),
+      readMergedVaultRows(db, tables),
     ]);
 
     const vault: Record<string, any> = {};
@@ -325,6 +427,7 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
         success: true,
         vault,
         settings,
+        summary: buildVaultSummary(vault),
         count: Object.keys(vault).length,
         source: 'd1',
       },
@@ -332,6 +435,9 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
       200
     );
   } catch (err: any) {
+    if (isMissingTableError(err, SUPPLIER_VAULT_COSTS_TABLE)) {
+      return missingCostsTableResponse(corsHeaders);
+    }
     return jsonResponse(
       { success: false, error: err?.message || 'Failed to load supplier vault' },
       corsHeaders,
@@ -355,7 +461,11 @@ async function handleUpsert(context: { request: Request; env: any }) {
   }
 
   try {
-    await ensureSupplierVaultTables(db);
+    const tables = await inspectSupplierVaultTables(db);
+    if (!tables.hasCostsTable) {
+      return missingCostsTableResponse(corsHeaders);
+    }
+
     const body = await request.json<any>().catch(() => null);
     if (!body || typeof body !== 'object') {
       return jsonResponse({ success: false, error: 'Invalid request body' }, corsHeaders, 400);
@@ -383,7 +493,19 @@ async function handleUpsert(context: { request: Request; env: any }) {
       return jsonResponse({ success: false, error: 'No valid supplier vault entries provided' }, corsHeaders, 400);
     }
 
-    let settings = await readGlobalTaxSetting(db);
+    if (hasSettings && !tables.hasStoreKvTable) {
+      return jsonResponse(
+        {
+          success: false,
+          tableMissing: true,
+          error: MISSING_STORE_KV_TABLE_MESSAGE,
+        },
+        corsHeaders,
+        503
+      );
+    }
+
+    let settings = await readGlobalTaxSetting(db, tables.hasStoreKvTable);
     if (hasSettings) {
       const pct = Math.min(100, Math.max(0, Number(body.settings.globalTaxFeePercent)));
       settings = { globalTaxFeePercent: pct };
@@ -395,7 +517,7 @@ async function handleUpsert(context: { request: Request; env: any }) {
 
     const [pricesMap, existingRows] = await Promise.all([
       readProductPricesMap(db),
-      readMergedVaultRows(db),
+      readMergedVaultRows(db, tables),
     ]);
 
     const upsertCostsStmt = db.prepare(`
@@ -415,20 +537,25 @@ async function handleUpsert(context: { request: Request; env: any }) {
         updated_at = excluded.updated_at
     `);
 
-    const upsertLegacyStmt = db.prepare(`
-      INSERT INTO supplier_vault (
-        product_id, source_url, supplier_price, tax_fee_override_percent,
-        extra_shipping_cost, source_platform, updated_at
-      )
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(product_id) DO UPDATE SET
-        source_url = excluded.source_url,
-        supplier_price = excluded.supplier_price,
-        tax_fee_override_percent = excluded.tax_fee_override_percent,
-        extra_shipping_cost = excluded.extra_shipping_cost,
-        source_platform = excluded.source_platform,
-        updated_at = excluded.updated_at
-    `);
+    const upsertLegacyStmt = tables.hasLegacyTable
+      ? db.prepare(`
+          INSERT INTO supplier_vault (
+            product_id, source_url, supplier_price, tax_fee_override_percent,
+            extra_shipping_cost, source_platform, updated_at
+          )
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(product_id) DO UPDATE SET
+            source_url = excluded.source_url,
+            supplier_price = excluded.supplier_price,
+            tax_fee_override_percent = excluded.tax_fee_override_percent,
+            extra_shipping_cost = excluded.extra_shipping_cost,
+            source_platform = excluded.source_platform,
+            updated_at = excluded.updated_at
+        `)
+      : null;
+
+    const hasOwn = (obj: any, key: string) =>
+      Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined;
 
     const statements: any[] = [];
     const savedEntries: Record<string, any> = {};
@@ -437,7 +564,7 @@ async function handleUpsert(context: { request: Request; env: any }) {
     for (const item of rawEntries) {
       if (!item || typeof item !== 'object' || !item.product_id) continue;
       const pid = String(item.product_id).trim();
-      if (!pid) continue;
+      if (!pid || pid.length > 256) continue;
       touchedIds.add(pid);
 
       const prev = existingRows.get(pid) || {
@@ -450,29 +577,27 @@ async function handleUpsert(context: { request: Request; env: any }) {
         updated_at: nowIso,
       };
 
-      const hasSourceCost = 'source_cost' in item || 'supplier_price' in item;
+      const hasSourceCost = hasOwn(item, 'source_cost') || hasOwn(item, 'supplier_price');
       const nextSourceCost = hasSourceCost
-        ? toFiniteNonNegative('source_cost' in item ? item.source_cost : item.supplier_price)
+        ? toFiniteNonNegative(hasOwn(item, 'source_cost') ? item.source_cost : item.supplier_price)
         : prev.source_cost;
 
-      const hasShippingCost = 'shipping_cost' in item || 'extra_shipping_cost' in item;
+      const hasShippingCost = hasOwn(item, 'shipping_cost') || hasOwn(item, 'extra_shipping_cost');
       const nextShippingCost = hasShippingCost
-        ? toFiniteNonNegative('shipping_cost' in item ? item.shipping_cost : item.extra_shipping_cost)
+        ? toFiniteNonNegative(hasOwn(item, 'shipping_cost') ? item.shipping_cost : item.extra_shipping_cost)
         : prev.shipping_cost;
 
-      const hasTaxPercent = 'tax_percent' in item || 'tax_fee_override_percent' in item;
+      const hasTaxPercent = hasOwn(item, 'tax_percent') || hasOwn(item, 'tax_fee_override_percent');
       const nextTaxPercent = hasTaxPercent
-        ? toFinitePercent('tax_percent' in item ? item.tax_percent : item.tax_fee_override_percent)
+        ? toFinitePercent(hasOwn(item, 'tax_percent') ? item.tax_percent : item.tax_fee_override_percent)
         : prev.tax_percent;
 
-      const hasSourceUrl = 'source_url' in item;
-      const nextSourceUrl = hasSourceUrl
-        ? (typeof item.source_url === 'string' ? item.source_url.trim() : '')
-        : prev.source_url;
+      const hasSourceUrl = hasOwn(item, 'source_url');
+      const nextSourceUrl = hasSourceUrl ? sanitizeSourceUrl(item.source_url) : prev.source_url;
 
-      const hasSourcePlatform = 'source_platform' in item;
+      const hasSourcePlatform = hasOwn(item, 'source_platform');
       const nextSourcePlatform = hasSourcePlatform
-        ? (typeof item.source_platform === 'string' ? item.source_platform.trim() : '')
+        ? sanitizePlatform(item.source_platform)
         : prev.source_platform;
 
       const updatedAt = nowIso;
@@ -511,17 +636,19 @@ async function handleUpsert(context: { request: Request; env: any }) {
         )
       );
 
-      statements.push(
-        upsertLegacyStmt.bind(
-          pid,
-          formatted.source_url || '',
-          formatted.source_cost,
-          formatted.tax_percent,
-          formatted.shipping_cost,
-          formatted.source_platform || '',
-          updatedAt
-        )
-      );
+      if (upsertLegacyStmt) {
+        statements.push(
+          upsertLegacyStmt.bind(
+            pid,
+            formatted.source_url || '',
+            formatted.source_cost,
+            formatted.tax_percent,
+            formatted.shipping_cost,
+            formatted.source_platform || '',
+            updatedAt
+          )
+        );
+      }
     }
 
     // If global tax % changed and no explicit entries were passed, recompute stored net_profit for existing rows
@@ -571,6 +698,20 @@ async function handleUpsert(context: { request: Request; env: any }) {
       200
     );
   } catch (err: any) {
+    if (isMissingTableError(err, SUPPLIER_VAULT_COSTS_TABLE)) {
+      return missingCostsTableResponse(corsHeaders);
+    }
+    if (isMissingTableError(err, 'store_kv')) {
+      return jsonResponse(
+        {
+          success: false,
+          tableMissing: true,
+          error: MISSING_STORE_KV_TABLE_MESSAGE,
+        },
+        corsHeaders,
+        503
+      );
+    }
     return jsonResponse(
       { success: false, error: err?.message || 'Failed to save supplier vault entries' },
       corsHeaders,

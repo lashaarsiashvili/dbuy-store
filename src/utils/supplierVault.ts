@@ -39,6 +39,8 @@ export interface SupplierVaultCloudLoadResult {
   vault: Record<string, SupplierVaultEntry> | null;
   settings: SupplierVaultSettings | null;
   error?: string;
+  code?: string;
+  tableMissing?: boolean;
 }
 
 export interface SupplierVaultCloudSaveResult {
@@ -49,6 +51,8 @@ export interface SupplierVaultCloudSaveResult {
   settings?: SupplierVaultSettings;
   updatedAt?: string;
   error?: string;
+  code?: string;
+  tableMissing?: boolean;
 }
 
 export interface SupplierProfitCalculation {
@@ -71,6 +75,7 @@ export function normalizeExternalUrl(raw?: string | null): string {
   if (!raw || typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
+  if (/^(javascript|vbscript|data):/i.test(trimmed)) return '';
   if (/^https?:\/\//i.test(trimmed)) return trimmed;
   if (/^\/\/.+/.test(trimmed)) return `https:${trimmed}`;
   if (/^[a-z0-9.-]+\.[a-z]{2,}(\/.*)?$/i.test(trimmed)) {
@@ -270,6 +275,8 @@ export async function fetchSupplierVaultFromCloud(
         status: res.status,
         vault: null,
         settings: null,
+        code: typeof data?.code === 'string' ? data.code : undefined,
+        tableMissing: Boolean(data?.tableMissing),
         error: data?.error || (res.status === 403 ? 'Admin authentication required to load Supplier Vault' : `Failed to load Supplier Vault (HTTP ${res.status})`),
       };
     }
@@ -344,6 +351,8 @@ export async function saveSupplierVaultEntryToCloud(
       return {
         ok: false,
         status: res.status,
+        code: typeof data?.code === 'string' ? data.code : undefined,
+        tableMissing: Boolean(data?.tableMissing),
         error: data?.error || (res.status === 403 ? 'Admin authentication required to save' : `Save failed (HTTP ${res.status})`),
       };
     }
@@ -393,6 +402,8 @@ export async function saveSupplierVaultSettingsToCloud(
       return {
         ok: false,
         status: res.status,
+        code: typeof data?.code === 'string' ? data.code : undefined,
+        tableMissing: Boolean(data?.tableMissing),
         error: data?.error || (res.status === 403 ? 'Admin authentication required to save tax setting' : `Save failed (HTTP ${res.status})`),
       };
     }

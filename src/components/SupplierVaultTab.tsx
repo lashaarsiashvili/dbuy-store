@@ -55,7 +55,7 @@ interface SupplierVaultTabProps {
   lastSavedAt?: string | null;
   rowStatuses?: Record<string, VaultRowSaveState>;
   rowErrors?: Record<string, string>;
-  onRetryHydrate?: () => void;
+  onRetryHydrate?: () => Promise<boolean> | void;
 }
 
 type VaultFilterMode =
@@ -324,19 +324,49 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
     });
   };
 
-  const commitField = async (
-    productId: string,
-    entry: SupplierVaultEntry,
-    patch: Partial<SupplierVaultEntry>,
-    clearRowDraft = false
-  ) => {
-    const ok = await onUpdateEntry(productId, patch);
-    if (clearRowDraft && ok !== false) {
-      clearDraft(productId);
+  const clearDraftIfUnchanged = (productId: string, snapshot?: DraftFields) => {
+    setDrafts((prev) => {
+      if (!(productId in prev)) return prev;
+      if (snapshot) {
+        const cur = prev[productId];
+        if (
+          cur.source_url !== snapshot.source_url ||
+          cur.supplier_price !== snapshot.supplier_price ||
+          cur.tax_fee_override_percent !== snapshot.tax_fee_override_percent ||
+          cur.extra_shipping_cost !== snapshot.extra_shipping_cost ||
+          cur.source_platform !== snapshot.source_platform
+        ) {
+          return prev;
+        }
+      }
+      const next = { ...prev };
+      delete next[productId];
+      return next;
+    });
+  };
+
+  const handleRefreshFromD1 = async () => {
+    if (!onRetryHydrate) return;
+    const ok = await onRetryHydrate();
+    if (ok !== false) {
+      setDrafts({});
     }
   };
 
-  const commitFullRowDraft = async (productId: string, entry: SupplierVaultEntry) => {
+  const commitField = async (
+    productId: string,
+    _entry: SupplierVaultEntry,
+    patch: Partial<SupplierVaultEntry>,
+    clearRowDraft = false,
+    snapshot?: DraftFields
+  ) => {
+    const ok = await onUpdateEntry(productId, patch);
+    if (clearRowDraft && ok !== false) {
+      clearDraftIfUnchanged(productId, snapshot);
+    }
+  };
+
+  const commitFullRowDraft = async (productId: string, _entry: SupplierVaultEntry) => {
     const draft = drafts[productId];
     if (!draft) return;
     const patch: Partial<SupplierVaultEntry> = {
@@ -348,7 +378,7 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
     };
     const ok = await onUpdateEntry(productId, patch);
     if (ok !== false) {
-      clearDraft(productId);
+      clearDraftIfUnchanged(productId, draft);
     }
   };
 
@@ -489,7 +519,7 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
         {onRetryHydrate && (
           <button
             type="button"
-            onClick={onRetryHydrate}
+            onClick={() => void handleRefreshFromD1()}
             disabled={isHydrating}
             className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-white/80 dark:bg-slate-900/70 border border-current/20 hover:bg-white dark:hover:bg-slate-900 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
@@ -914,7 +944,7 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                             onBlur={() => {
                               const nextUrl = currentSourceUrl.trim();
                               if (draft && nextUrl !== (entry.source_url || '').trim()) {
-                                void commitField(product.id, entry, { source_url: nextUrl }, false);
+                                void commitField(product.id, entry, { source_url: nextUrl }, true, draft);
                               }
                             }}
                             onKeyDown={(e) => {
@@ -945,7 +975,7 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                                 if (!draft) return;
                                 const nextVal = parseOptionalNumber(draft.supplier_price);
                                 if (nextVal !== (entry.supplier_price ?? null)) {
-                                  void commitField(product.id, entry, { supplier_price: nextVal });
+                                  void commitField(product.id, entry, { supplier_price: nextVal }, true, draft);
                                 }
                               }}
                               onKeyDown={(e) => {
@@ -1008,7 +1038,7 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                                   if (!draft) return;
                                   const nextVal = parseOptionalNumber(draft.tax_fee_override_percent, 100);
                                   if (nextVal !== (entry.tax_fee_override_percent ?? null)) {
-                                    void commitField(product.id, entry, { tax_fee_override_percent: nextVal });
+                                    void commitField(product.id, entry, { tax_fee_override_percent: nextVal }, true, draft);
                                   }
                                 }}
                                 onKeyDown={(e) => {
@@ -1038,7 +1068,7 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
                                   if (!draft) return;
                                   const nextVal = parseOptionalNumber(draft.extra_shipping_cost);
                                   if (nextVal !== (entry.extra_shipping_cost ?? null)) {
-                                    void commitField(product.id, entry, { extra_shipping_cost: nextVal });
+                                    void commitField(product.id, entry, { extra_shipping_cost: nextVal }, true, draft);
                                   }
                                 }}
                                 onKeyDown={(e) => {
