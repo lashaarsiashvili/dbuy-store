@@ -12861,6 +12861,244 @@ Return JSON matching the schema.`;
   }
 });
 
+app.post('/api/ai/generate-promo-card-copy', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    if (!verifyExpressAdmin(req)) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Admin access required.' });
+    }
+
+    const body = req.body || {};
+    const rawProducts = Array.isArray(body.selectedProducts) ? body.selectedProducts.slice(0, 12) : [];
+    if (rawProducts.length === 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'Select at least 1 product for this card before generating copy with AI.',
+      });
+    }
+
+    const rawKey =
+      process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.VITE_GEMINI_API_KEY || '';
+    const apiKey = rawKey && rawKey !== 'MY_GEMINI_API_KEY' ? rawKey.trim() : '';
+    if (!apiKey) {
+      return res.status(503).json({
+        success: false,
+        error: 'Gemini API key is not configured on the server (Settings > Secrets).',
+      });
+    }
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const toneRaw = String(body.tone || 'high-converting').trim().toLowerCase();
+    const tone =
+      toneRaw === 'minimal' || toneRaw === 'urgent' || toneRaw === 'luxury'
+        ? toneRaw
+        : 'high-converting';
+
+    const realPromoCode = String(body.copyPromoCode || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .slice(0, 32);
+
+    const normalizedProducts = rawProducts.map((p: any, idx: number) => {
+      const price = Math.max(0, Number(p?.price) || 0);
+      const rawOrig = Number(p?.originalPrice ?? p?.origPrice ?? p?.original_price ?? 0);
+      const originalPrice =
+        Number.isFinite(rawOrig) && rawOrig > price + 0.01 ? Math.round(rawOrig * 100) / 100 : null;
+      const discountPercent =
+        originalPrice && originalPrice > 0
+          ? Math.max(1, Math.min(95, Math.round(((originalPrice - price) / originalPrice) * 100)))
+          : 0;
+      return {
+        id: String(p?.id || `item-${idx + 1}`).trim().slice(0, 120),
+        title: String(p?.title || p?.name || `Product ${idx + 1}`).trim().slice(0, 140),
+        category: String(p?.category || '').trim().slice(0, 60),
+        price: Math.round(price * 100) / 100,
+        originalPrice,
+        discountPercent,
+        badge: String(p?.badge || '').trim().slice(0, 40),
+      };
+    });
+
+    const maxDiscountPercent = normalizedProducts.reduce(
+      (max: number, item: { discountPercent: number }) =>
+        item.discountPercent > max ? item.discountPercent : max,
+      0
+    );
+
+    const distinctCategories = Array.from(
+      new Set(normalizedProducts.map((p: { category: string }) => p.category).filter(Boolean))
+    ) as string[];
+
+    const toneGuidance: Record<string, string> = {
+      'high-converting': 'Concise, high-converting e-commerce English — crisp benefits, clear value, punchy phrasing.',
+      minimal: 'Ultra-clean, modern minimal storefront English — tight phrasing, zero fluff.',
+      urgent: 'Action-oriented deal energy grounded strictly in the real products and real savings (if any).',
+      luxury: 'Refined, editorial boutique English — elevated hardware/lifestyle tone, concise and confident.',
+    };
+
+    const prompt = `Generate accurate, high-converting copy for 1 vertical homepage promo card on dbuystore.com based ONLY on the real selected products below.
+
+Tone: ${toneGuidance[tone]}
+Existing Promo Code Entered by Admin: ${realPromoCode ? `"${realPromoCode}"` : 'NONE (do NOT invent any promo code)'}
+Maximum Real Discount Across Selected Products: ${maxDiscountPercent > 0 ? `${maxDiscountPercent}%` : '0% (NONE on sale — do NOT mention any % off or discount)'}
+Real Categories Present: ${distinctCategories.length > 0 ? distinctCategories.join(', ') : 'General'}
+
+Selected Real Products (ONLY source of truth):
+${JSON.stringify(normalizedProducts, null, 2)}
+
+Strict Requirements:
+1. ENGLISH ONLY.
+2. STRICT PRODUCT ACCURACY: Mention ONLY product types, features, categories, and prices actually present in the Selected Real Products above. Never invent unrelated categories (e.g., never mention audio/microphones/bottles/serums unless actually in the selected products).
+3. NO FAKE DISCOUNTS: Only mention a discount percentage if Maximum Real Discount > 0%, and never exceed ${maxDiscountPercent}%. If 0%, do NOT mention "% off" or percentage savings anywhere.
+4. NO FAKE PROMO CODES: Only include a promo code if Existing Promo Code Entered by Admin is non-empty (${realPromoCode || 'none'}). Otherwise use a clean non-code pill like "Shop Picks", "Top Picks", "Ready to ship", or real savings if > 0%.
+5. FIT THE CARD WITHOUT OVERFLOWING:
+   - label (Top Label): 1–3 words, ALL UPPERCASE, matching the real category/product type of these items (max 28 chars).
+   - headline (Headline): 3–5 words, catchy & specific to these exact products (max 48 chars).
+   - subtitle (Subtitle): short 1–2 line summary (55–115 chars) accurately summarizing these specific products, real discount if any, and mentioning worldwide shipping or 24/7 support when fitting.
+   - pillBadge (Pill Badge): 2–4 words (max 26 chars). ${realPromoCode ? `Include "Code: ${realPromoCode}" or highlight the code.` : 'NO promo code.'}
+   - imageBadge (Image Area Badge): 2–3 words (max 22 chars, e.g., "Top Rated", "Best Sellers", "New Arrivals", "Free Shipping", "Fast Delivery").
+6. ZERO seasonal/holiday/Christmas/winter references and ZERO physical store addresses.
+
+Return strict JSON matching the schema.`;
+
+    const responseSchema = {
+      type: 'object',
+      properties: {
+        label: { type: 'string' },
+        headline: { type: 'string' },
+        subtitle: { type: 'string' },
+        pillBadge: { type: 'string' },
+        imageBadge: { type: 'string' },
+      },
+      required: ['label', 'headline', 'subtitle', 'pillBadge', 'imageBadge'],
+    };
+
+    const models = ['gemini-4-hydrogen', 'gemini-helium'];
+    let lastError = 'AI promo copy generation failed.';
+    let lastStatus = 502;
+
+    for (const model of models) {
+      try {
+        const timeoutPromise = new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error('Gemini promo card copy generation timed out after 22s.')), 22000);
+        });
+
+        const interaction: any = await Promise.race([
+          ai.interactions.create({
+            model,
+            input: prompt,
+            system_instruction:
+              'You are a precision e-commerce copywriter for dbuystore.com. Output valid JSON strictly grounded in the provided selected products with zero invented categories, zero fake discounts, and zero fake promo codes.',
+            response_format: {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: responseSchema,
+            },
+            generation_config: {
+              thinking_level: 'low',
+            },
+            store: false,
+          }),
+          timeoutPromise,
+        ]);
+
+        const rawText = interaction?.output_text?.trim() || '';
+        const parsed = extractExpressJsonObject(rawText);
+        if (!parsed) {
+          lastStatus = 502;
+          lastError = `Empty or invalid JSON returned by ${model}.`;
+          continue;
+        }
+
+        const clamp = (v: unknown, max: number) =>
+          typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max).trim() : '';
+
+        let label = clamp(parsed.label, 48).toUpperCase() || (distinctCategories[0] || 'FEATURED PICKS').toUpperCase().slice(0, 48);
+        let headline = clamp(parsed.headline, 80);
+        let subtitle = clamp(parsed.subtitle, 160);
+        let pillBadge = clamp(parsed.pillBadge, 40);
+        let imageBadge = clamp(parsed.imageBadge, 32);
+
+        if (!headline || !subtitle || !pillBadge || !imageBadge) {
+          lastStatus = 502;
+          lastError = 'Model output missed required promo card fields.';
+          continue;
+        }
+
+        const nonEn = /[\u10A0-\u10FF\u1C90-\u1CBF\u2D00-\u2D2F\u0400-\u04FF\u0530-\u058F\u0590-\u05FF\u0600-\u06FF\u0370-\u03FF\u0900-\u097F\u0E00-\u0E7F\u1100-\u11FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/;
+        if (nonEn.test(`${label} ${headline} ${subtitle} ${pillBadge} ${imageBadge}`)) {
+          lastStatus = 422;
+          lastError = 'Rejected non-English output; English only is required.';
+          continue;
+        }
+
+        if (maxDiscountPercent <= 0) {
+          const stripFakeDiscount = (text: string) =>
+            text
+              .replace(/\b(?:up to\s*)?\d{1,3}\s*%\s*(?:off|discount|savings?)?\b/gi, '')
+              .replace(/\bsave\s+\d{1,3}\s*%\b/gi, '')
+              .replace(/\s*[·•|-]\s*(?=[·•|-]|$)/g, '')
+              .replace(/\s{2,}/g, ' ')
+              .trim();
+          headline = stripFakeDiscount(headline) || headline;
+          subtitle = stripFakeDiscount(subtitle) || 'Curated essentials · Ships worldwide · 24/7 support';
+          if (/\d+\s*%/.test(pillBadge)) {
+            pillBadge = realPromoCode ? `Code: ${realPromoCode}` : 'Shop Picks';
+          }
+          if (/\d+\s*%/.test(imageBadge)) {
+            imageBadge = 'Top Picks';
+          }
+        }
+
+        if (!realPromoCode) {
+          if (/\b(?:code|promo|coupon)\b/i.test(pillBadge)) {
+            pillBadge = maxDiscountPercent > 0 ? `Save up to ${maxDiscountPercent}%` : 'Shop Picks';
+          }
+          if (/\b(?:code|promo|coupon)\s*:\s*[A-Z0-9_-]{3,}/i.test(subtitle)) {
+            subtitle = subtitle
+              .replace(/\b(?:use\s+)?(?:promo\s+|coupon\s+)?code\s*[:#]?\s*[A-Z0-9_-]{3,}\b/gi, '')
+              .replace(/\s{2,}/g, ' ')
+              .trim();
+          }
+        }
+
+        return res.json({
+          success: true,
+          cardId: typeof body.cardId === 'string' ? body.cardId : undefined,
+          modelUsed: model,
+          data: {
+            label: label.slice(0, 48),
+            headline: headline.slice(0, 80),
+            subtitle: subtitle.slice(0, 160),
+            pillBadge: pillBadge.slice(0, 40),
+            imageBadge: imageBadge.slice(0, 32),
+          },
+        });
+      } catch (err: any) {
+        const msg = String(err?.message || err || 'AI generation failed.');
+        const lower = msg.toLowerCase();
+        lastStatus = lower.includes('timed out')
+          ? 504
+          : lower.includes('429') || lower.includes('resource_exhausted')
+          ? 429
+          : lower.includes('403') || lower.includes('permission_denied') || lower.includes('api_key_invalid')
+          ? 403
+          : 500;
+        lastError = msg;
+      }
+    }
+
+    res.status(lastStatus >= 400 ? lastStatus : 502).json({ success: false, error: lastError });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Unexpected error generating promo card copy.' });
+  }
+});
+
 // JSON 404 handler for any unknown /api routes
 app.all('/api/*', (req, res) => {
   res.status(404).json({

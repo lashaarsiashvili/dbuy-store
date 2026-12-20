@@ -3,11 +3,13 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
+  Loader2,
   Plus,
   RotateCcw,
   Save,
   Search,
   ShieldCheck,
+  Sparkles,
   Trash2,
   X,
 } from 'lucide-react';
@@ -81,6 +83,10 @@ export const AdminFeaturedPromoCards: React.FC<AdminFeaturedPromoCardsProps> = (
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [aiTone, setAiTone] = useState<'high-converting' | 'minimal' | 'urgent' | 'luxury'>('high-converting');
+  const [generatingCardId, setGeneratingCardId] = useState<FeaturedPromoCardId | null>(null);
+  const [isGeneratingAll, setIsGeneratingAll] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
 
   // Load saved promo card configuration from API (D1 in prod, isolated sandbox in preview)
   useEffect(() => {
@@ -188,9 +194,175 @@ export const AdminFeaturedPromoCards: React.FC<AdminFeaturedPromoCardsProps> = (
     updateActiveCard({ selectedProductIds: nextIds });
   };
 
+  const isGeneratingAny = Boolean(generatingCardId) || isGeneratingAll;
+
+  const cardsWithProductsCount = useMemo(
+    () =>
+      cards.filter((c) => c.selectedProductIds.some((id) => catalogById.has(String(id)))).length,
+    [cards, catalogById]
+  );
+
+  const requestCardAiCopy = async (
+    card: FeaturedPromoCardConfig,
+    cardProducts: Product[]
+  ): Promise<{
+    label: string;
+    headline: string;
+    subtitle: string;
+    pillBadge: string;
+    imageBadge: string;
+  }> => {
+    const productPayload = cardProducts.map((product) => {
+      const pricing = getProductPricing(product);
+      return {
+        id: String(product.id),
+        title: getProductTitle(product),
+        category: String(product.category || '').trim(),
+        price: pricing.price,
+        originalPrice: pricing.originalPrice,
+        discountPercent: pricing.discountPercent,
+        badge: typeof product.badge === 'string' ? product.badge.trim() : '',
+      };
+    });
+
+    const res = await fetch('/api/ai/generate-promo-card-copy', {
+      method: 'POST',
+      headers: adminHeaders,
+      credentials: 'include',
+      body: JSON.stringify({
+        cardId: card.id,
+        tone: aiTone,
+        copyPromoCode: card.copyPromoCode || '',
+        selectedProducts: productPayload,
+      }),
+    });
+
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.success || !data?.data) {
+      throw new Error(data?.error || `AI generation failed (HTTP ${res.status}).`);
+    }
+
+    return {
+      label: String(data.data.label || card.label).trim().slice(0, 48).toUpperCase(),
+      headline: String(data.data.headline || card.headline).trim().slice(0, 80),
+      subtitle: String(data.data.subtitle || card.subtitle).trim().slice(0, 160),
+      pillBadge: String(data.data.pillBadge || card.pillBadge).trim().slice(0, 40),
+      imageBadge: String(data.data.imageBadge || card.imageBadge).trim().slice(0, 32),
+    };
+  };
+
+  const handleGenerateActiveCardCopy = async () => {
+    setAiError(null);
+    if (selectedProducts.length === 0) {
+      const msg = 'Select at least 1 product for this card before generating AI copy.';
+      setAiError(msg);
+      addToast(msg, 'warning');
+      return;
+    }
+
+    const targetCard = activeCard;
+    setGeneratingCardId(targetCard.id);
+    try {
+      const generated = await requestCardAiCopy(targetCard, selectedProducts);
+      setCards((prev) =>
+        prev.map((c) => (c.id === targetCard.id ? { ...c, ...generated } : c))
+      );
+      setHasUnsavedChanges(true);
+      addToast(
+        `Generated copy from ${selectedProducts.length} selected product${selectedProducts.length === 1 ? '' : 's'}. Review and click Save Promo Cards when ready.`,
+        'success'
+      );
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to generate AI copy for this card.';
+      setAiError(msg);
+      addToast(msg, 'error');
+    } finally {
+      setGeneratingCardId(null);
+    }
+  };
+
+  const handleGenerateAllCardsCopy = async () => {
+    setAiError(null);
+    const eligible = cards
+      .map((card) => ({
+        card,
+        products: card.selectedProductIds
+          .map((id) => catalogById.get(String(id)))
+          .filter((p): p is Product => Boolean(p)),
+      }))
+      .filter((entry) => entry.products.length > 0);
+
+    if (eligible.length === 0) {
+      const msg = 'Select at least 1 product in one or more cards before generating copy.';
+      setAiError(msg);
+      addToast(msg, 'warning');
+      return;
+    }
+
+    setIsGeneratingAll(true);
+    try {
+      const results = await Promise.allSettled(
+        eligible.map(async ({ card, products: cardProducts }) => ({
+          cardId: card.id,
+          generated: await requestCardAiCopy(card, cardProducts),
+        }))
+      );
+
+      const updatesById = new Map<
+        FeaturedPromoCardId,
+        {
+          label: string;
+          headline: string;
+          subtitle: string;
+          pillBadge: string;
+          imageBadge: string;
+        }
+      >();
+      let firstError = '';
+
+      for (const result of results) {
+        if (result.status === 'fulfilled') {
+          updatesById.set(result.value.cardId, result.value.generated);
+        } else if (!firstError) {
+          firstError = result.reason?.message || 'Failed to generate one or more cards.';
+        }
+      }
+
+      if (updatesById.size > 0) {
+        setCards((prev) =>
+          prev.map((c) => {
+            const patch = updatesById.get(c.id);
+            return patch ? { ...c, ...patch } : c;
+          })
+        );
+        setHasUnsavedChanges(true);
+      }
+
+      const skippedCount = cards.length - eligible.length;
+      if (updatesById.size === eligible.length) {
+        addToast(
+          skippedCount > 0
+            ? `Generated AI copy for ${updatesById.size} card${updatesById.size === 1 ? '' : 's'} (${skippedCount} skipped with 0 products).`
+            : `Generated AI copy for all 4 promo cards. Review and click Save Promo Cards when ready.`,
+          'success'
+        );
+      } else if (updatesById.size > 0) {
+        const msg = `Generated ${updatesById.size} card${updatesById.size === 1 ? '' : 's'}, but some failed: ${firstError}`;
+        setAiError(msg);
+        addToast(msg, 'warning');
+      } else {
+        setAiError(firstError || 'Failed to generate promo card copy.');
+        addToast(firstError || 'Failed to generate promo card copy.', 'error');
+      }
+    } finally {
+      setIsGeneratingAll(false);
+    }
+  };
+
   const handleResetActiveCardText = () => {
     const def = DEFAULT_FEATURED_PROMO_CARDS.find((c) => c.id === activeCard.id);
     if (!def) return;
+    setAiError(null);
     updateActiveCard({
       label: def.label,
       headline: def.headline,
@@ -265,21 +437,47 @@ export const AdminFeaturedPromoCards: React.FC<AdminFeaturedPromoCardsProps> = (
             </p>
           </div>
 
-          <button
-            type="button"
-            disabled={isSaving || isLoading}
-            onClick={handleSave}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 disabled:opacity-50 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-opacity"
-          >
-            {isSaving ? (
-              <span>Saving...</span>
-            ) : (
-              <>
-                <Save className="w-4 h-4" />
-                <span>{hasUnsavedChanges ? 'Save Changes' : 'Save Promo Cards'}</span>
-              </>
-            )}
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              disabled={isGeneratingAny || isSaving || isLoading || cardsWithProductsCount === 0}
+              onClick={handleGenerateAllCardsCopy}
+              title={
+                cardsWithProductsCount === 0
+                  ? 'Select at least 1 product in any card first'
+                  : `Generate AI copy for ${cardsWithProductsCount} card${cardsWithProductsCount === 1 ? '' : 's'} with selected products`
+              }
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-indigo-200 dark:border-indigo-800/80 bg-indigo-50/90 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-200 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 disabled:opacity-45 disabled:cursor-not-allowed text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              {isGeneratingAll ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Generating All...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Generate All 4</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={isSaving || isLoading || isGeneratingAny}
+              onClick={handleSave}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 disabled:opacity-50 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-opacity"
+            >
+              {isSaving ? (
+                <span>Saving...</span>
+              ) : (
+                <>
+                  <Save className="w-4 h-4" />
+                  <span>{hasUnsavedChanges ? 'Save Changes' : 'Save Promo Cards'}</span>
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Read-only Safety Notice */}
@@ -314,6 +512,7 @@ export const AdminFeaturedPromoCards: React.FC<AdminFeaturedPromoCardsProps> = (
               onClick={() => {
                 setActiveCardId(card.id);
                 setCategoryFilter('all');
+                setAiError(null);
               }}
               className={`text-left rounded-xl border p-3.5 transition-all cursor-pointer ${
                 isActive
@@ -471,7 +670,7 @@ export const AdminFeaturedPromoCards: React.FC<AdminFeaturedPromoCardsProps> = (
         <div className="lg:col-span-8 space-y-6">
           {/* Card Copy Editor */}
           <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
               <div className="flex items-center gap-2.5">
                 <span
                   className="w-3.5 h-3.5 rounded-sm shrink-0"
@@ -483,15 +682,79 @@ export const AdminFeaturedPromoCards: React.FC<AdminFeaturedPromoCardsProps> = (
                 </h3>
               </div>
 
-              <button
-                type="button"
-                onClick={handleResetActiveCardText}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reset defaults</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="AI Copywriting Tone"
+                  value={aiTone}
+                  disabled={isGeneratingAny}
+                  onChange={(e) =>
+                    setAiTone(
+                      e.target.value as 'high-converting' | 'minimal' | 'urgent' | 'luxury'
+                    )
+                  }
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px] font-semibold text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white disabled:opacity-50"
+                >
+                  <option value="high-converting">High-Converting</option>
+                  <option value="minimal">Minimal &amp; Clean</option>
+                  <option value="urgent">Urgent Deal</option>
+                  <option value="luxury">Luxury Editorial</option>
+                </select>
+
+                <button
+                  type="button"
+                  disabled={selectedProducts.length === 0 || isGeneratingAny || isSaving || isLoading}
+                  onClick={handleGenerateActiveCardCopy}
+                  title={
+                    selectedProducts.length === 0
+                      ? 'Select at least 1 product below to generate AI copy'
+                      : 'Generate accurate card copy based only on selected products'
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-500 hover:to-violet-500 text-white text-xs font-bold shadow-xs disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer transition-all whitespace-nowrap"
+                >
+                  {generatingCardId === activeCard.id || isGeneratingAll ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Generating...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-3.5 h-3.5" />
+                      <span>Generate Copy with AI</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isGeneratingAny}
+                  onClick={handleResetActiveCardText}
+                  className="inline-flex items-center gap-1.5 px-2 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Reset defaults</span>
+                </button>
+              </div>
             </div>
+
+            {selectedProducts.length === 0 && (
+              <div className="rounded-xl border border-amber-200 dark:border-amber-900/60 bg-amber-50/80 dark:bg-amber-950/30 px-3.5 py-2 text-xs text-amber-800 dark:text-amber-200">
+                Select at least <strong>1 real product</strong> below to enable AI copy generation for this card.
+              </div>
+            )}
+
+            {aiError && (
+              <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50/90 dark:bg-rose-950/40 px-3.5 py-2 text-xs text-rose-700 dark:text-rose-200 flex items-center justify-between gap-2">
+                <span>{aiError}</span>
+                <button
+                  type="button"
+                  onClick={() => setAiError(null)}
+                  aria-label="Dismiss error"
+                  className="p-0.5 text-rose-500 hover:text-rose-700 dark:hover:text-rose-100 cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -501,9 +764,10 @@ export const AdminFeaturedPromoCards: React.FC<AdminFeaturedPromoCardsProps> = (
                 <input
                   type="text"
                   maxLength={48}
+                  disabled={isGeneratingAny}
                   value={activeCard.label}
                   onChange={(e) => updateActiveCard({ label: e.target.value })}
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white"
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
 
@@ -514,9 +778,10 @@ export const AdminFeaturedPromoCards: React.FC<AdminFeaturedPromoCardsProps> = (
                 <input
                   type="text"
                   maxLength={32}
+                  disabled={isGeneratingAny}
                   value={activeCard.imageBadge}
                   onChange={(e) => updateActiveCard({ imageBadge: e.target.value })}
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white"
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
 
@@ -527,9 +792,10 @@ export const AdminFeaturedPromoCards: React.FC<AdminFeaturedPromoCardsProps> = (
                 <input
                   type="text"
                   maxLength={80}
+                  disabled={isGeneratingAny}
                   value={activeCard.headline}
                   onChange={(e) => updateActiveCard({ headline: e.target.value })}
-                  className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white"
+                  className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
 
@@ -540,9 +806,10 @@ export const AdminFeaturedPromoCards: React.FC<AdminFeaturedPromoCardsProps> = (
                 <input
                   type="text"
                   maxLength={160}
+                  disabled={isGeneratingAny}
                   value={activeCard.subtitle}
                   onChange={(e) => updateActiveCard({ subtitle: e.target.value })}
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white"
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
 
@@ -553,9 +820,10 @@ export const AdminFeaturedPromoCards: React.FC<AdminFeaturedPromoCardsProps> = (
                 <input
                   type="text"
                   maxLength={40}
+                  disabled={isGeneratingAny}
                   value={activeCard.pillBadge}
                   onChange={(e) => updateActiveCard({ pillBadge: e.target.value })}
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white"
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
 
@@ -566,12 +834,13 @@ export const AdminFeaturedPromoCards: React.FC<AdminFeaturedPromoCardsProps> = (
                 <input
                   type="text"
                   maxLength={32}
+                  disabled={isGeneratingAny}
                   value={activeCard.copyPromoCode || ''}
                   onChange={(e) =>
                     updateActiveCard({ copyPromoCode: e.target.value.toUpperCase() })
                   }
                   placeholder="e.g. DBUY10"
-                  className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white"
+                  className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-slate-900 dark:focus:ring-white disabled:opacity-60 disabled:cursor-not-allowed"
                 />
               </div>
             </div>

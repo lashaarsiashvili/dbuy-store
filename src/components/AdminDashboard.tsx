@@ -17,7 +17,6 @@ import { ThemeCustomizer } from './ThemeCustomizer';
 import { ProductUrlImporter } from './ProductUrlImporter';
 import { AdminHomepageManager } from './AdminHomepageManager';
 import { AdminFeaturedPromoCards } from './AdminFeaturedPromoCards';
-import { AdminCollageGenerator } from './AdminCollageGenerator';
 import { ExternalCampaignsStudio } from './ExternalCampaignsStudio';
 import { SupplierVaultTab, type VaultRowSaveState } from './SupplierVaultTab';
 import { AdminPromotionsTab } from './AdminPromotionsTab';
@@ -286,7 +285,7 @@ export const AdminDashboard: React.FC = () => {
   }, [inspectingUser?.email]);
 
   // Tabs
-  const [activeTab, setActiveTab] = useState<'homepage' | 'promo_cards' | 'analytics' | 'products' | 'descriptions' | 'promotions' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault' | 'collage' | 'external_campaigns'>('homepage');
+  const [activeTab, setActiveTab] = useState<'homepage' | 'promo_cards' | 'analytics' | 'products' | 'descriptions' | 'promotions' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault' | 'external_campaigns'>('homepage');
 
   // Supplier Vault & Net Profit Calculator State (Authoritative D1 persistence)
   const [supplierVault, setSupplierVault] = useState<Record<string, SupplierVaultEntry>>(() => loadSupplierVault());
@@ -3657,19 +3656,6 @@ export const AdminDashboard: React.FC = () => {
           </button>
 
           <button
-            onClick={() => setActiveTab('collage')}
-            title={isKa ? 'მთავარი გვერდის კამპანიის ქარდების მართვა, სურათების არჩევა და გაქრობა' : 'Manage homepage campaign cards, images, and visibility'}
-            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
-              activeTab === 'collage'
-                ? 'bg-white dark:bg-slate-800 text-red-700 dark:text-red-400 shadow-sm border border-red-200/80 dark:border-red-700'
-                : 'text-slate-600 dark:text-slate-400 hover:text-red-700 dark:hover:text-red-300 hover:bg-white/50 dark:hover:bg-slate-800/50'
-            }`}
-          >
-            <Sparkles className="w-4 h-4 text-red-600 dark:text-red-400" />
-            <span>{isKa ? 'კამპანიის ქარდები' : 'Campaign Cards'}</span>
-          </button>
-
-          <button
             onClick={() => setActiveTab('external_campaigns')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
               activeTab === 'external_campaigns'
@@ -3705,7 +3691,6 @@ export const AdminDashboard: React.FC = () => {
         {/* TAB: HOMEPAGE (HERO SLIDER & FEATURED CATEGORIES) */}
         {activeTab === 'homepage' && <AdminHomepageManager />}
         {activeTab === 'promo_cards' && <AdminFeaturedPromoCards adminHeaders={adminHeaders} />}
-        {activeTab === 'collage' && <AdminCollageGenerator />}
         {activeTab === 'external_campaigns' && <ExternalCampaignsStudio isKa={isKa} />}
 
         {/* TAB 0: TRAFFIC & COUNTRY ANALYTICS */}
