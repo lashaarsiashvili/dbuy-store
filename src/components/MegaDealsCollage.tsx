@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../context/StoreContext';
 import {
   HomepageCollage,
@@ -6,7 +6,11 @@ import {
   resolveCampaignProduct,
   safeFetchJson,
 } from '../utils/collageTypes';
-import { CollageCompositionCanvas } from './CollageCompositionCanvas';
+import {
+  ResolvedVerticalCardView,
+  campaignToVerticalCardView,
+  loadVerticalCardMediaOverrides,
+} from '../data/verticalCategoryCards';
 import { CategoryCampaignStrip } from './CategoryCampaignStrip';
 
 export const MegaDealsCollage: React.FC = () => {
@@ -20,7 +24,7 @@ export const MegaDealsCollage: React.FC = () => {
   } = useStore();
   const [activeCampaigns, setActiveCampaigns] = useState<HomepageCollage[]>([]);
 
-  // Safely fetch ALL active custom campaigns ordered by display_order
+  // Safely fetch ALL active vertical category campaigns ordered by display_order
   useEffect(() => {
     let cancelled = false;
     safeFetchJson<{ success: boolean; collages?: HomepageCollage[] }>(
@@ -30,7 +34,12 @@ export const MegaDealsCollage: React.FC = () => {
         credentials: 'include',
       }
     ).then((result) => {
-      if (cancelled || !result.ok || !result.data?.success || !Array.isArray(result.data.collages)) {
+      if (
+        cancelled ||
+        !result.ok ||
+        !result.data?.success ||
+        !Array.isArray(result.data.collages)
+      ) {
         return;
       }
       const actives = result.data.collages
@@ -48,58 +57,29 @@ export const MegaDealsCollage: React.FC = () => {
     };
   }, []);
 
-  // Filter real active catalog products
   const activeProducts = useMemo(
-    () => products.filter(p => p && (p as any).isActive !== false),
+    () => products.filter((p) => p && (p as any).isActive !== false),
     [products]
   );
 
-  // Resolve each active campaign's product links against the live catalog
-  const renderableCampaigns = useMemo(() => {
+  // Convert published active campaigns strictly into the rounded vertical category card format
+  const publishedCardViews = useMemo<ResolvedVerticalCardView[]>(() => {
+    const overrides = loadVerticalCardMediaOverrides();
     return activeCampaigns
       .map((campaign) => {
-        const ids = Array.isArray(campaign.selectedProductIds)
-          ? campaign.selectedProductIds
-          : [];
-        const matchedProducts = ids
-          .map((id) => resolveCampaignProduct(id, activeProducts)?.product)
-          .filter((p): p is (typeof activeProducts)[number] => Boolean(p));
-        return { campaign, matchedProducts };
+        const view = campaignToVerticalCardView(campaign, overrides);
+        const validIds = view.productIds.filter((id) =>
+          Boolean(resolveCampaignProduct(id, activeProducts))
+        );
+        return { ...view, productIds: validIds };
       })
-      .filter((entry) => entry.matchedProducts.length >= 2);
+      .filter((view) => view.productIds.length >= 2);
   }, [activeCampaigns, activeProducts]);
-
-  // Render ALL published active remote campaigns stacked cleanly in display_order
-  if (renderableCampaigns.length > 0) {
-    return (
-      <section className="w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-        {renderableCampaigns.map(({ campaign, matchedProducts }) => (
-          <CollageCompositionCanvas
-            key={campaign.id}
-            layoutStyle={campaign.layoutType || campaign.layoutStyle}
-            heroTitle={campaign.headline || campaign.heroTitle || campaign.title}
-            heroSubtitle={campaign.subheadline || campaign.heroSubtitle}
-            promoBadge={campaign.badgeText || campaign.promoBadge}
-            promoTitle={campaign.promoTitle}
-            promoCode={campaign.promoCode || 'DBUY10'}
-            ctaText={campaign.ctaText || 'Shop All Deals'}
-            spotlightTitle={campaign.spotlightTitle}
-            coverImageUrl={campaign.coverImageUrl}
-            coverPalette={campaign.coverPalette}
-            endsAt={campaign.endsAt}
-            cards={campaign.cards}
-            products={matchedProducts}
-            onProductClick={(productId) => navigateToProduct(String(productId))}
-            onCtaClick={() => setCurrentPage('category')}
-          />
-        ))}
-      </section>
-    );
-  }
 
   return (
     <CategoryCampaignStrip
       products={activeProducts}
+      customCards={publishedCardViews.length > 0 ? publishedCardViews : undefined}
       onProductClick={(productId) => navigateToProduct(String(productId))}
       onAddToCart={(product, qty) => addToCart(product, qty ?? 1)}
       onBrowseCategory={(categorySlug) => {
@@ -112,4 +92,3 @@ export const MegaDealsCollage: React.FC = () => {
     />
   );
 };
-

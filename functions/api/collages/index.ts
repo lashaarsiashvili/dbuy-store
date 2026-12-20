@@ -96,7 +96,18 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       );
     }
 
-    if (collage.selectedProductIds.length < 2) {
+    if (collage.layoutType === 'vertical-category-card') {
+      if (collage.status === 'active' && (collage.selectedProductIds.length < 4 || collage.selectedProductIds.length > 6)) {
+        return jsonCollageResponse(
+          request,
+          {
+            success: false,
+            error: 'Select 4–6 real catalog products before publishing an active vertical category card.',
+          },
+          400
+        );
+      }
+    } else if (collage.selectedProductIds.length < 2) {
       return jsonCollageResponse(
         request,
         {

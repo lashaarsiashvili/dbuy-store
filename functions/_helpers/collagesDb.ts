@@ -5,6 +5,7 @@
 import { getOrderCorsHeaders } from './ordersDb';
 
 export type CollageLayoutStyle =
+  | 'vertical-category-card'
   | 'hero-pedestal'
   | 'diagonal-action'
   | 'split-bundle'
@@ -94,6 +95,14 @@ export function jsonCollageResponse(
 export function normalizeLayoutStyle(raw: unknown): CollageLayoutStyle {
   const value = String(raw || '').trim().toLowerCase();
   if (
+    value === 'vertical-category-card' ||
+    value.includes('vertical') ||
+    value.includes('category-card') ||
+    value.includes('vcard')
+  ) {
+    return 'vertical-category-card';
+  }
+  if (
     value === 'lifestyle-bento' ||
     value.includes('bento') ||
     value.includes('lifestyle')
@@ -148,7 +157,7 @@ export function normalizeLayoutStyle(raw: unknown): CollageLayoutStyle {
   ) {
     return 'spotlight-grid';
   }
-  return 'hero-pedestal';
+  return 'vertical-category-card';
 }
 
 export function normalizeCampaignStatus(

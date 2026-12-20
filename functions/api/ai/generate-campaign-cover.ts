@@ -53,6 +53,7 @@ const PALETTE_THEME_LABELS: Record<string, string> = {
 function resolveEffectivePromptMode(promptMode: string, layoutType: string): string {
   const mode = String(promptMode || 'auto').trim().toLowerCase();
   if (
+    mode === 'vertical-category-card' ||
     mode === 'lifestyle-bento' ||
     mode === 'before-after' ||
     mode === 'occasion-strip' ||
@@ -62,12 +63,15 @@ function resolveEffectivePromptMode(promptMode: string, layoutType: string): str
     return mode;
   }
   const layout = String(layoutType || '').trim().toLowerCase();
+  if (layout === 'vertical-category-card' || layout.includes('vertical')) {
+    return 'vertical-category-card';
+  }
   if (layout === 'lifestyle-bento' || layout.includes('bento')) return 'lifestyle-bento';
   if (layout === 'before-after' || layout.includes('before')) return 'before-after';
   if (layout === 'occasion-strip' || layout.includes('occasion') || layout.includes('strip')) {
     return 'occasion-strip';
   }
-  return 'studio-backdrop';
+  return 'vertical-category-card';
 }
 
 function buildCampaignCoverPrompt(params: {
@@ -99,6 +103,27 @@ function buildCampaignCoverPrompt(params: {
       : params.effectiveMode === 'occasion-strip' || params.layoutType === 'occasion-strip'
       ? 'Occasion & Price 4-Card Strip'
       : 'Lifestyle Split Grid (Bento/2x2)';
+
+  if (params.effectiveMode === 'vertical-category-card') {
+    return [
+      'Create a candid, natural-light lifestyle editorial photograph sized for the bottom half of a rounded vertical e-commerce category card on dbuystore.com.',
+      'COMPOSITION & LIGHTING:',
+      '- Natural morning window daylight on authentic real-world surfaces (warm oak wood, travertine stone, linen, or bright modern room).',
+      '- Authentic shallow depth of field, subtle film grain, true-to-life shadows, ZERO AI plastic sheen, ZERO studio neon voids.',
+      '- Leave the top-left corner calm and clean so a single small HTML corner badge stays crisp and readable.',
+      'REAL PRODUCT FIDELITY:',
+      `- Feature ONLY the exact product appearances, shapes, logos, and colors from the provided reference images: ${productsListText}.`,
+      '- Do NOT invent extra products, do NOT use fake placeholders, and keep original product colors/packaging faithful.',
+      'STRICT CLEAN SURFACE RULES:',
+      '- ZERO text, ZERO promo codes, ZERO badges, ZERO prices, ZERO buttons baked into the image.',
+      '- ZERO holiday, Christmas, snowflake, ornament, or religious imagery.',
+      '- ZERO physical store addresses or signage.',
+      titleContext ? `CATEGORY CONTEXT: ${titleContext}.` : '',
+      params.customPrompt ? `SCENE DIRECTION: ${params.customPrompt}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  }
 
   if (params.effectiveMode === 'lifestyle-bento') {
     return [

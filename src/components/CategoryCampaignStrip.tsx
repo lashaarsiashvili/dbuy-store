@@ -1,24 +1,17 @@
-import React, { useMemo, useRef, useState } from 'react';
-import {
-  ArrowRight,
-  Check,
-  Copy,
-  Image as ImageIcon,
-  RotateCcw,
-  ShoppingBag,
-  SlidersHorizontal,
-  Upload,
-  X,
-} from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { ArrowRight, Check, ShoppingBag, X } from 'lucide-react';
 import { Product } from '../types';
 import {
   CATEGORY_CAMPAIGN_STRIP_CARDS,
   CATEGORY_CAMPAIGN_STRIP_META,
-  CategoryCampaignCardConfig,
-  StripSlotOverrideMap,
   loadStripSlotOverrides,
-  saveStripSlotOverrides,
 } from '../data/categoryCampaignStrip';
+import {
+  ResolvedVerticalCardView,
+  STORE_MESSAGING_DEFAULTS,
+  getVerticalCardTemplateByKey,
+  loadVerticalCardMediaOverrides,
+} from '../data/verticalCategoryCards';
 import {
   getProductPricing,
   getProductTitle,
@@ -26,10 +19,13 @@ import {
   resolveCampaignProduct,
   sanitizeSafeImageUrl,
 } from '../utils/collageTypes';
+import { VerticalCategoryCard } from './VerticalCategoryCard';
 
 interface CategoryCampaignStripProps {
   /** Read-only catalog products from StoreContext */
   products: Product[];
+  /** Optional published active cards from Multi-Campaign Banner & Collage Manager */
+  customCards?: ResolvedVerticalCardView[];
   /** Navigate to a specific product detail page */
   onProductClick: (productId: string) => void;
   /** Add an item to cart */
@@ -40,18 +36,10 @@ interface CategoryCampaignStripProps {
   onNotify?: (message: string, type?: 'success' | 'info' | 'error') => void;
 }
 
-interface RealProductThumbProps {
-  primarySrc: string;
-  alt: string;
-}
-
-/**
- * Displays ONLY the original product photo from the catalog.
- * If a remote R2 URL cannot load inside an isolated preview, tries the identical
- * filename under `/uploads/` before showing a clean typographic text fallback.
- * Never replaces missing images with stock photos or invented graphics.
- */
-const RealProductThumb: React.FC<RealProductThumbProps> = ({ primarySrc, alt }) => {
+const RealProductThumb: React.FC<{ primarySrc: string; alt: string }> = ({
+  primarySrc,
+  alt,
+}) => {
   const [attempt, setAttempt] = useState<'primary' | 'local' | 'failed'>(
     primarySrc ? 'primary' : 'failed'
   );
@@ -95,135 +83,69 @@ const RealProductThumb: React.FC<RealProductThumbProps> = ({ primarySrc, alt }) 
 
 export const CategoryCampaignStrip: React.FC<CategoryCampaignStripProps> = ({
   products,
+  customCards,
   onProductClick,
   onAddToCart,
   onBrowseCategory,
   onNotify,
 }) => {
   const [selectedCardId, setSelectedCardId] = useState<string | null>(null);
-  const [showSlotManager, setShowSlotManager] = useState(false);
-  const [copiedCode, setCopiedCode] = useState(false);
   const [addedProductId, setAddedProductId] = useState<string | null>(null);
-  const [slotOverrides, setSlotOverrides] = useState<StripSlotOverrideMap>(() =>
-    loadStripSlotOverrides()
-  );
-  const [urlDrafts, setUrlDrafts] = useState<Record<string, string>>({});
-  const [imageErrors, setImageErrors] = useState<Record<string, boolean>>({});
-  const fileInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
-  // Resolve real catalog products for each of the 4 cards (read-only lookup)
+  const cardViews = useMemo<ResolvedVerticalCardView[]>(() => {
+    if (customCards && customCards.length > 0) {
+      return customCards;
+    }
+    const legacyOverrides = loadStripSlotOverrides();
+    const v2Overrides = loadVerticalCardMediaOverrides();
+
+    return CATEGORY_CAMPAIGN_STRIP_CARDS.map((card, idx) => {
+      const template = getVerticalCardTemplateByKey(card.categorySlug);
+      const v2Override = v2Overrides[template.id];
+      const legacyOverride = legacyOverrides[card.id];
+      const customUrl = sanitizeSafeImageUrl(v2Override?.url || legacyOverride?.customUrl);
+
+      return {
+        id: card.id,
+        template,
+        categoryLabel: card.categoryLabel,
+        headlineLine1: card.headlineLine1,
+        headlineLine2: card.headlineLine2,
+        subtitle: card.subtitle,
+        topBadge: card.topBadge,
+        copyPromoCode: card.copyPromoCode,
+        photoBadge: card.photoBadge,
+        themeBgHex: card.themeBgHex,
+        themeBgBottomHex: card.themeBgBottomHex,
+        themeSurfaceHex: card.themeSurfaceHex,
+        photoBadgeBgHex: card.photoBadgeBgHex,
+        photoBadgeTextHex: card.photoBadgeTextHex,
+        imageUrl: customUrl || card.generatedImage,
+        imageAlt: card.generatedAlt,
+        imagePosition: customUrl ? 'object-center' : card.imagePosition,
+        mediaSource: customUrl ? 'CUSTOM_URL' : 'BUNDLED_EDITORIAL',
+        productIds: card.productIds,
+        displayOrder: idx,
+        status: 'active',
+      };
+    });
+  }, [customCards]);
+
   const resolvedCards = useMemo(() => {
     const activeCatalog = products.filter((p) => p && (p as any).isActive !== false);
-    return CATEGORY_CAMPAIGN_STRIP_CARDS.map((card) => {
+    return cardViews.map((card) => {
       const matchedItems = card.productIds
         .map((id) => resolveCampaignProduct(id, activeCatalog))
         .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
         .slice(0, 6);
       return { card, matchedItems };
     });
-  }, [products]);
+  }, [cardViews, products]);
 
   const activeSelection = useMemo(
     () => resolvedCards.find((entry) => entry.card.id === selectedCardId) || null,
     [resolvedCards, selectedCardId]
   );
-
-  const getEffectiveImage = (card: CategoryCampaignCardConfig) => {
-    const override = slotOverrides[card.id];
-    const customUrl = override?.customUrl ? sanitizeSafeImageUrl(override.customUrl) : '';
-    const hasOverride =
-      override?.mode === 'USER_UPLOADED_OVERRIDE' && Boolean(customUrl);
-    return {
-      mode: hasOverride ? ('USER_UPLOADED_OVERRIDE' as const) : ('AI_GENERATED' as const),
-      src: hasOverride ? customUrl : card.generatedImage,
-      fileName: hasOverride ? override?.fileName : undefined,
-      hasError: Boolean(imageErrors[card.id]),
-    };
-  };
-
-  const handleCopyCode = async (e: React.MouseEvent, code: string) => {
-    e.stopPropagation();
-    const normalized = code.trim().toUpperCase();
-    try {
-      await navigator.clipboard?.writeText(normalized);
-      setCopiedCode(true);
-      onNotify?.(`Promo code ${normalized} copied to clipboard.`, 'success');
-      window.setTimeout(() => setCopiedCode(false), 2000);
-    } catch {
-      onNotify?.(`Use code ${normalized} at checkout.`, 'info');
-    }
-  };
-
-  const handleCardToggle = (cardId: string) => {
-    setSelectedCardId((prev) => (prev === cardId ? null : cardId));
-  };
-
-  const handleCardKeyDown = (e: React.KeyboardEvent, cardId: string) => {
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      handleCardToggle(cardId);
-    }
-  };
-
-  const handleUploadSlotPhoto = (
-    cardId: string,
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    if (!file || !file.type.startsWith('image/')) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-      if (!dataUrl) return;
-      const next: StripSlotOverrideMap = {
-        ...slotOverrides,
-        [cardId]: {
-          mode: 'USER_UPLOADED_OVERRIDE',
-          customUrl: dataUrl,
-          fileName: file.name,
-          updatedAt: new Date().toISOString(),
-        },
-      };
-      setSlotOverrides(next);
-      saveStripSlotOverrides(next);
-      setImageErrors((prev) => ({ ...prev, [cardId]: false }));
-      onNotify?.(`Replaced card image slot with "${file.name}" (local preview only).`, 'success');
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleApplySlotUrl = (cardId: string, e: React.FormEvent) => {
-    e.preventDefault();
-    const clean = sanitizeSafeImageUrl(urlDrafts[cardId] || '');
-    if (!clean) {
-      onNotify?.('Enter a valid https://, /uploads/..., or image URL.', 'error');
-      return;
-    }
-    const next: StripSlotOverrideMap = {
-      ...slotOverrides,
-      [cardId]: {
-        mode: 'USER_UPLOADED_OVERRIDE',
-        customUrl: clean,
-        updatedAt: new Date().toISOString(),
-      },
-    };
-    setSlotOverrides(next);
-    saveStripSlotOverrides(next);
-    setImageErrors((prev) => ({ ...prev, [cardId]: false }));
-    onNotify?.('Custom image URL applied to local preview slot.', 'success');
-  };
-
-  const handleResetSlot = (cardId: string) => {
-    const next = { ...slotOverrides };
-    delete next[cardId];
-    setSlotOverrides(next);
-    saveStripSlotOverrides(next);
-    setUrlDrafts((prev) => ({ ...prev, [cardId]: '' }));
-    setImageErrors((prev) => ({ ...prev, [cardId]: false }));
-    const input = fileInputRefs.current[cardId];
-    if (input) input.value = '';
-    onNotify?.('Card image reset to generated editorial photo.', 'info');
-  };
 
   const handleQuickAdd = (e: React.MouseEvent, product: Product) => {
     e.preventDefault();
@@ -240,169 +162,61 @@ export const CategoryCampaignStrip: React.FC<CategoryCampaignStripProps> = ({
     <section
       aria-label="DBUY Store Category Campaigns"
       data-campaign-strip-id={CATEGORY_CAMPAIGN_STRIP_META.id}
-      data-slot-override-note={CATEGORY_CAMPAIGN_STRIP_META.slotOverrideNote}
       className="w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8"
     >
-      {/* 16:9 Horizontal Strip of 4 Side-by-Side Rounded Vertical Category Campaign Cards */}
-      <div
-        className="w-full rounded-[24px] sm:rounded-[28px] p-3.5 sm:p-4 lg:p-5 shadow-2xl lg:aspect-[16/9] flex flex-col"
-        style={{
-          fontFamily: "'Plus Jakarta Sans', 'Noto Sans Georgian', sans-serif",
-          background:
-            'linear-gradient(90deg, #3D070C 0%, #4A140E 30%, #0E1726 66%, #052216 100%)',
-        }}
-      >
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 lg:gap-4 flex-1 min-h-0 h-full">
-          {resolvedCards.map(({ card, matchedItems }) => {
-            const media = getEffectiveImage(card);
-            const isSelected = selectedCardId === card.id;
-            const isPromoBadge = Boolean(card.copyPromoCode);
-
-            return (
-              <article
-                key={card.id}
-                role="button"
-                tabIndex={0}
-                aria-expanded={isSelected}
-                aria-label={`${card.categoryLabel}: ${card.headlineLine1} ${card.headlineLine2}. Click to inspect ${matchedItems.length} featured products.`}
-                data-card-id={card.id}
-                data-media-source-mode={media.mode}
-                data-slot-override-note={card.slotOverrideNote}
-                onClick={() => handleCardToggle(card.id)}
-                onKeyDown={(e) => handleCardKeyDown(e, card.id)}
-                style={{
-                  background: `linear-gradient(180deg, ${card.themeBgHex} 0%, ${card.themeBgBottomHex} 100%)`,
-                }}
-                className={`group relative rounded-[20px] overflow-hidden flex flex-col h-full cursor-pointer transition-transform duration-200 ease-out hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#F7F8F9] focus-visible:ring-offset-2 focus-visible:ring-offset-[#111317] ${
-                  isSelected ? 'ring-2 ring-[#F7F8F9]/90' : 'ring-1 ring-[#FFFFFF]/10'
-                }`}
-              >
-                {/* Top Half: Rich category-matched color block with crisp white typography */}
-                <div className="flex flex-col justify-between px-5 pt-5 pb-3.5 sm:px-5 sm:pt-5 sm:pb-4 lg:h-[42%] shrink-0">
-                  <div className="space-y-2">
-                    {/* Small uppercase category label */}
-                    <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-[#FFFFFF]/88 leading-none">
-                      {card.categoryLabel}
-                    </p>
-
-                    {/* Bold 2-line hook headline */}
-                    <h2
-                      className="text-[24px] sm:text-[25px] lg:text-[22px] xl:text-[27px] font-extrabold tracking-[-0.03em] leading-[1.08] text-[#FFFFFF]"
-                      style={{ textWrap: 'balance' }}
-                    >
-                      <span className="block">{card.headlineLine1}</span>
-                      <span className="block">{card.headlineLine2}</span>
-                    </h2>
-
-                    {/* Short 1–2 line benefit/promo subtitle (worldwide shipping, zero physical address) */}
-                    <p className="text-[13px] lg:text-[12px] xl:text-[13.5px] leading-[1.38] text-[#FFFFFF]/86 line-clamp-2 pt-0.5">
-                      {card.subtitle}
-                    </p>
-                  </div>
-
-                  {/* Single compact frosted pill badge matching reference */}
-                  <div className="pt-3 flex items-center">
-                    {isPromoBadge ? (
-                      <button
-                        type="button"
-                        onClick={(e) => handleCopyCode(e, card.copyPromoCode!)}
-                        className="inline-flex items-center gap-1.5 rounded-[8px] bg-[#FFFFFF]/22 hover:bg-[#FFFFFF]/30 px-2.5 py-1 text-[11px] font-medium tracking-[0.01em] text-[#FFFFFF] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-                      >
-                        {copiedCode ? (
-                          <>
-                            <Check className="w-3 h-3 text-[#DCF5E7]" />
-                            <span>Copied {card.copyPromoCode}</span>
-                          </>
-                        ) : (
-                          <>
-                            <span>{card.topBadge}</span>
-                            <Copy className="w-2.5 h-2.5 text-[#FFFFFF]/75" />
-                          </>
-                        )}
-                      </button>
-                    ) : (
-                      <span className="inline-flex items-center rounded-[8px] bg-[#FFFFFF]/20 px-2.5 py-1 text-[11px] font-medium tracking-[0.01em] text-[#FFFFFF] whitespace-nowrap shrink-0">
-                        {card.topBadge}
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Bottom Half: Single inset rounded-frame candid lifestyle photograph + top-left pastel corner pill */}
-                <div className="px-2.5 pb-2.5 pt-0.5 flex-1 min-h-[265px] sm:min-h-[285px] lg:min-h-0 flex">
-                  <div
-                    className="relative w-full h-full rounded-[16px] overflow-hidden"
-                    style={{ backgroundColor: card.themeSurfaceHex }}
-                  >
-                    {!media.hasError ? (
-                      <img
-                        key={media.src}
-                        src={media.src}
-                        alt={
-                          media.mode === 'USER_UPLOADED_OVERRIDE'
-                            ? `${card.categoryLabel} user-uploaded campaign image`
-                            : card.generatedAlt
-                        }
-                        referrerPolicy="no-referrer"
-                        draggable={false}
-                        onError={() =>
-                          setImageErrors((prev) => ({ ...prev, [card.id]: true }))
-                        }
-                        className={`w-full h-full object-cover transition-transform duration-300 ease-out group-hover:scale-[1.03] ${
-                          media.mode === 'USER_UPLOADED_OVERRIDE'
-                            ? 'object-center'
-                            : card.imagePosition
-                        }`}
-                      />
-                    ) : (
-                      <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center text-[#FFFFFF]/80">
-                        <ImageIcon className="w-7 h-7 mb-2 opacity-70" />
-                        <p className="text-xs font-medium">
-                          Image unavailable — use Edit Image Slots to swap or reset.
-                        </p>
-                      </div>
-                    )}
-
-                    {/* Exactly ONE small top-left corner pill badge tinted to the card theme */}
-                    <span
-                      style={{
-                        backgroundColor: card.photoBadgeBgHex,
-                        color: card.photoBadgeTextHex,
-                      }}
-                      className="absolute top-3 left-3 inline-flex items-center rounded-[7px] px-2.5 py-1 text-[11px] font-semibold tracking-[-0.01em] whitespace-nowrap shadow-sm"
-                    >
-                      {card.photoBadge}
-                    </span>
-                  </div>
-                </div>
-              </article>
-            );
-          })}
+      {/* Clean rounded vertical category cards — zero browser chrome, zero floating overlays */}
+      <div className="overflow-x-auto pb-1 -mx-1 px-1">
+        <div
+          className={`grid gap-3.5 lg:gap-4 ${
+            resolvedCards.length <= 4
+              ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
+              : 'grid-flow-col auto-cols-[minmax(260px,295px)]'
+          }`}
+        >
+          {resolvedCards.map(({ card }) => (
+            <div key={card.id} className="min-h-[450px] sm:min-h-[480px] flex flex-col">
+              <VerticalCategoryCard
+                id={card.id}
+                categoryLabel={card.categoryLabel}
+                headlineLine1={card.headlineLine1}
+                headlineLine2={card.headlineLine2}
+                subtitle={card.subtitle}
+                topBadge={card.topBadge}
+                copyPromoCode={card.copyPromoCode}
+                photoBadge={card.photoBadge}
+                themeBgHex={card.themeBgHex}
+                themeBgBottomHex={card.themeBgBottomHex}
+                themeSurfaceHex={card.themeSurfaceHex}
+                photoBadgeBgHex={card.photoBadgeBgHex}
+                photoBadgeTextHex={card.photoBadgeTextHex}
+                imageUrl={card.imageUrl}
+                imageAlt={card.imageAlt}
+                imagePosition={card.imagePosition}
+                isSelected={selectedCardId === card.id}
+                emptyPhotoHint={`${card.categoryLabel} · Global shipping`}
+                onClick={() =>
+                  setSelectedCardId((prev) => (prev === card.id ? null : card.id))
+                }
+                onCopyPromoCode={(code) =>
+                  onNotify?.(`Promo code ${code} copied to clipboard.`, 'success')
+                }
+              />
+            </div>
+          ))}
         </div>
       </div>
 
-      {/* Subtle utility bar placed cleanly OUTSIDE the 16:9 strip frame */}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-3 px-1 text-[12px] text-slate-500 dark:text-slate-400">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="font-semibold text-slate-700 dark:text-slate-200">
-            {CATEGORY_CAMPAIGN_STRIP_META.domain}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>{CATEGORY_CAMPAIGN_STRIP_META.shippingScope}</span>
-          <span aria-hidden="true">·</span>
-          <span>{CATEGORY_CAMPAIGN_STRIP_META.supportLabel}</span>
-          <span aria-hidden="true">·</span>
-          <span>Click any card to shop its featured items</span>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setShowSlotManager((prev) => !prev)}
-          className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white transition-colors cursor-pointer whitespace-nowrap"
-        >
-          <SlidersHorizontal className="w-3.5 h-3.5" />
-          <span>{showSlotManager ? 'Hide Image Slots' : 'Edit Image Slots'}</span>
-        </button>
+      {/* Quiet Store Messaging Line (global shipping & 24/7 support, zero physical address) */}
+      <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 px-1 text-[12px] text-slate-500 dark:text-slate-400">
+        <span className="font-semibold text-slate-700 dark:text-slate-200">
+          {STORE_MESSAGING_DEFAULTS.domain}
+        </span>
+        <span aria-hidden="true">·</span>
+        <span>{STORE_MESSAGING_DEFAULTS.shippingLine}</span>
+        <span aria-hidden="true">·</span>
+        <span>{STORE_MESSAGING_DEFAULTS.supportLine}</span>
+        <span aria-hidden="true">·</span>
+        <span>Click any card to shop its featured items</span>
       </div>
 
       {/* Expanded Inline Panel: Real 4–6 Catalog Products for the Selected Card */}
@@ -420,16 +234,16 @@ export const CategoryCampaignStrip: React.FC<CategoryCampaignStripProps> = ({
                   {activeSelection.card.categoryLabel} — {activeSelection.matchedItems.length} Featured Products
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Live read-only catalog items · Code {CATEGORY_CAMPAIGN_STRIP_META.promoCode} active at checkout
+                  {STORE_MESSAGING_DEFAULTS.shippingLine} · {STORE_MESSAGING_DEFAULTS.supportLine}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-3">
-              {onBrowseCategory && (
+              {onBrowseCategory && !activeSelection.card.template.isCustom && (
                 <button
                   type="button"
-                  onClick={() => onBrowseCategory(activeSelection.card.categorySlug)}
+                  onClick={() => onBrowseCategory(activeSelection.card.template.categorySlug)}
                   className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white cursor-pointer whitespace-nowrap"
                 >
                   <span>View Category</span>
@@ -480,7 +294,7 @@ export const CategoryCampaignStrip: React.FC<CategoryCampaignStripProps> = ({
                   >
                     <RealProductThumb primarySrc={imgUrl} alt={title} />
                     {pricing.discountPercent > 0 && (
-                      <span className="absolute top-2 left-2 rounded-md bg-[#991B1B] px-1.5 py-0.5 text-[10px] font-bold text-[#FFFFFF] tabular-nums">
+                      <span className="absolute top-2 left-2 rounded-md bg-[#991B1B] px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
                         -{pricing.discountPercent}%
                       </span>
                     )}
@@ -518,8 +332,8 @@ export const CategoryCampaignStrip: React.FC<CategoryCampaignStripProps> = ({
                         aria-label={`Add ${title} to cart`}
                         className={`inline-flex items-center justify-center w-7 h-7 rounded-lg border shrink-0 cursor-pointer transition-colors ${
                           isAdded
-                            ? 'bg-[#15803D] border-[#15803D] text-[#FFFFFF]'
-                            : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#14171D] hover:border-[#14171D] hover:text-[#FFFFFF]'
+                            ? 'bg-[#15803D] border-[#15803D] text-white'
+                            : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-[#14171D] hover:border-[#14171D] hover:text-white'
                         }`}
                       >
                         {isAdded ? (
@@ -529,119 +343,6 @@ export const CategoryCampaignStrip: React.FC<CategoryCampaignStripProps> = ({
                         )}
                       </button>
                     </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* Local Image Slot Override Panel (strictly localStorage preview state — never touches D1/R2) */}
-      {showSlotManager && (
-        <div className="mt-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 shadow-sm space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 pb-3 border-b border-slate-100 dark:border-slate-800">
-            <div className="space-y-1">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                Campaign Card Image Slot Overrides
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400 max-w-3xl leading-relaxed">
-                {CATEGORY_CAMPAIGN_STRIP_META.slotOverrideNote}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowSlotManager(false)}
-              className="self-end sm:self-start p-1.5 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              aria-label="Close slot override panel"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            {CATEGORY_CAMPAIGN_STRIP_CARDS.map((card) => {
-              const media = getEffectiveImage(card);
-              const isOverridden = media.mode === 'USER_UPLOADED_OVERRIDE';
-              return (
-                <div
-                  key={card.id}
-                  className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3.5 space-y-2.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2.5 h-2.5 rounded-full shrink-0"
-                        style={{ backgroundColor: card.themeBgHex }}
-                        aria-hidden="true"
-                      />
-                      <span className="text-xs font-bold text-slate-900 dark:text-white truncate">
-                        {card.categoryLabel}
-                      </span>
-                    </div>
-                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                      {isOverridden ? 'User Upload Override' : 'Generated Editorial'}
-                    </span>
-                  </div>
-
-                  <form
-                    onSubmit={(e) => handleApplySlotUrl(card.id, e)}
-                    className="flex items-center gap-2"
-                  >
-                    <input
-                      type="text"
-                      value={urlDrafts[card.id] ?? ''}
-                      onChange={(e) =>
-                        setUrlDrafts((prev) => ({ ...prev, [card.id]: e.target.value }))
-                      }
-                      placeholder="Paste custom image URL (https:// or /uploads/...)"
-                      className="flex-1 min-w-0 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-500"
-                    />
-                    <button
-                      type="submit"
-                      className="px-3 py-1.5 rounded-lg bg-[#14171D] text-[#FFFFFF] text-xs font-semibold hover:opacity-90 cursor-pointer whitespace-nowrap"
-                    >
-                      Apply
-                    </button>
-                  </form>
-
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <input
-                        ref={(el) => {
-                          fileInputRefs.current[card.id] = el;
-                        }}
-                        type="file"
-                        accept="image/*"
-                        onChange={(e) => handleUploadSlotPhoto(card.id, e)}
-                        className="hidden"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => fileInputRefs.current[card.id]?.click()}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-                      >
-                        <Upload className="w-3.5 h-3.5" />
-                        <span>Upload Photo</span>
-                      </button>
-
-                      {isOverridden && (
-                        <button
-                          type="button"
-                          onClick={() => handleResetSlot(card.id)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span>Reset</span>
-                        </button>
-                      )}
-                    </div>
-
-                    {media.fileName && (
-                      <span className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-[140px]">
-                        {media.fileName}
-                      </span>
-                    )}
                   </div>
                 </div>
               );

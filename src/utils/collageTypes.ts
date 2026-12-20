@@ -7,6 +7,7 @@ import {
 } from './seo';
 
 export type CollageLayoutStyle =
+  | 'vertical-category-card'
   | 'hero-pedestal'
   | 'diagonal-action'
   | 'split-bundle'
@@ -17,6 +18,7 @@ export type CollageLayoutStyle =
 
 export type CampaignPromptMode =
   | 'auto'
+  | 'vertical-category-card'
   | 'lifestyle-bento'
   | 'before-after'
   | 'occasion-strip'
@@ -91,6 +93,14 @@ export interface CompositionStyleOption {
 }
 
 export const COMPOSITION_STYLES: CompositionStyleOption[] = [
+  {
+    id: 'vertical-category-card',
+    label: 'Rounded Vertical Category Card',
+    shortLabel: 'Vertical Card',
+    description:
+      'Color-coded rounded vertical card with category label, 2-line headline, short promo line, pill badge, and natural-light lifestyle photo with 1 corner badge.',
+    recommendedCount: '4–6 items',
+  },
   {
     id: 'lifestyle-bento',
     label: 'Lifestyle Split Grid (Bento / 2x2)',
@@ -280,6 +290,14 @@ export function normalizeCampaignStatus(
 export function normalizeCollageStyle(raw: unknown): CollageLayoutStyle {
   const value = String(raw || '').trim().toLowerCase();
   if (
+    value === 'vertical-category-card' ||
+    value.includes('vertical') ||
+    value.includes('category-card') ||
+    value.includes('vcard')
+  ) {
+    return 'vertical-category-card';
+  }
+  if (
     value === 'lifestyle-bento' ||
     value.includes('bento') ||
     value.includes('lifestyle')
@@ -322,12 +340,12 @@ export function normalizeCollageStyle(raw: unknown): CollageLayoutStyle {
   ) {
     return 'spotlight-grid';
   }
-  return 'hero-pedestal';
+  return 'vertical-category-card';
 }
 
 export function getStyleLabel(style: unknown): string {
   const normalized = normalizeCollageStyle(style);
-  return COMPOSITION_STYLES.find((s) => s.id === normalized)?.label || 'Hero Pedestal Showcase';
+  return COMPOSITION_STYLES.find((s) => s.id === normalized)?.label || 'Rounded Vertical Category Card';
 }
 
 export function sanitizeSafeImageUrl(raw: unknown): string {
@@ -680,16 +698,20 @@ export function resolveEffectivePromptMode(
   layoutStyle: CollageLayoutStyle
 ): Exclude<CampaignPromptMode, 'auto'> {
   if (promptMode !== 'auto') return promptMode;
+  if (layoutStyle === 'vertical-category-card') return 'vertical-category-card';
   if (layoutStyle === 'lifestyle-bento') return 'lifestyle-bento';
   if (layoutStyle === 'before-after') return 'before-after';
   if (layoutStyle === 'occasion-strip') return 'occasion-strip';
-  return 'studio-backdrop';
+  return 'vertical-category-card';
 }
 
 export function getTemplateModeDisplayName(
   layoutStyle: CollageLayoutStyle,
   effectiveMode: Exclude<CampaignPromptMode, 'auto'>
 ): string {
+  if (effectiveMode === 'vertical-category-card' || layoutStyle === 'vertical-category-card') {
+    return 'Rounded Vertical Category Card';
+  }
   if (effectiveMode === 'lifestyle-bento' || layoutStyle === 'lifestyle-bento') {
     return 'Lifestyle Split Grid (Bento/2x2)';
   }
@@ -699,7 +721,7 @@ export function getTemplateModeDisplayName(
   if (effectiveMode === 'occasion-strip' || layoutStyle === 'occasion-strip') {
     return 'Occasion & Price 4-Card Strip';
   }
-  return 'Lifestyle Split Grid (Bento/2x2)';
+  return 'Rounded Vertical Category Card';
 }
 
 export function formatPaletteThemeLabel(paletteId: CoverPaletteId | string): string {
@@ -745,7 +767,26 @@ export function buildCampaignCoverPrompt(params: {
 
   let prompt = '';
 
-  if (effectiveMode === 'lifestyle-bento') {
+  if (effectiveMode === 'vertical-category-card') {
+    prompt = [
+      'Create a candid, natural-light lifestyle editorial photograph sized for the bottom half of a rounded vertical e-commerce category card on dbuystore.com.',
+      'COMPOSITION & LIGHTING:',
+      '- Natural morning window daylight on authentic real-world surfaces (warm oak wood, travertine stone, linen, or bright modern room).',
+      '- Authentic shallow depth of field, subtle film grain, true-to-life shadows, ZERO AI plastic sheen, ZERO studio neon voids.',
+      '- Leave the top-left corner calm and clean so a single small HTML corner badge stays crisp and readable.',
+      'REAL PRODUCT FIDELITY:',
+      `- Feature ONLY the exact product appearances, shapes, logos, and colors from the provided reference images: ${productsListText}.`,
+      '- Do NOT invent extra products, do NOT use fake placeholders, and keep original product colors/packaging faithful.',
+      'STRICT CLEAN SURFACE RULES:',
+      '- ZERO text, ZERO promo codes, ZERO badges, ZERO prices, ZERO buttons baked into the image.',
+      '- ZERO holiday, Christmas, snowflake, ornament, or religious imagery.',
+      '- ZERO physical store addresses or signage.',
+      titleContext ? `CATEGORY CONTEXT: ${titleContext}.` : '',
+      extraDirection ? `SCENE DIRECTION: ${extraDirection}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+  } else if (effectiveMode === 'lifestyle-bento') {
     prompt = [
       'Create a high-converting e-commerce lifestyle collage for the right side of a split campaign banner (62% width, 16:9 desktop framing).',
       'COMPOSITION (Bento / 2x2 Editorial Grid):',

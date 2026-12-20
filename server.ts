@@ -11799,6 +11799,7 @@ Return JSON with keys: headline, subheadline, badge.`;
 function normalizeExpressCollageStyle(
   raw: unknown
 ):
+  | 'vertical-category-card'
   | 'hero-pedestal'
   | 'diagonal-action'
   | 'split-bundle'
@@ -11807,6 +11808,7 @@ function normalizeExpressCollageStyle(
   | 'before-after'
   | 'occasion-strip' {
   const value = String(raw || '').trim().toLowerCase();
+  if (value === 'vertical-category-card' || value.includes('vertical')) return 'vertical-category-card';
   if (value === 'lifestyle-bento' || value.includes('bento') || value.includes('lifestyle')) return 'lifestyle-bento';
   if (value === 'before-after' || value.includes('before') || value.includes('after') || value.includes('transformation')) return 'before-after';
   if (value === 'occasion-strip' || value.includes('occasion') || value.includes('price-strip') || value.includes('4-card') || value.includes('strip')) return 'occasion-strip';
@@ -11814,7 +11816,7 @@ function normalizeExpressCollageStyle(
   if (value === 'diagonal-action' || value.includes('diagonal') || value.includes('action')) return 'diagonal-action';
   if (value === 'split-bundle' || value.includes('split') || value.includes('bundle')) return 'split-bundle';
   if (value === 'spotlight-grid' || value.includes('spotlight') || value.includes('grid') || value.includes('2x2') || value.includes('3x2') || value.includes('5-column')) return 'spotlight-grid';
-  return 'hero-pedestal';
+  return 'vertical-category-card';
 }
 
 function clampCollageNum(num: unknown, min: number, max: number, fallback: number): number {
@@ -12002,7 +12004,17 @@ app.post('/api/collages', (req, res) => {
     const selectedProductIds = Array.from(
       new Set(rawIds.map((x: any) => String(x || '').trim()).filter(Boolean))
     ).slice(0, 6);
-    if (selectedProductIds.length < 2) {
+    const status = normalizeExpressCampaignStatus(body.status, body.isActive ?? body.is_active);
+    const layoutStyle = normalizeExpressCollageStyle(body.layoutType ?? body.layout_type ?? body.layoutStyle);
+
+    if (layoutStyle === 'vertical-category-card') {
+      if (status === 'active' && (selectedProductIds.length < 4 || selectedProductIds.length > 6)) {
+        return res.status(400).json({
+          success: false,
+          error: 'Select 4–6 real catalog products before publishing an active vertical category card.',
+        });
+      }
+    } else if (selectedProductIds.length < 2) {
       return res.status(400).json({
         success: false,
         error: 'Please select at least 2 real catalog products before saving a campaign.',
@@ -12014,8 +12026,6 @@ app.post('/api/collages', (req, res) => {
       String(body.id || `campaign_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`)
         .replace(/[^a-zA-Z0-9_-]/g, '')
         .slice(0, 100) || `campaign_${Date.now()}`;
-    const status = normalizeExpressCampaignStatus(body.status, body.isActive ?? body.is_active);
-    const layoutStyle = normalizeExpressCollageStyle(body.layoutType ?? body.layout_type ?? body.layoutStyle);
     const headline = String(body.headline ?? body.heroTitle ?? 'Curated Gear, Built to Perform').trim().slice(0, 120);
     const subheadline = String(body.subheadline ?? body.heroSubtitle ?? 'Selected directly from our catalog with fast tracked global shipping.').trim().slice(0, 220);
     const badgeText = String(body.badgeText ?? body.promoBadge ?? 'Featured Selection').trim().slice(0, 48);
@@ -12337,19 +12347,22 @@ app.post('/api/ai/generate-campaign-cover', async (req, res) => {
 
     const rawMode = String(body.promptMode || 'auto').trim().toLowerCase();
     const effectiveMode =
+      rawMode === 'vertical-category-card' ||
       rawMode === 'lifestyle-bento' ||
       rawMode === 'before-after' ||
       rawMode === 'occasion-strip' ||
       rawMode === 'master-unified' ||
       rawMode === 'studio-backdrop'
         ? rawMode
+        : layoutType === 'vertical-category-card' || layoutType.includes('vertical')
+        ? 'vertical-category-card'
         : layoutType === 'lifestyle-bento'
         ? 'lifestyle-bento'
         : layoutType === 'before-after'
         ? 'before-after'
         : layoutType === 'occasion-strip'
         ? 'occasion-strip'
-        : 'studio-backdrop';
+        : 'vertical-category-card';
 
     const themeLabel = paletteThemeLabels[palette] || paletteThemeLabels['crimson-navy'];
     const paletteDesc = palettePrompts[palette] || palettePrompts['crimson-navy'];
@@ -12368,7 +12381,24 @@ app.post('/api/ai/generate-campaign-cover', async (req, res) => {
         : 'Lifestyle Split Grid (Bento/2x2)';
 
     let generatedPrompt = '';
-    if (effectiveMode === 'lifestyle-bento') {
+    if (effectiveMode === 'vertical-category-card') {
+      generatedPrompt = [
+        'Create a candid, natural-light lifestyle editorial photograph sized for the bottom half of a rounded vertical e-commerce category card on dbuystore.com.',
+        'COMPOSITION & LIGHTING:',
+        '- Natural morning window daylight on authentic real-world surfaces (warm oak wood, travertine stone, linen, or bright modern room).',
+        '- Authentic shallow depth of field, subtle film grain, true-to-life shadows, ZERO AI plastic sheen, ZERO studio neon voids.',
+        '- Leave the top-left corner calm and clean so a single small HTML corner badge stays crisp and readable.',
+        'REAL PRODUCT FIDELITY:',
+        `- Feature ONLY the exact product appearances, shapes, logos, and colors from the provided reference images: ${productsListText}.`,
+        '- Do NOT invent extra products, do NOT use fake placeholders, and keep original product colors/packaging faithful.',
+        'STRICT CLEAN SURFACE RULES:',
+        '- ZERO text, ZERO promo codes, ZERO badges, ZERO prices, ZERO buttons baked into the image.',
+        '- ZERO holiday, Christmas, snowflake, ornament, or religious imagery.',
+        '- ZERO physical store addresses or signage.',
+        titleContext ? `CATEGORY CONTEXT: ${titleContext}.` : '',
+        customPrompt ? `SCENE DIRECTION: ${customPrompt}` : '',
+      ].filter(Boolean).join('\n');
+    } else if (effectiveMode === 'lifestyle-bento') {
       generatedPrompt = [
         'Create a high-converting e-commerce lifestyle collage for the right side of a split campaign banner (62% width, 16:9 desktop framing).',
         'COMPOSITION (Bento / 2x2 Editorial Grid):',
@@ -12602,6 +12632,8 @@ app.post('/api/ai/generate-collage', async (req, res) => {
     }));
 
     const styleGuidance: Record<string, string> = {
+      'vertical-category-card':
+        'Rounded Vertical Category Card: Return a crisp 2-line heroTitle (4–5 words total, split naturally on 2 short lines), a short heroSubtitle (6–10 words referencing global shipping or 24/7 support with ZERO physical address), and a concise promoBadge (2–3 words, e.g. "Code: DBUY10", "Save on favorites", "Ready to ship"). Keep ZERO holiday or seasonal references.',
       'lifestyle-bento':
         'Lifestyle Split Grid (Bento / 2x2): Left column has flagship campaign headline and CTA; right 62% width is an asymmetrical Bento grid with item 0 as the large hero lifestyle tile (role="hero") and items 1-3 as crisp supporting detail tiles (role="tile"). Keep badgeText concise like "-20%", "Top Pick", or "Best Seller" only when backed by real pricing.',
       'before-after':

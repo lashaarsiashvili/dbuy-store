@@ -128,6 +128,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     });
 
     const styleGuidance: Record<string, string> = {
+      'vertical-category-card':
+        'Rounded Vertical Category Card: Return a crisp 2-line heroTitle (4–5 words total, split naturally on 2 short lines), a short heroSubtitle (6–10 words referencing global shipping or 24/7 support with ZERO physical address), and a concise promoBadge (2–3 words, e.g. "Code: DBUY10", "Save on favorites", "Ready to ship"). Keep ZERO holiday or seasonal references.',
       'lifestyle-bento':
         'Lifestyle Split Grid (Bento / 2x2): Left column has flagship campaign headline and CTA; right 62% width is an asymmetrical Bento grid with item 0 as the large hero lifestyle tile (role="hero") and items 1-3 as crisp supporting detail tiles (role="tile"). Keep badgeText concise like "-20%", "Top Pick", or "Best Seller" only when backed by real pricing.',
       'before-after':
