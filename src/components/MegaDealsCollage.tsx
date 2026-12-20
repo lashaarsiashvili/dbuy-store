@@ -7,7 +7,7 @@ import {
   safeFetchJson,
 } from '../utils/collageTypes';
 import { CollageCompositionCanvas } from './CollageCompositionCanvas';
-import { CampaignSpotlightSection } from './CampaignSpotlightSection';
+import { CategoryCampaignStrip } from './CategoryCampaignStrip';
 
 export const MegaDealsCollage: React.FC = () => {
   const {
@@ -16,7 +16,6 @@ export const MegaDealsCollage: React.FC = () => {
     setSelectedCategory,
     navigateToProduct,
     addToCart,
-    setIsCartOpen,
     addToast,
   } = useStore();
   const [activeCampaigns, setActiveCampaigns] = useState<HomepageCollage[]>([]);
@@ -99,11 +98,10 @@ export const MegaDealsCollage: React.FC = () => {
   }
 
   return (
-    <CampaignSpotlightSection
+    <CategoryCampaignStrip
       products={activeProducts}
       onProductClick={(productId) => navigateToProduct(String(productId))}
       onAddToCart={(product, qty) => addToCart(product, qty ?? 1)}
-      onOpenCart={() => setIsCartOpen(true)}
       onBrowseCategory={(categorySlug) => {
         setSelectedCategory(categorySlug);
         setCurrentPage('category');
