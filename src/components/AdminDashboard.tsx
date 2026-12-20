@@ -3644,6 +3644,7 @@ export const AdminDashboard: React.FC = () => {
 
           <button
             onClick={() => setActiveTab('collage')}
+            title={isKa ? 'მთავარი გვერდის კამპანიის ქარდების მართვა, სურათების არჩევა და გაქრობა' : 'Manage homepage campaign cards, images, and visibility'}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
               activeTab === 'collage'
                 ? 'bg-white dark:bg-slate-800 text-red-700 dark:text-red-400 shadow-sm border border-red-200/80 dark:border-red-700'
@@ -3651,7 +3652,7 @@ export const AdminDashboard: React.FC = () => {
             }`}
           >
             <Sparkles className="w-4 h-4 text-red-600 dark:text-red-400" />
-            <span>{isKa ? 'AI კოლაჟის გენერატორი' : 'AI Collage Generator'}</span>
+            <span>{isKa ? 'კამპანიის ქარდები' : 'Campaign Cards'}</span>
           </button>
 
           <button

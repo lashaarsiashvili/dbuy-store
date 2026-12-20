@@ -93,7 +93,7 @@ export const CategoryCampaignStrip: React.FC<CategoryCampaignStripProps> = ({
   const [addedProductId, setAddedProductId] = useState<string | null>(null);
 
   const cardViews = useMemo<ResolvedVerticalCardView[]>(() => {
-    if (customCards && customCards.length > 0) {
+    if (customCards !== undefined) {
       return customCards;
     }
     const legacyOverrides = loadStripSlotOverrides();
@@ -158,6 +158,10 @@ export const CategoryCampaignStrip: React.FC<CategoryCampaignStripProps> = ({
     }, 1500);
   };
 
+  if (resolvedCards.length === 0) {
+    return null;
+  }
+
   return (
     <section
       aria-label="DBUY Store Category Campaigns"
@@ -193,7 +197,7 @@ export const CategoryCampaignStrip: React.FC<CategoryCampaignStripProps> = ({
                 imageAlt={card.imageAlt}
                 imagePosition={card.imagePosition}
                 isSelected={selectedCardId === card.id}
-                emptyPhotoHint={`${card.categoryLabel} · Global shipping`}
+                emptyPhotoHint=""
                 onClick={() =>
                   setSelectedCardId((prev) => (prev === card.id ? null : card.id))
                 }

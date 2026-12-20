@@ -633,6 +633,22 @@ export function validateVerticalCardSelection(
   };
 }
 
+export const VERTICAL_CARD_STRIP_VISIBILITY_KEY =
+  'dbuy_vertical_card_strip_hidden_v1';
+
+export function isKnownVerticalTemplateId(id: string | null | undefined): boolean {
+  const raw = String(id || '').trim().toLowerCase();
+  return VERTICAL_CATEGORY_CARD_TEMPLATES.some((t) => t.id === raw);
+}
+
+export function isLegacyOrCustomCampaign(
+  campaign: Partial<HomepageCollage> | null | undefined
+): boolean {
+  const id = String(campaign?.id || '').trim().toLowerCase();
+  if (!id) return true;
+  return !isKnownVerticalTemplateId(id);
+}
+
 /**
  * Encodes vertical card theme/category metadata safely inside `spotlightTitle`
  * so existing D1 `homepage_collages` rows work with ZERO schema migrations.
@@ -673,10 +689,10 @@ export function decodeVerticalCardMeta(
 ): EncodedVerticalCardMeta {
   const raw = String(campaign?.spotlightTitle || '').trim();
   const idHint = String(campaign?.id || '').trim();
-  const fallbackTemplate =
-    getVerticalCardTemplateById(idHint) ||
-    getVerticalCardTemplateByKey(idHint.replace(/^vcard-/, '')) ||
-    VERTICAL_CATEGORY_CARD_TEMPLATES[0];
+  const exactTemplate = getVerticalCardTemplateById(idHint);
+  const customFallback =
+    VERTICAL_CATEGORY_CARD_TEMPLATES.find((t) => t.key === 'custom') ||
+    VERTICAL_CATEGORY_CARD_TEMPLATES[VERTICAL_CATEGORY_CARD_TEMPLATES.length - 1];
 
   if (raw.startsWith('vc1|')) {
     const parts = raw.split('|');
@@ -693,15 +709,32 @@ export function decodeVerticalCardMeta(
     };
   }
 
+  if (exactTemplate) {
+    return {
+      key: exactTemplate.key,
+      categoryLabel: exactTemplate.categoryLabel,
+      themeBgHex: exactTemplate.themeBgHex,
+      themeBgBottomHex: exactTemplate.themeBgBottomHex,
+      themeSurfaceHex: exactTemplate.themeSurfaceHex,
+      photoBadgeBgHex: exactTemplate.photoBadgeBgHex,
+      photoBadgeTextHex: exactTemplate.photoBadgeTextHex,
+      imagePosition: exactTemplate.imagePosition,
+    };
+  }
+
+  // Legacy / custom campaigns created outside the 11 vcard-* templates:
+  // Preserve their own spotlightTitle as the label when present and keep them under 'custom'
+  // without leaking another category's bundled photo or hardcoded label.
+  const readableLabel = raw && raw.length <= 32 ? raw.toUpperCase() : 'CAMPAIGN';
   return {
-    key: fallbackTemplate.key,
-    categoryLabel: fallbackTemplate.categoryLabel,
-    themeBgHex: fallbackTemplate.themeBgHex,
-    themeBgBottomHex: fallbackTemplate.themeBgBottomHex,
-    themeSurfaceHex: fallbackTemplate.themeSurfaceHex,
-    photoBadgeBgHex: fallbackTemplate.photoBadgeBgHex,
-    photoBadgeTextHex: fallbackTemplate.photoBadgeTextHex,
-    imagePosition: fallbackTemplate.imagePosition,
+    key: 'custom',
+    categoryLabel: readableLabel,
+    themeBgHex: customFallback.themeBgHex,
+    themeBgBottomHex: customFallback.themeBgBottomHex,
+    themeSurfaceHex: customFallback.themeSurfaceHex,
+    photoBadgeBgHex: customFallback.photoBadgeBgHex,
+    photoBadgeTextHex: customFallback.photoBadgeTextHex,
+    imagePosition: 'object-center',
   };
 }
 
@@ -751,9 +784,33 @@ export function saveVerticalCardMediaOverrides(map: VerticalCardMediaOverrideMap
   if (typeof window === 'undefined') return false;
   try {
     window.localStorage.setItem(VERTICAL_CARD_MEDIA_STORAGE_KEY, JSON.stringify(map));
+    window.dispatchEvent(new CustomEvent('dbuy-collages-updated'));
     return true;
   } catch {
     return false;
+  }
+}
+
+export function isVerticalCardStripHiddenLocal(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(VERTICAL_CARD_STRIP_VISIBILITY_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function setVerticalCardStripHiddenLocal(hidden: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (hidden) {
+      window.localStorage.setItem(VERTICAL_CARD_STRIP_VISIBILITY_KEY, 'true');
+    } else {
+      window.localStorage.removeItem(VERTICAL_CARD_STRIP_VISIBILITY_KEY);
+    }
+    window.dispatchEvent(new CustomEvent('dbuy-collages-updated'));
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -848,6 +905,7 @@ export interface ResolvedVerticalCardView {
   productIds: string[];
   displayOrder: number;
   status: 'active' | 'paused' | 'draft';
+  isLegacyOrCustom?: boolean;
 }
 
 /**
@@ -860,35 +918,44 @@ export function campaignToVerticalCardView(
 ): ResolvedVerticalCardView {
   const meta = decodeVerticalCardMeta(campaign);
   const template = getVerticalCardTemplateByKey(meta.key);
+  const isTemplateRecord = isKnownVerticalTemplateId(campaign.id);
   const [line1, line2] = splitHeadlineTwoLines(
     campaign.headline || campaign.heroTitle,
-    template.headlineLine1,
-    template.headlineLine2
+    isTemplateRecord ? template.headlineLine1 : campaign.title || 'Featured',
+    isTemplateRecord ? template.headlineLine2 : ''
   );
 
-  const override = mediaOverrides?.[campaign.id] || mediaOverrides?.[template.id];
+  // Only match media overrides by exact campaign.id.
+  // Never leak vcard-custom's override onto an unrelated custom/legacy campaign!
+  const override = mediaOverrides?.[campaign.id];
   const overrideUrl = override?.url ? sanitizeSafeImageUrl(override.url) : '';
   const serverUrl = sanitizeSafeImageUrl(campaign.coverImageUrl);
 
   let imageUrl = '';
   let mediaSource: VerticalCardMediaSource = 'NONE';
-  if (overrideUrl) {
+  if (override?.source === 'NONE') {
+    imageUrl = '';
+    mediaSource = 'NONE';
+  } else if (overrideUrl) {
     imageUrl = overrideUrl;
     mediaSource = override?.source || 'CUSTOM_URL';
   } else if (serverUrl) {
     imageUrl = serverUrl;
     mediaSource = 'CUSTOM_URL';
-  } else if (template.defaultImage) {
+  } else if (isTemplateRecord && template.defaultImage) {
+    // Only use bundled editorial fallback photo for explicit vcard-* template records —
+    // never force the pink Nextmug onto legacy/custom campaigns that have no image set!
     imageUrl = template.defaultImage;
     mediaSource = 'BUNDLED_EDITORIAL';
   }
 
-  const topBadge = (campaign.badgeText || campaign.promoBadge || template.topBadge).trim();
+  const topBadge = (campaign.badgeText || campaign.promoBadge || (isTemplateRecord ? template.topBadge : '')).trim();
   const promoCode = (campaign.promoCode || template.copyPromoCode || 'DBUY10')
     .trim()
     .toUpperCase();
   const shouldCopyCode =
-    Boolean(template.copyPromoCode) || topBadge.toLowerCase().includes('code:');
+    Boolean(campaign.promoCode && topBadge.toLowerCase().includes('code:')) ||
+    (isTemplateRecord && Boolean(template.copyPromoCode));
 
   return {
     id: campaign.id || template.id,
@@ -896,21 +963,22 @@ export function campaignToVerticalCardView(
     categoryLabel: meta.categoryLabel || template.categoryLabel,
     headlineLine1: line1,
     headlineLine2: line2,
-    subtitle: (campaign.subheadline || campaign.heroSubtitle || template.subtitle).trim(),
+    subtitle: (campaign.subheadline || campaign.heroSubtitle || (isTemplateRecord ? template.subtitle : '')).trim(),
     topBadge,
     copyPromoCode: shouldCopyCode ? promoCode : undefined,
-    photoBadge: (campaign.promoTitle || template.photoBadge).trim() || template.photoBadge,
+    photoBadge: (campaign.promoTitle || (isTemplateRecord ? template.photoBadge : '')).trim(),
     themeBgHex: meta.themeBgHex,
     themeBgBottomHex: meta.themeBgBottomHex,
     themeSurfaceHex: meta.themeSurfaceHex,
     photoBadgeBgHex: meta.photoBadgeBgHex,
     photoBadgeTextHex: meta.photoBadgeTextHex,
     imageUrl,
-    imageAlt: `${meta.categoryLabel || template.categoryName} lifestyle campaign image`,
+    imageAlt: `${meta.categoryLabel || campaign.title || template.categoryName} campaign image`,
     imagePosition: mediaSource === 'BUNDLED_EDITORIAL' ? template.imagePosition : 'object-center',
     mediaSource,
     productIds: Array.isArray(campaign.selectedProductIds) ? campaign.selectedProductIds : [],
     displayOrder: Number.isFinite(Number(campaign.displayOrder)) ? Number(campaign.displayOrder) : template.displayOrder,
     status: campaign.status || 'draft',
+    isLegacyOrCustom: !isTemplateRecord,
   };
 }

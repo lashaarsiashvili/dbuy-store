@@ -6,6 +6,10 @@ import {
   Check,
   Copy,
   ExternalLink,
+  Eye,
+  EyeOff,
+  ImageOff,
+  Images,
   Link2,
   Loader2,
   Lock,
@@ -13,6 +17,7 @@ import {
   Pause,
   Pencil,
   Play,
+  Plus,
   RefreshCw,
   RotateCcw,
   Save,
@@ -44,16 +49,20 @@ import {
   getDefaultProductIdsForTemplate,
   getEligibleProductsForTemplate,
   getVerticalCardTemplateByKey,
+  isKnownVerticalTemplateId,
+  isVerticalCardStripHiddenLocal,
   loadVerticalCardMediaOverrides,
   loadVerticalCardSandboxState,
   mergeCampaignLists,
   saveVerticalCardMediaOverrides,
   saveVerticalCardSandboxState,
+  setVerticalCardStripHiddenLocal,
   splitHeadlineTwoLines,
   validateVerticalCardSelection,
 } from '../data/verticalCategoryCards';
 import {
   CampaignStatus,
+  CollageLayoutStyle,
   HomepageCollage,
   buildCampaignCoverPrompt,
   getCampaignProductHref,
@@ -69,6 +78,9 @@ import { VerticalCategoryCard } from './VerticalCategoryCard';
 interface EditableCardState {
   templateKey: VerticalCardCategoryKey;
   id: string;
+  title: string;
+  layoutStyle: CollageLayoutStyle;
+  isLegacyOrCustom: boolean;
   status: CampaignStatus;
   displayOrder: number;
   categoryLabel: string;
@@ -88,6 +100,13 @@ interface EditableCardState {
   mediaSource: VerticalCardMediaSource;
   selectedProductIds: string[];
   persisted: boolean;
+}
+
+interface MediaTarget {
+  id: string;
+  template: VerticalCategoryCardTemplate;
+  label: string;
+  saved?: HomepageCollage;
 }
 
 const ProductMiniThumb: React.FC<{ src: string; alt: string }> = ({ src, alt }) => {
@@ -121,41 +140,60 @@ function buildInitialCardState(
   mediaOverrides: VerticalCardMediaOverrideMap,
   catalog: Product[]
 ): EditableCardState {
-  const eligible = getEligibleProductsForTemplate(template, catalog);
+  const isTemplateRecord = !saved || isKnownVerticalTemplateId(saved.id);
+  const effectiveCustom = template.isCustom || !isTemplateRecord;
+  const eligible = effectiveCustom
+    ? catalog
+    : getEligibleProductsForTemplate(template, catalog);
   const eligibleIds = new Set(eligible.map((p) => String(p.id)));
-  const override = mediaOverrides[template.id];
+  const overrideKey = saved?.id || template.id;
+  const override = mediaOverrides[overrideKey];
   const overrideUrl = override?.url ? sanitizeSafeImageUrl(override.url) : '';
 
   if (saved) {
     const meta = decodeVerticalCardMeta(saved);
     const [line1, line2] = splitHeadlineTwoLines(
       saved.headline || saved.heroTitle,
-      template.headlineLine1,
-      template.headlineLine2
+      isTemplateRecord ? template.headlineLine1 : saved.title || 'Featured',
+      isTemplateRecord ? template.headlineLine2 : ''
     );
     const savedIds = (Array.isArray(saved.selectedProductIds) ? saved.selectedProductIds : [])
       .map((id) => String(id).trim())
-      .filter((id) => (template.isCustom ? catalog.some((p) => String(p.id) === id) : eligibleIds.has(id)))
+      .filter((id) =>
+        effectiveCustom
+          ? Boolean(id)
+          : eligibleIds.has(id)
+      )
       .slice(0, VERTICAL_MAX_PRODUCTS);
 
     const serverUrl = sanitizeSafeImageUrl(saved.coverImageUrl);
     let imageUrl = '';
     let mediaSource: VerticalCardMediaSource = 'NONE';
-    if (overrideUrl) {
+    if (override?.source === 'NONE') {
+      imageUrl = '';
+      mediaSource = 'NONE';
+    } else if (overrideUrl) {
       imageUrl = overrideUrl;
       mediaSource = override.source;
     } else if (serverUrl) {
       imageUrl = serverUrl;
       mediaSource = 'CUSTOM_URL';
-    } else if (template.defaultImage) {
+    } else if (isTemplateRecord && template.defaultImage) {
       imageUrl = template.defaultImage;
       mediaSource = 'BUNDLED_EDITORIAL';
     }
 
-    const topBadge = (saved.badgeText || saved.promoBadge || template.topBadge).trim();
+    const topBadge = (
+      saved.badgeText ||
+      saved.promoBadge ||
+      (isTemplateRecord ? template.topBadge : '')
+    ).trim();
     return {
-      templateKey: template.key,
+      templateKey: isTemplateRecord ? template.key : 'custom',
       id: saved.id || template.id,
+      title: saved.title || template.categoryName,
+      layoutStyle: saved.layoutStyle || saved.layoutType || 'vertical-category-card',
+      isLegacyOrCustom: !isTemplateRecord,
       status: saved.status || 'draft',
       displayOrder: Number.isFinite(Number(saved.displayOrder))
         ? Number(saved.displayOrder)
@@ -163,11 +201,17 @@ function buildInitialCardState(
       categoryLabel: meta.categoryLabel || template.categoryLabel,
       headlineLine1: line1,
       headlineLine2: line2,
-      subtitle: (saved.subheadline || saved.heroSubtitle || template.subtitle).trim(),
+      subtitle: (
+        saved.subheadline ||
+        saved.heroSubtitle ||
+        (isTemplateRecord ? template.subtitle : '')
+      ).trim(),
       topBadge,
       promoCode: (saved.promoCode || template.copyPromoCode || 'DBUY10').trim().toUpperCase(),
-      copyPromoEnabled: Boolean(template.copyPromoCode) || topBadge.toLowerCase().includes('code:'),
-      photoBadge: (saved.promoTitle || template.photoBadge).trim() || template.photoBadge,
+      copyPromoEnabled:
+        Boolean(saved.promoCode && topBadge.toLowerCase().includes('code:')) ||
+        (isTemplateRecord && Boolean(template.copyPromoCode)),
+      photoBadge: (saved.promoTitle || (isTemplateRecord ? template.photoBadge : '')).trim(),
       themeBgHex: meta.themeBgHex,
       themeBgBottomHex: meta.themeBgBottomHex,
       themeSurfaceHex: meta.themeSurfaceHex,
@@ -182,7 +226,10 @@ function buildInitialCardState(
 
   let imageUrl = '';
   let mediaSource: VerticalCardMediaSource = 'NONE';
-  if (overrideUrl) {
+  if (override?.source === 'NONE') {
+    imageUrl = '';
+    mediaSource = 'NONE';
+  } else if (overrideUrl) {
     imageUrl = overrideUrl;
     mediaSource = override.source;
   } else if (template.defaultImage) {
@@ -193,6 +240,9 @@ function buildInitialCardState(
   return {
     templateKey: template.key,
     id: template.id,
+    title: template.isCustom ? 'Custom Card' : `${template.categoryName} Card`,
+    layoutStyle: 'vertical-category-card',
+    isLegacyOrCustom: false,
     status: template.defaultActive ? 'active' : 'draft',
     displayOrder: template.displayOrder,
     categoryLabel: template.categoryLabel,
@@ -264,7 +314,8 @@ function compactImageDataUrlIfLarge(dataUrl: string, mimeType: string): Promise<
 }
 
 export const AdminCollageGenerator: React.FC = () => {
-  const { products, addToast, adminSecretSlug, user } = useStore();
+  const { products, addToast, adminSecretSlug, user, language } = useStore();
+  const isKa = language === 'ka';
   const editorRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const stripFileRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -278,6 +329,10 @@ export const AdminCollageGenerator: React.FC = () => {
   const [mediaOverrides, setMediaOverrides] = useState<VerticalCardMediaOverrideMap>(() =>
     loadVerticalCardMediaOverrides()
   );
+  const [stripHiddenLocal, setStripHiddenLocal] = useState<boolean>(() =>
+    isVerticalCardStripHiddenLocal()
+  );
+  const [remoteSource, setRemoteSource] = useState<string>('');
   const [selectedKey, setSelectedKey] = useState<VerticalCardCategoryKey>('gaming');
   const [cardState, setCardState] = useState<EditableCardState>(() =>
     buildInitialCardState(
@@ -291,6 +346,7 @@ export const AdminCollageGenerator: React.FC = () => {
   const [isLoadingList, setIsLoadingList] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [isBusyOrderId, setIsBusyOrderId] = useState<string | null>(null);
+  const [isBulkHiding, setIsBulkHiding] = useState(false);
   const [uploadingCardId, setUploadingCardId] = useState<string | null>(null);
   const [generatingCardId, setGeneratingCardId] = useState<string | null>(null);
   const [isGeneratingCopy, setIsGeneratingCopy] = useState(false);
@@ -304,6 +360,8 @@ export const AdminCollageGenerator: React.FC = () => {
   const [urlPopoverCardId, setUrlPopoverCardId] = useState<string | null>(null);
   const [perCardUrlDraft, setPerCardUrlDraft] = useState('');
   const [perCardUrlError, setPerCardUrlError] = useState<string | null>(null);
+  const [pickerTarget, setPickerTarget] = useState<MediaTarget | null>(null);
+  const [pickerSearch, setPickerSearch] = useState('');
   const [customPromptNote, setCustomPromptNote] = useState('');
   const [showPromptEditor, setShowPromptEditor] = useState(false);
   const [promptOverride, setPromptOverride] = useState('');
@@ -318,6 +376,19 @@ export const AdminCollageGenerator: React.FC = () => {
     () => products.filter((p) => p && p.id && (p as any).isActive !== false),
     [products]
   );
+
+  const catalogProductsWithImages = useMemo(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    return activeCatalog.filter((p) => {
+      const img = getRealProductImage(p);
+      if (!img) return false;
+      if (!q) return true;
+      return (
+        getProductTitle(p).toLowerCase().includes(q) ||
+        String(p.category || '').toLowerCase().includes(q)
+      );
+    });
+  }, [activeCatalog, pickerSearch]);
 
   const buildAuthHeaders = useCallback(
     (includeJsonContentType = true): Record<string, string> => {
@@ -344,10 +415,12 @@ export const AdminCollageGenerator: React.FC = () => {
     [adminSecretSlug, user?.sessionToken]
   );
 
-  // Map saved remote/sandbox campaigns to the 10 categories + 1 Custom Card template keys
+  // Map saved remote/sandbox campaigns ONLY for the 11 known vcard-* template IDs
+  // so legacy/custom campaigns (e.g. multiple rows from D1) are NEVER hidden or collided.
   const savedByTemplateKey = useMemo(() => {
     const map = new Map<VerticalCardCategoryKey, HomepageCollage>();
     for (const c of savedCampaigns) {
+      if (!isKnownVerticalTemplateId(c.id)) continue;
       const meta = decodeVerticalCardMeta(c);
       if (!map.has(meta.key)) {
         map.set(meta.key, c);
@@ -358,10 +431,12 @@ export const AdminCollageGenerator: React.FC = () => {
 
   const loadCampaigns = useCallback(async () => {
     setIsLoadingList(true);
+    setStripHiddenLocal(isVerticalCardStripHiddenLocal());
     const localSandbox = loadVerticalCardSandboxState().map(normalizeCampaignRecord);
     const result = await safeFetchJson<{
       success: boolean;
       collages?: HomepageCollage[];
+      source?: string;
       error?: string;
     }>('/api/collages', {
       method: 'GET',
@@ -370,14 +445,20 @@ export const AdminCollageGenerator: React.FC = () => {
     });
 
     if (result.ok && Array.isArray(result.data?.collages)) {
+      const src = String(result.data?.source || '');
+      setRemoteSource(src);
       const remoteNormalized = result.data.collages.map(normalizeCampaignRecord);
-      setSavedCampaigns(mergeCampaignLists(remoteNormalized, localSandbox));
+      setSavedCampaigns(
+        src === 'd1'
+          ? [...remoteNormalized].sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
+          : mergeCampaignLists(remoteNormalized, localSandbox)
+      );
     } else {
       setSavedCampaigns(
         [...localSandbox].sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
       );
       if (!result.ok && result.status !== 0 && result.status !== 404) {
-        setErrorBanner(result.error || 'Could not refresh remote sandbox cards; showing local saved state.');
+        setErrorBanner(result.error || 'Could not refresh remote campaign cards; showing local saved state.');
       }
     }
     setIsLoadingList(false);
@@ -392,7 +473,38 @@ export const AdminCollageGenerator: React.FC = () => {
     [selectedKey]
   );
 
-  // Re-hydrate editor when user switches category template or clicks Edit on a specific card
+  // Hydrate editor from an explicit saved campaign record (by exact ID)
+  const hydrateFromCampaign = useCallback(
+    (campaign: HomepageCollage, overridesMap?: VerticalCardMediaOverrideMap) => {
+      const meta = decodeVerticalCardMeta(campaign);
+      const tpl = getVerticalCardTemplateByKey(meta.key);
+      const next = buildInitialCardState(
+        tpl,
+        campaign,
+        overridesMap || mediaOverrides,
+        activeCatalog
+      );
+      setSelectedKey(next.templateKey);
+      setCardState(next);
+      setUrlDraft(
+        next.mediaSource === 'BUNDLED_EDITORIAL' || next.mediaSource === 'NONE'
+          ? ''
+          : next.imageUrl.startsWith('data:')
+          ? ''
+          : next.imageUrl
+      );
+      setProductSearch('');
+      setCustomCategoryFilter('all');
+      setCustomPromptNote('');
+      setPromptOverride('');
+      setMediaError(null);
+      setErrorBanner(null);
+      setLastSavedNotice(null);
+    },
+    [mediaOverrides, activeCatalog]
+  );
+
+  // Re-hydrate editor when user switches category template
   const hydrateKey = useCallback(
     (key: VerticalCardCategoryKey, overridesMap?: VerticalCardMediaOverrideMap) => {
       const tpl = getVerticalCardTemplateByKey(key);
@@ -423,6 +535,16 @@ export const AdminCollageGenerator: React.FC = () => {
     [savedByTemplateKey, mediaOverrides, activeCatalog]
   );
 
+  const openCampaignEditor = useCallback(
+    (campaign: HomepageCollage) => {
+      hydrateFromCampaign(campaign);
+      window.setTimeout(() => {
+        editorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 20);
+    },
+    [hydrateFromCampaign]
+  );
+
   const openCardEditor = useCallback(
     (key: VerticalCardCategoryKey) => {
       hydrateKey(key);
@@ -433,19 +555,112 @@ export const AdminCollageGenerator: React.FC = () => {
     [hydrateKey]
   );
 
+  const openNewCustomCampaign = useCallback(() => {
+    const customTpl = getVerticalCardTemplateByKey('custom');
+    const newId = `campaign_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const maxOrder = savedCampaigns.reduce(
+      (max, c) => Math.max(max, (Number(c.displayOrder) || 0) + 1),
+      0
+    );
+    setSelectedKey('custom');
+    setCardState({
+      templateKey: 'custom',
+      id: newId,
+      title: 'New Storefront Campaign',
+      layoutStyle: 'vertical-category-card',
+      isLegacyOrCustom: true,
+      status: 'active',
+      displayOrder: maxOrder,
+      categoryLabel: 'FEATURED',
+      headlineLine1: 'Curated picks',
+      headlineLine2: 'for you',
+      subtitle: 'Global tracked shipping · 24/7 support',
+      topBadge: 'Code: DBUY10',
+      promoCode: 'DBUY10',
+      copyPromoEnabled: true,
+      photoBadge: 'Limited Offer',
+      themeBgHex: customTpl.themeBgHex,
+      themeBgBottomHex: customTpl.themeBgBottomHex,
+      themeSurfaceHex: customTpl.themeSurfaceHex,
+      photoBadgeBgHex: customTpl.photoBadgeBgHex,
+      photoBadgeTextHex: customTpl.photoBadgeTextHex,
+      imageUrl: '',
+      mediaSource: 'NONE',
+      selectedProductIds: getDefaultProductIdsForTemplate(customTpl, activeCatalog),
+      persisted: false,
+    });
+    setUrlDraft('');
+    setProductSearch('');
+    setCustomCategoryFilter('all');
+    setMediaError(null);
+    setErrorBanner(null);
+    setLastSavedNotice(null);
+    window.setTimeout(() => {
+      editorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 20);
+  }, [savedCampaigns, activeCatalog]);
+
   const hydratedOnceRef = useRef(false);
   useEffect(() => {
     if (!isLoadingList && !hydratedOnceRef.current) {
       hydratedOnceRef.current = true;
-      hydrateKey(selectedKey);
+      if (savedCampaigns.length > 0) {
+        hydrateFromCampaign(savedCampaigns[0]);
+      } else {
+        hydrateKey(selectedKey);
+      }
     }
-  }, [isLoadingList, hydrateKey, selectedKey]);
+  }, [isLoadingList, savedCampaigns, hydrateFromCampaign, hydrateKey, selectedKey]);
 
-  // All 11 card summaries for the template selector & live strip preview
+  // EVERY individual saved storefront campaign row (never collapsed/hidden!)
+  const allSavedCardEntries = useMemo(() => {
+    return [...savedCampaigns]
+      .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
+      .map((campaign) => {
+        const meta = decodeVerticalCardMeta(campaign);
+        const template = getVerticalCardTemplateByKey(meta.key);
+        const isEditing = cardState.id === campaign.id;
+        const baseView = campaignToVerticalCardView(campaign, mediaOverrides);
+        const view = isEditing
+          ? {
+              ...baseView,
+              categoryLabel: cardState.categoryLabel,
+              headlineLine1: cardState.headlineLine1,
+              headlineLine2: cardState.headlineLine2,
+              subtitle: cardState.subtitle,
+              topBadge: cardState.topBadge,
+              copyPromoCode: cardState.copyPromoEnabled ? cardState.promoCode : undefined,
+              photoBadge: cardState.photoBadge,
+              themeBgHex: cardState.themeBgHex,
+              themeBgBottomHex: cardState.themeBgBottomHex,
+              themeSurfaceHex: cardState.themeSurfaceHex,
+              photoBadgeBgHex: cardState.photoBadgeBgHex,
+              photoBadgeTextHex: cardState.photoBadgeTextHex,
+              imageUrl: cardState.imageUrl,
+              imagePosition:
+                cardState.mediaSource === 'BUNDLED_EDITORIAL'
+                  ? template.imagePosition
+                  : 'object-center',
+              mediaSource: cardState.mediaSource,
+              productIds: cardState.selectedProductIds,
+              status: cardState.status,
+              displayOrder: cardState.displayOrder,
+            }
+          : baseView;
+        return { campaign, template, view };
+      });
+  }, [savedCampaigns, cardState, mediaOverrides]);
+
+  const activeSavedCount = useMemo(
+    () => allSavedCardEntries.filter((e) => e.view.status === 'active').length,
+    [allSavedCardEntries]
+  );
+
+  // All 11 card summaries for the template selector
   const allCardSummaries = useMemo(() => {
     return VERTICAL_CATEGORY_CARD_TEMPLATES.map((template) => {
       const saved = savedByTemplateKey.get(template.key);
-      const isEditing = template.key === selectedKey;
+      const isEditing = saved ? cardState.id === saved.id : cardState.id === template.id;
       const eligibleCount = getEligibleProductsForTemplate(template, activeCatalog).length;
 
       if (saved) {
@@ -520,23 +735,23 @@ export const AdminCollageGenerator: React.FC = () => {
         },
       };
     }).sort((a, b) => a.view.displayOrder - b.view.displayOrder);
-  }, [savedByTemplateKey, selectedKey, cardState, mediaOverrides, activeCatalog]);
+  }, [savedByTemplateKey, cardState, mediaOverrides, activeCatalog]);
 
-  const activeStripViews = useMemo(
-    () => allCardSummaries.filter((s) => s.view.status === 'active'),
-    [allCardSummaries]
-  );
+  const isCustomEditor = selectedTemplate.isCustom || cardState.isLegacyOrCustom;
 
-  // Strict product eligibility (locked to single category for the 10 category cards; all categories for Custom Card)
+  // Strict product eligibility (locked to single category for the 10 category cards; all categories for Custom/Legacy Cards)
   const eligibleProducts = useMemo(
-    () => getEligibleProductsForTemplate(selectedTemplate, activeCatalog),
-    [selectedTemplate, activeCatalog]
+    () =>
+      isCustomEditor
+        ? activeCatalog
+        : getEligibleProductsForTemplate(selectedTemplate, activeCatalog),
+    [isCustomEditor, selectedTemplate, activeCatalog]
   );
 
   const visiblePickerProducts = useMemo(() => {
     const q = productSearch.trim().toLowerCase();
     return eligibleProducts.filter((p) => {
-      if (selectedTemplate.isCustom && customCategoryFilter !== 'all') {
+      if (isCustomEditor && customCategoryFilter !== 'all') {
         if (!matchesCategory(p, customCategoryFilter)) return false;
       }
       if (!q) return true;
@@ -545,7 +760,7 @@ export const AdminCollageGenerator: React.FC = () => {
         String(p.category || '').toLowerCase().includes(q)
       );
     });
-  }, [eligibleProducts, selectedTemplate.isCustom, customCategoryFilter, productSearch]);
+  }, [eligibleProducts, isCustomEditor, customCategoryFilter, productSearch]);
 
   const selectedProducts = useMemo(
     () =>
@@ -555,21 +770,39 @@ export const AdminCollageGenerator: React.FC = () => {
     [cardState.selectedProductIds, activeCatalog]
   );
 
-  const selectionValidation = useMemo(
-    () =>
-      validateVerticalCardSelection(
-        selectedTemplate,
-        cardState.selectedProductIds,
-        activeCatalog
-      ),
-    [selectedTemplate, cardState.selectedProductIds, activeCatalog]
-  );
+  const selectionValidation = useMemo(() => {
+    if (cardState.isLegacyOrCustom && cardState.layoutStyle !== 'vertical-category-card') {
+      const count = cardState.selectedProductIds.length;
+      if (count < 2) {
+        return {
+          validForPublish: false,
+          count,
+          eligibleCount: eligibleProducts.length,
+          invalidIds: [],
+          message: `Select at least 2 real items to publish this campaign.`,
+        };
+      }
+      return {
+        validForPublish: true,
+        count,
+        eligibleCount: eligibleProducts.length,
+        invalidIds: [],
+        message: null,
+      };
+    }
+    return validateVerticalCardSelection(
+      isCustomEditor ? getVerticalCardTemplateByKey('custom') : selectedTemplate,
+      cardState.selectedProductIds,
+      activeCatalog
+    );
+  }, [cardState.isLegacyOrCustom, cardState.layoutStyle, cardState.selectedProductIds, isCustomEditor, selectedTemplate, eligibleProducts.length, activeCatalog]);
 
   const isEditorDirty = useMemo(() => {
-    const saved = savedByTemplateKey.get(selectedKey);
+    const savedById = savedCampaigns.find((c) => c.id === cardState.id);
+    if (!savedById && cardState.isLegacyOrCustom) return true;
     const baseline = buildInitialCardState(
       selectedTemplate,
-      saved,
+      savedById || savedByTemplateKey.get(selectedKey),
       mediaOverrides,
       activeCatalog
     );
@@ -593,7 +826,7 @@ export const AdminCollageGenerator: React.FC = () => {
       baseline.mediaSource !== cardState.mediaSource ||
       baseline.displayOrder !== cardState.displayOrder
     );
-  }, [savedByTemplateKey, selectedKey, selectedTemplate, mediaOverrides, activeCatalog, cardState]);
+  }, [savedCampaigns, savedByTemplateKey, selectedKey, selectedTemplate, mediaOverrides, activeCatalog, cardState]);
 
   const compiledPrompt = useMemo(
     () =>
@@ -701,34 +934,96 @@ export const AdminCollageGenerator: React.FC = () => {
     });
   }, []);
 
-  const syncCardCoverInSavedState = useCallback(
-    (targetTemplate: VerticalCategoryCardTemplate, coverUrl: string) => {
-      const safe = sanitizeSafeImageUrl(coverUrl);
+  // Immediately persist a coverImageUrl change to BOTH local state AND /api/collages (D1 on live site!)
+  const persistCoverChangeToCampaign = useCallback(
+    async (
+      target: MediaTarget,
+      source: VerticalCardMediaSource,
+      coverUrl: string,
+      fileName?: string
+    ): Promise<{ savedRemotely: boolean; localStored: boolean }> => {
+      const safe = source === 'NONE' || source === 'BUNDLED_EDITORIAL' ? '' : sanitizeSafeImageUrl(coverUrl);
+      const localStored =
+        source === 'BUNDLED_EDITORIAL'
+          ? (clearLocalMediaOverride(target.id), true)
+          : persistLocalMediaOverride(target.id, source, source === 'NONE' ? '' : safe, fileName);
+
       const nowIso = new Date().toISOString();
-      setSavedCampaigns((prev) => {
-        const idx = prev.findIndex(
-          (c) =>
-            c.id === targetTemplate.id ||
-            decodeVerticalCardMeta(c).key === targetTemplate.key
-        );
-        if (idx < 0) return prev;
-        const next = [...prev];
-        next[idx] = normalizeCampaignRecord({
-          ...next[idx],
+      const existing =
+        target.saved || savedCampaigns.find((c) => c.id === target.id);
+
+      let updatedPayload: Partial<HomepageCollage> | null = null;
+      if (existing) {
+        updatedPayload = {
+          ...existing,
           coverImageUrl: safe,
           cover_image_url: safe,
           updatedAt: nowIso,
+        };
+        const nextList = savedCampaigns.map((c) =>
+          c.id === existing.id ? normalizeCampaignRecord(updatedPayload!) : c
+        );
+        setSavedCampaigns(nextList);
+        saveVerticalCardSandboxState(nextList);
+      }
+
+      if (cardState.id === target.id) {
+        setCardState((prev) => ({
+          ...prev,
+          imageUrl: source === 'NONE' ? '' : source === 'BUNDLED_EDITORIAL' ? target.template.defaultImage : safe,
+          mediaSource: source,
+        }));
+        setUrlDraft(
+          source === 'BUNDLED_EDITORIAL' || source === 'NONE' || safe.startsWith('data:')
+            ? ''
+            : safe
+        );
+      }
+
+      let savedRemotely = false;
+      if (updatedPayload) {
+        const res = await safeFetchJson<{
+          success: boolean;
+          collages?: HomepageCollage[];
+          error?: string;
+        }>('/api/collages', {
+          method: 'POST',
+          credentials: 'include',
+          headers: buildAuthHeaders(),
+          body: JSON.stringify(updatedPayload),
         });
-        saveVerticalCardSandboxState(next);
-        return next;
-      });
+        if (res.ok && res.data?.success) {
+          savedRemotely = true;
+          if (Array.isArray(res.data.collages)) {
+            const remoteNorm = res.data.collages.map(normalizeCampaignRecord);
+            const nextSynced =
+              remoteSource === 'd1'
+                ? [...remoteNorm].sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
+                : mergeCampaignLists(remoteNorm, savedCampaigns.map((c) =>
+                    c.id === updatedPayload!.id ? normalizeCampaignRecord(updatedPayload!) : c
+                  ));
+            setSavedCampaigns(nextSynced);
+            saveVerticalCardSandboxState(nextSynced);
+          }
+        }
+      }
+
+      window.dispatchEvent(new CustomEvent('dbuy-collages-updated'));
+      return { savedRemotely, localStored };
     },
-    []
+    [
+      buildAuthHeaders,
+      cardState.id,
+      clearLocalMediaOverride,
+      persistLocalMediaOverride,
+      remoteSource,
+      savedCampaigns,
+    ]
   );
 
-  // Upload photo (supports strip card bar, template selector row, and main editor)
+  // Upload photo bound to exact campaign ID (works for saved legacy/custom cards AND templates)
   const handleUploadPhoto = async (
-    targetTemplate: VerticalCategoryCardTemplate,
+    target: MediaTarget,
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
     const file = e.target.files?.[0];
@@ -737,19 +1032,23 @@ export const AdminCollageGenerator: React.FC = () => {
     setMediaError(null);
 
     if (!['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(file.type.toLowerCase())) {
-      const msg = 'Only PNG, JPG, and WebP images are supported.';
+      const msg = isKa
+        ? 'მხარდაჭერილია მხოლოდ PNG, JPG და WebP სურათები.'
+        : 'Only PNG, JPG, and WebP images are supported.';
       setMediaError(msg);
       addToast(msg, 'error');
       return;
     }
     if (file.size > 8 * 1024 * 1024) {
-      const msg = 'Image must be 8 MB or smaller.';
+      const msg = isKa
+        ? 'სურათი უნდა იყოს 8 MB ან ნაკლები.'
+        : 'Image must be 8 MB or smaller.';
       setMediaError(msg);
       addToast(msg, 'error');
       return;
     }
 
-    setUploadingCardId(targetTemplate.id);
+    setUploadingCardId(target.id);
     let dataUrl = '';
     try {
       dataUrl = await new Promise<string>((resolve, reject) => {
@@ -764,18 +1063,20 @@ export const AdminCollageGenerator: React.FC = () => {
       return;
     }
 
-    // Attempt isolated local campaign cover upload (`campaigns/covers/`), fall back cleanly to compacted localStorage preview
     let finalUrl = dataUrl;
-    const uploadRes = await safeFetchJson<{ success: boolean; url?: string }>('/api/collages/upload-cover', {
-      method: 'POST',
-      credentials: 'include',
-      headers: buildAuthHeaders(),
-      body: JSON.stringify({
-        campaignId: targetTemplate.id,
-        mimeType: file.type,
-        base64Data: dataUrl,
-      }),
-    });
+    const uploadRes = await safeFetchJson<{ success: boolean; url?: string }>(
+      '/api/collages/upload-cover',
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(),
+        body: JSON.stringify({
+          campaignId: target.id,
+          mimeType: file.type,
+          base64Data: dataUrl,
+        }),
+      }
+    );
 
     if (uploadRes.ok && uploadRes.data?.success && uploadRes.data.url) {
       const safe = sanitizeSafeImageUrl(uploadRes.data.url);
@@ -784,76 +1085,91 @@ export const AdminCollageGenerator: React.FC = () => {
       finalUrl = await compactImageDataUrlIfLarge(dataUrl, file.type.toLowerCase());
     }
 
-    const stored = persistLocalMediaOverride(targetTemplate.id, 'UPLOADED', finalUrl, file.name);
-    syncCardCoverInSavedState(targetTemplate, finalUrl);
-    if (targetTemplate.key === selectedKey) {
-      setCardState((prev) => ({
-        ...prev,
-        imageUrl: finalUrl,
-        mediaSource: 'UPLOADED',
-      }));
-      setUrlDraft(finalUrl.startsWith('data:') ? '' : finalUrl);
-    }
+    const { savedRemotely, localStored } = await persistCoverChangeToCampaign(
+      target,
+      'UPLOADED',
+      finalUrl,
+      file.name
+    );
     setUploadingCardId(null);
-    if (!stored) {
+
+    if (savedRemotely) {
       addToast(
-        `Photo previewed for ${targetTemplate.categoryName}, but browser storage is full. Try a smaller image or Paste URL.`,
+        isKa
+          ? `„${target.label}“ ქარდის სურათი აიტვირთა და შეინახა საიტზე!`
+          : `Image uploaded and saved live for ${target.label}.`,
+        'success'
+      );
+      return;
+    }
+    if (!localStored) {
+      addToast(
+        isKa
+          ? 'სურათი ჩანს პრევიუში, მაგრამ მეხსიერება სავსეა. სცადეთ URL ან მცირე სურათი.'
+          : `Photo previewed for ${target.label}, but browser storage is full. Try a smaller image or Paste URL.`,
         'info'
       );
       return;
     }
     addToast(
-      `Photo uploaded for ${targetTemplate.categoryName} (${targetTemplate.id}).`,
+      isKa
+        ? `სურათი შეიცვალა „${target.label}“ ქარდისთვის (ლოკალურად).`
+        : `Photo uploaded for ${target.label}.`,
       'success'
     );
   };
 
-  const applyCustomUrlToTemplate = (
-    targetTemplate: VerticalCategoryCardTemplate,
+  const applyCustomUrlToTarget = async (
+    target: MediaTarget,
     rawUrl: string
-  ): string | null => {
+  ): Promise<string | null> => {
     const trimmed = rawUrl.trim();
     if (!trimmed) {
-      return 'Paste a valid https://, /uploads/..., or /api/images/... URL.';
+      return isKa
+        ? 'ჩასვით სწორი https://, /uploads/... ან /api/images/... ლინკი.'
+        : 'Paste a valid https://, /uploads/..., or /api/images/... URL.';
     }
     const safe = sanitizeSafeImageUrl(trimmed);
     if (!safe) {
-      return 'Only https://, /uploads/..., /api/images/..., or base64 image URLs are allowed.';
+      return isKa
+        ? 'დაშვებულია მხოლოდ https://, /uploads/..., /api/images/... ან base64 სურათები.'
+        : 'Only https://, /uploads/..., /api/images/..., or base64 image URLs are allowed.';
     }
-    const stored = persistLocalMediaOverride(targetTemplate.id, 'CUSTOM_URL', safe);
-    syncCardCoverInSavedState(targetTemplate, safe);
-    if (targetTemplate.key === selectedKey) {
-      setCardState((prev) => ({
-        ...prev,
-        imageUrl: safe,
-        mediaSource: 'CUSTOM_URL',
-      }));
-      setUrlDraft(safe);
-      setMediaError(null);
-    }
-    if (!stored) {
-      addToast(
-        `URL applied to ${targetTemplate.categoryName} (session only — browser storage full).`,
-        'info'
-      );
-    } else {
-      addToast(`Custom URL applied to ${targetTemplate.categoryName}.`, 'success');
-    }
+    setUploadingCardId(target.id);
+    const { savedRemotely } = await persistCoverChangeToCampaign(target, 'CUSTOM_URL', safe);
+    setUploadingCardId(null);
+    setMediaError(null);
+    addToast(
+      savedRemotely
+        ? isKa
+          ? `სურათი განახლდა და შეინახა საიტზე (${target.label})!`
+          : `Image URL saved live for ${target.label}.`
+        : isKa
+        ? `სურათის URL მიბმულია (${target.label}).`
+        : `Custom URL applied to ${target.label}.`,
+      'success'
+    );
     return null;
   };
 
-  const handleApplyUrl = (e?: React.FormEvent) => {
+  const handleApplyUrl = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    const err = applyCustomUrlToTemplate(selectedTemplate, urlDraft);
+    const target: MediaTarget = {
+      id: cardState.id,
+      template: selectedTemplate,
+      label: cardState.categoryLabel || selectedTemplate.categoryName,
+      saved: savedCampaigns.find((c) => c.id === cardState.id),
+    };
+    const err = await applyCustomUrlToTarget(target, urlDraft);
     setMediaError(err);
   };
 
-  const handleApplyPerCardUrl = (
-    targetTemplate: VerticalCategoryCardTemplate,
+  const handleApplyPerCardUrl = async (
+    target: MediaTarget,
     e: React.FormEvent
   ) => {
     e.preventDefault();
-    const err = applyCustomUrlToTemplate(targetTemplate, perCardUrlDraft);
+    const err = await applyCustomUrlToTarget(target, perCardUrlDraft);
     if (err) {
       setPerCardUrlError(err);
       addToast(err, 'error');
@@ -864,51 +1180,93 @@ export const AdminCollageGenerator: React.FC = () => {
     setPerCardUrlDraft('');
   };
 
-  const handleResetPhoto = (targetTemplate?: VerticalCategoryCardTemplate) => {
-    const tpl = targetTemplate || selectedTemplate;
-    const saved = savedByTemplateKey.get(tpl.key);
-    clearLocalMediaOverride(tpl.id, saved?.id || '');
-    syncCardCoverInSavedState(tpl, '');
+  const handlePickCatalogImage = async (product: Product) => {
+    if (!pickerTarget) return;
+    const imgUrl = sanitizeSafeImageUrl(getRealProductImage(product));
+    if (!imgUrl) {
+      addToast(isKa ? 'ამ პროდუქტს სურათი არ აქვს.' : 'This product has no valid image.', 'error');
+      return;
+    }
+    const target = pickerTarget;
+    setPickerTarget(null);
+    setPickerSearch('');
+    setUploadingCardId(target.id);
+    const { savedRemotely } = await persistCoverChangeToCampaign(target, 'CUSTOM_URL', imgUrl);
+    setUploadingCardId(null);
+    addToast(
+      savedRemotely
+        ? isKa
+          ? `პროდუქტის სურათი დაყენდა და შეინახა „${target.label}“ ქარდზე!`
+          : `Catalog image saved live for ${target.label}.`
+        : isKa
+        ? `პროდუქტის სურათი დაყენდა „${target.label}“ ქარდზე.`
+        : `Catalog image applied to ${target.label}.`,
+      'success'
+    );
+  };
 
-    if (urlPopoverCardId === tpl.id) {
+  const handleClearPhoto = async (target: MediaTarget) => {
+    setUploadingCardId(target.id);
+    const { savedRemotely } = await persistCoverChangeToCampaign(target, 'NONE', '');
+    setUploadingCardId(null);
+    if (urlPopoverCardId === target.id) {
       setUrlPopoverCardId(null);
       setPerCardUrlDraft('');
       setPerCardUrlError(null);
     }
-
-    if (tpl.key === selectedKey) {
-      setUrlDraft('');
-      setMediaError(null);
-      if (tpl.defaultImage) {
-        setCardState((prev) => ({
-          ...prev,
-          imageUrl: tpl.defaultImage,
-          mediaSource: 'BUNDLED_EDITORIAL',
-        }));
-      } else {
-        setCardState((prev) => ({
-          ...prev,
-          imageUrl: '',
-          mediaSource: 'NONE',
-        }));
-      }
-    }
-
     addToast(
-      tpl.defaultImage
-        ? `${tpl.categoryName} photo reset to default.`
-        : `${tpl.categoryName} custom photo cleared.`,
+      savedRemotely
+        ? isKa
+          ? `სურათი მოშორებულია და განახლებულია საიტზე (${target.label}).`
+          : `Image cleared live for ${target.label}.`
+        : isKa
+        ? `სურათი მოშორებულია (${target.label}).`
+        : `Image cleared for ${target.label}.`,
       'info'
     );
   };
 
-  const handleRegeneratePhoto = async (targetTemplate?: VerticalCategoryCardTemplate) => {
-    const tpl = targetTemplate || selectedTemplate;
-    setMediaError(null);
-    setGeneratingCardId(tpl.id);
+  const handleResetPhoto = async (target: MediaTarget) => {
+    const isTpl = isKnownVerticalTemplateId(target.id);
+    const nextSource: VerticalCardMediaSource =
+      isTpl && target.template.defaultImage ? 'BUNDLED_EDITORIAL' : 'NONE';
+    setUploadingCardId(target.id);
+    await persistCoverChangeToCampaign(
+      target,
+      nextSource,
+      nextSource === 'BUNDLED_EDITORIAL' ? target.template.defaultImage : ''
+    );
+    setUploadingCardId(null);
+    if (urlPopoverCardId === target.id) {
+      setUrlPopoverCardId(null);
+      setPerCardUrlDraft('');
+      setPerCardUrlError(null);
+    }
+    addToast(
+      nextSource === 'BUNDLED_EDITORIAL'
+        ? isKa
+          ? `${target.label} — დაბრუნდა საწყისი სურათი.`
+          : `${target.label} reset to default photo.`
+        : isKa
+        ? `${target.label} — სურათი გასუფთავდა.`
+        : `${target.label} photo cleared.`,
+      'info'
+    );
+  };
 
-    const isCurrent = tpl.key === selectedKey;
-    const saved = savedByTemplateKey.get(tpl.key);
+  const handleRegeneratePhoto = async (target?: MediaTarget) => {
+    const resolvedTarget: MediaTarget = target || {
+      id: cardState.id,
+      template: selectedTemplate,
+      label: cardState.categoryLabel || selectedTemplate.categoryName,
+      saved: savedCampaigns.find((c) => c.id === cardState.id),
+    };
+    const tpl = resolvedTarget.template;
+    setMediaError(null);
+    setGeneratingCardId(resolvedTarget.id);
+
+    const isCurrent = resolvedTarget.id === cardState.id;
+    const saved = resolvedTarget.saved;
     const targetIds = isCurrent
       ? cardState.selectedProductIds
       : saved?.selectedProductIds?.length
@@ -928,8 +1286,8 @@ export const AdminCollageGenerator: React.FC = () => {
       credentials: 'include',
       headers: buildAuthHeaders(),
       body: JSON.stringify({
-        campaignId: tpl.id,
-        title: tpl.categoryName,
+        campaignId: resolvedTarget.id,
+        title: resolvedTarget.label,
         headline: isCurrent
           ? `${cardState.headlineLine1} ${cardState.headlineLine2}`.trim()
           : saved?.headline || `${tpl.headlineLine1} ${tpl.headlineLine2}`.trim(),
@@ -950,13 +1308,12 @@ export const AdminCollageGenerator: React.FC = () => {
       }),
     });
 
-    setGeneratingCardId(null);
-
     if (!result.ok || !result.data?.success || !result.data.url) {
+      setGeneratingCardId(null);
       const msg =
         result.error ||
         result.data?.error ||
-        'Could not regenerate photo. Check GEMINI_API_KEY configuration or use Upload / Paste URL.';
+        'Could not regenerate photo. Check GEMINI_API_KEY configuration or use Upload / Paste URL / Catalog Photo.';
       setMediaError(msg);
       addToast(msg, 'error');
       return;
@@ -964,28 +1321,26 @@ export const AdminCollageGenerator: React.FC = () => {
 
     const safeUrl = sanitizeSafeImageUrl(result.data.url);
     if (!safeUrl) {
+      setGeneratingCardId(null);
       setMediaError('Server returned an invalid generated image URL.');
       return;
     }
 
-    persistLocalMediaOverride(tpl.id, 'AI_GENERATED', safeUrl);
-    syncCardCoverInSavedState(tpl, safeUrl);
-    if (isCurrent) {
-      setCardState((prev) => ({
-        ...prev,
-        imageUrl: safeUrl,
-        mediaSource: 'AI_GENERATED',
-      }));
-      setUrlDraft(safeUrl.startsWith('data:') ? '' : safeUrl);
-    }
+    const { savedRemotely } = await persistCoverChangeToCampaign(
+      resolvedTarget,
+      'AI_GENERATED',
+      safeUrl
+    );
+    setGeneratingCardId(null);
+
     const refs =
       typeof result.data.referenceImagesUsed === 'number'
         ? result.data.referenceImagesUsed
         : 0;
     addToast(
-      refs > 0
-        ? `Generated new natural-light photo for ${tpl.categoryName} using ${refs} real product reference${refs === 1 ? '' : 's'}.`
-        : `Generated new natural-light photo for ${tpl.categoryName}.`,
+      savedRemotely
+        ? `Generated & saved new photo for ${resolvedTarget.label} (${refs} product ref${refs === 1 ? '' : 's'}).`
+        : `Generated new photo for ${resolvedTarget.label}.`,
       'success'
     );
   };
@@ -1011,7 +1366,7 @@ export const AdminCollageGenerator: React.FC = () => {
       headers: buildAuthHeaders(),
       body: JSON.stringify({
         layoutStyle: 'vertical-category-card',
-        campaignGoal: `${selectedTemplate.categoryName} rounded vertical category card (keep global shipping & 24/7 support messaging, zero physical address)`,
+        campaignGoal: `${cardState.categoryLabel || selectedTemplate.categoryName} rounded vertical category card (keep global shipping & 24/7 support messaging, zero physical address)`,
         promoCode: cardState.promoCode || STORE_MESSAGING_DEFAULTS.promoCode,
         selectedProducts: selectedProducts.map((p) => {
           const pricing = getProductPricing(p);
@@ -1061,8 +1416,8 @@ export const AdminCollageGenerator: React.FC = () => {
       return;
     }
 
-    // Strict guard: never save out-of-category items inside a single-category card
-    if (!selectedTemplate.isCustom && selectionValidation.invalidIds.length > 0) {
+    // Strict guard: never save out-of-category items inside a locked single-category template card
+    if (!isCustomEditor && selectionValidation.invalidIds.length > 0) {
       const msg = `Category lock violation: remove items outside ${selectedTemplate.categoryName} first.`;
       setErrorBanner(msg);
       addToast(msg, 'error');
@@ -1071,7 +1426,7 @@ export const AdminCollageGenerator: React.FC = () => {
 
     const nowIso = new Date().toISOString();
     const encodedMeta = encodeVerticalCardMeta({
-      key: selectedTemplate.key,
+      key: isCustomEditor ? 'custom' : selectedTemplate.key,
       categoryLabel: cardState.categoryLabel.trim().toUpperCase() || selectedTemplate.categoryLabel,
       themeBgHex: cardState.themeBgHex,
       themeBgBottomHex: cardState.themeBgBottomHex,
@@ -1092,15 +1447,16 @@ export const AdminCollageGenerator: React.FC = () => {
 
     const payload: Partial<HomepageCollage> = {
       id: cardState.id || selectedTemplate.id,
-      title: selectedTemplate.isCustom
-        ? `Custom Card — ${cardState.categoryLabel || 'Curated Mix'}`
-        : `${selectedTemplate.categoryName} Card`,
+      title:
+        cardState.title.trim() ||
+        headlineCombined.replace(/\n/g, ' ') ||
+        selectedTemplate.categoryName,
       status: targetStatus,
       displayOrder: cardState.displayOrder,
       display_order: cardState.displayOrder,
-      layoutType: 'vertical-category-card',
-      layout_type: 'vertical-category-card',
-      layoutStyle: 'vertical-category-card',
+      layoutType: cardState.layoutStyle || 'vertical-category-card',
+      layout_type: cardState.layoutStyle || 'vertical-category-card',
+      layoutStyle: cardState.layoutStyle || 'vertical-category-card',
       coverImageUrl: safeCoverUrl,
       cover_image_url: safeCoverUrl,
       coverAspectRatio: '4:3',
@@ -1109,11 +1465,11 @@ export const AdminCollageGenerator: React.FC = () => {
       cover_palette: 'crimson-navy',
       headline: headlineCombined || `${selectedTemplate.headlineLine1}\n${selectedTemplate.headlineLine2}`,
       heroTitle: headlineCombined || `${selectedTemplate.headlineLine1}\n${selectedTemplate.headlineLine2}`,
-      subheadline: cardState.subtitle.trim() || selectedTemplate.subtitle,
-      heroSubtitle: cardState.subtitle.trim() || selectedTemplate.subtitle,
-      badgeText: cardState.topBadge.trim() || selectedTemplate.topBadge,
-      promoBadge: cardState.topBadge.trim() || selectedTemplate.topBadge,
-      promoTitle: cardState.photoBadge.trim() || selectedTemplate.photoBadge,
+      subheadline: cardState.subtitle.trim(),
+      heroSubtitle: cardState.subtitle.trim(),
+      badgeText: cardState.topBadge.trim(),
+      promoBadge: cardState.topBadge.trim(),
+      promoTitle: cardState.photoBadge.trim(),
       promoCode: (cardState.promoCode || 'DBUY10').trim().toUpperCase(),
       ctaText: 'Shop Category',
       spotlightTitle: encodedMeta,
@@ -1143,11 +1499,18 @@ export const AdminCollageGenerator: React.FC = () => {
     const normalizedLocal = normalizeCampaignRecord(payload);
     setIsSaving(true);
 
-    // 1. Always persist immediately to isolated sandbox state (never modifies live D1/R2)
-    if (cardState.mediaSource === 'BUNDLED_EDITORIAL' || cardState.mediaSource === 'NONE') {
-      clearLocalMediaOverride(selectedTemplate.id, cardState.id);
+    if (cardState.mediaSource === 'BUNDLED_EDITORIAL') {
+      clearLocalMediaOverride(normalizedLocal.id);
+    } else if (cardState.mediaSource === 'NONE') {
+      persistLocalMediaOverride(normalizedLocal.id, 'NONE', '');
     } else if (safeCoverUrl) {
-      persistLocalMediaOverride(selectedTemplate.id, cardState.mediaSource, safeCoverUrl);
+      persistLocalMediaOverride(normalizedLocal.id, cardState.mediaSource, safeCoverUrl);
+    }
+
+    // If publishing active, also unhide local strip visibility flag so it appears
+    if (targetStatus === 'active' && stripHiddenLocal) {
+      setStripHiddenLocal(false);
+      setVerticalCardStripHiddenLocal(false);
     }
 
     const localMerged = mergeCampaignLists(savedCampaigns, [normalizedLocal]);
@@ -1159,7 +1522,6 @@ export const AdminCollageGenerator: React.FC = () => {
       persisted: true,
     }));
 
-    // 2. Also sync to local Express sandbox endpoint when available
     const result = await safeFetchJson<{
       success: boolean;
       collages?: HomepageCollage[];
@@ -1176,32 +1538,210 @@ export const AdminCollageGenerator: React.FC = () => {
       const serverList = Array.isArray(result.data.collages)
         ? result.data.collages.map(normalizeCampaignRecord)
         : [];
-      const synced = mergeCampaignLists(serverList, localMerged);
+      const synced =
+        remoteSource === 'd1'
+          ? [...serverList].sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
+          : mergeCampaignLists(serverList, localMerged);
       setSavedCampaigns(synced);
       saveVerticalCardSandboxState(synced);
       const timeLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      setLastSavedNotice(`Saved ${selectedTemplate.categoryName} (${normalizedLocal.id}) at ${timeLabel}`);
+      setLastSavedNotice(`Saved ${cardState.categoryLabel || normalizedLocal.id} at ${timeLabel}`);
       addToast(
         targetStatus === 'active'
-          ? `${selectedTemplate.categoryName} card saved & published to preview strip.`
-          : `${selectedTemplate.categoryName} card saved as ${targetStatus}.`,
+          ? isKa
+            ? 'ქარდი შენახულია და გამოქვეყნდა საიტზე!'
+            : 'Campaign card saved & published live!'
+          : isKa
+          ? `ქარდი შენახულია (${targetStatus === 'paused' ? 'დამალული' : 'დრაფტი'}).`
+          : `Campaign card saved as ${targetStatus}.`,
         'success'
       );
+      window.dispatchEvent(new CustomEvent('dbuy-collages-updated'));
       return;
     }
 
     if (localSavedOk) {
       const timeLabel = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-      setLastSavedNotice(`Saved locally (${normalizedLocal.id}) at ${timeLabel} · live D1/R2 untouched`);
+      setLastSavedNotice(`Saved locally (${normalizedLocal.id}) at ${timeLabel}`);
       addToast(
-        `${selectedTemplate.categoryName} card edits saved in local campaign state (live D1/R2 untouched).`,
-        'success'
+        result.error
+          ? `${result.error} (Saved locally for preview)`
+          : `${cardState.categoryLabel || normalizedLocal.id} saved in local preview state.`,
+        result.error ? 'warning' : 'success'
       );
+      window.dispatchEvent(new CustomEvent('dbuy-collages-updated'));
     } else {
-      const msg = result.error || result.data?.error || 'Could not save category card.';
+      const msg = result.error || result.data?.error || 'Could not save campaign card.';
       setErrorBanner(msg);
       addToast(msg, 'error');
     }
+  };
+
+  // Toggle status directly by exact campaign ID (Show / Hide on storefront!)
+  const handleToggleCampaignStatus = async (
+    campaign: HomepageCollage,
+    nextStatus: CampaignStatus
+  ) => {
+    setIsBusyOrderId(campaign.id);
+    const nowIso = new Date().toISOString();
+    const updatedLocal = savedCampaigns.map((c) =>
+      c.id === campaign.id
+        ? normalizeCampaignRecord({
+            ...c,
+            status: nextStatus,
+            isActive: nextStatus === 'active',
+            is_active: nextStatus === 'active',
+            updatedAt: nowIso,
+          })
+        : c
+    );
+    setSavedCampaigns(updatedLocal);
+    saveVerticalCardSandboxState(updatedLocal);
+    if (cardState.id === campaign.id) {
+      updateField('status', nextStatus);
+    }
+    if (nextStatus === 'active' && stripHiddenLocal) {
+      setStripHiddenLocal(false);
+      setVerticalCardStripHiddenLocal(false);
+    }
+
+    const result = await safeFetchJson<{
+      success: boolean;
+      collages?: HomepageCollage[];
+      error?: string;
+    }>('/api/collages/status', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(),
+      body: JSON.stringify({ id: campaign.id, status: nextStatus }),
+    });
+    setIsBusyOrderId(null);
+
+    if (result.ok && result.data?.success && Array.isArray(result.data.collages)) {
+      const remoteNorm = result.data.collages.map(normalizeCampaignRecord);
+      const synced =
+        remoteSource === 'd1'
+          ? [...remoteNorm].sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
+          : mergeCampaignLists(remoteNorm, updatedLocal);
+      setSavedCampaigns(synced);
+      saveVerticalCardSandboxState(synced);
+    }
+    window.dispatchEvent(new CustomEvent('dbuy-collages-updated'));
+    addToast(
+      nextStatus === 'paused'
+        ? isKa
+          ? 'ქარდი დაიმალა საიტიდან!'
+          : 'Campaign card hidden from storefront.'
+        : isKa
+        ? 'ქარდი გამოჩნდა საიტზე!'
+        : 'Campaign card is now visible on storefront.',
+      'success'
+    );
+  };
+
+  // Hide or Show ALL cards on the storefront in 1 click
+  const handleToggleHideAllCards = async () => {
+    setIsBulkHiding(true);
+    const shouldHide = !stripHiddenLocal && activeSavedCount > 0;
+
+    if (savedCampaigns.length === 0) {
+      // No rows in DB yet: toggle local strip visibility flag cleanly
+      const nextHidden = !stripHiddenLocal;
+      setStripHiddenLocal(nextHidden);
+      setVerticalCardStripHiddenLocal(nextHidden);
+      setIsBulkHiding(false);
+      addToast(
+        nextHidden
+          ? isKa
+            ? 'კამპანიის ქარდების სექცია დაიმალა საიტიდან.'
+            : 'Campaign cards section hidden from storefront.'
+          : isKa
+          ? 'კამპანიის ქარდების სექცია ისევ ჩანს.'
+          : 'Campaign cards section is visible again.',
+        'info'
+      );
+      return;
+    }
+
+    if (shouldHide) {
+      const activeIds = savedCampaigns
+        .filter((c) => c.status === 'active' || c.isActive || c.is_active)
+        .map((c) => c.id);
+      const nowIso = new Date().toISOString();
+      const pausedLocal = savedCampaigns.map((c) =>
+        activeIds.includes(c.id)
+          ? normalizeCampaignRecord({
+              ...c,
+              status: 'paused',
+              isActive: false,
+              is_active: false,
+              updatedAt: nowIso,
+            })
+          : c
+      );
+      setSavedCampaigns(pausedLocal);
+      saveVerticalCardSandboxState(pausedLocal);
+      setStripHiddenLocal(true);
+      setVerticalCardStripHiddenLocal(true);
+
+      await Promise.all(
+        activeIds.map((id) =>
+          safeFetchJson('/api/collages/status', {
+            method: 'POST',
+            credentials: 'include',
+            headers: buildAuthHeaders(),
+            body: JSON.stringify({ id, status: 'paused' }),
+          })
+        )
+      );
+      if (activeIds.includes(cardState.id)) {
+        updateField('status', 'paused');
+      }
+      window.dispatchEvent(new CustomEvent('dbuy-collages-updated'));
+      addToast(
+        isKa
+          ? 'ყველა კამპანიის ქარდი გაქრა საიტიდან!'
+          : 'All campaign cards hidden from storefront.',
+        'success'
+      );
+    } else {
+      setStripHiddenLocal(false);
+      setVerticalCardStripHiddenLocal(false);
+      const targetIds = savedCampaigns.map((c) => c.id);
+      const nowIso = new Date().toISOString();
+      const activeLocal = savedCampaigns.map((c) =>
+        normalizeCampaignRecord({
+          ...c,
+          status: 'active',
+          isActive: true,
+          is_active: true,
+          updatedAt: nowIso,
+        })
+      );
+      setSavedCampaigns(activeLocal);
+      saveVerticalCardSandboxState(activeLocal);
+      await Promise.all(
+        targetIds.map((id) =>
+          safeFetchJson('/api/collages/status', {
+            method: 'POST',
+            credentials: 'include',
+            headers: buildAuthHeaders(),
+            body: JSON.stringify({ id, status: 'active' }),
+          })
+        )
+      );
+      if (targetIds.includes(cardState.id)) {
+        updateField('status', 'active');
+      }
+      window.dispatchEvent(new CustomEvent('dbuy-collages-updated'));
+      addToast(
+        isKa
+          ? 'კამპანიის ქარდები ისევ გამოჩნდა საიტზე!'
+          : 'Campaign cards restored on storefront.',
+        'success'
+      );
+    }
+    setIsBulkHiding(false);
   };
 
   const handleQuickStatus = async (key: VerticalCardCategoryKey, nextStatus: CampaignStatus) => {
@@ -1225,48 +1765,12 @@ export const AdminCollageGenerator: React.FC = () => {
       const check = validateVerticalCardSelection(tpl, saved.selectedProductIds, activeCatalog);
       if (!check.validForPublish) {
         addToast(check.message || 'Select 4–6 real items before activating.', 'error');
-        openCardEditor(key);
+        openCampaignEditor(saved);
         return;
       }
     }
 
-    setIsBusyOrderId(saved.id);
-    const nowIso = new Date().toISOString();
-    const updatedLocal = savedCampaigns.map((c) =>
-      c.id === saved.id
-        ? normalizeCampaignRecord({
-            ...c,
-            status: nextStatus,
-            isActive: nextStatus === 'active',
-            is_active: nextStatus === 'active',
-            updatedAt: nowIso,
-          })
-        : c
-    );
-    setSavedCampaigns(updatedLocal);
-    saveVerticalCardSandboxState(updatedLocal);
-    if (key === selectedKey) updateField('status', nextStatus);
-
-    const result = await safeFetchJson<{ success: boolean; collages?: HomepageCollage[]; error?: string }>(
-      '/api/collages/status',
-      {
-        method: 'POST',
-        credentials: 'include',
-        headers: buildAuthHeaders(),
-        body: JSON.stringify({ id: saved.id, status: nextStatus }),
-      }
-    );
-    setIsBusyOrderId(null);
-
-    if (result.ok && result.data?.success && Array.isArray(result.data.collages)) {
-      const merged = mergeCampaignLists(
-        result.data.collages.map(normalizeCampaignRecord),
-        updatedLocal
-      );
-      setSavedCampaigns(merged);
-      saveVerticalCardSandboxState(merged);
-    }
-    addToast(`${tpl.categoryName} card marked ${nextStatus}.`, 'success');
+    await handleToggleCampaignStatus(saved, nextStatus);
   };
 
   const handleDeleteSavedCard = async (id: string, name: string) => {
@@ -1276,15 +1780,16 @@ export const AdminCollageGenerator: React.FC = () => {
     saveVerticalCardSandboxState(filteredLocal);
     clearLocalMediaOverride(id);
 
-    const result = await safeFetchJson<{ success: boolean; collages?: HomepageCollage[]; error?: string }>(
-      '/api/collages/delete',
-      {
-        method: 'POST',
-        credentials: 'include',
-        headers: buildAuthHeaders(),
-        body: JSON.stringify({ id }),
-      }
-    );
+    const result = await safeFetchJson<{
+      success: boolean;
+      collages?: HomepageCollage[];
+      error?: string;
+    }>('/api/collages/delete', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(),
+      body: JSON.stringify({ id }),
+    });
     setIsBusyOrderId(null);
     setPendingDeleteId(null);
 
@@ -1298,9 +1803,19 @@ export const AdminCollageGenerator: React.FC = () => {
     }
 
     if (cardState.id === id) {
-      hydrateKey(selectedKey);
+      if (filteredLocal.length > 0) {
+        hydrateFromCampaign(filteredLocal[0]);
+      } else {
+        hydrateKey(selectedKey);
+      }
     }
-    addToast(`${name} reset to template defaults.`, 'info');
+    window.dispatchEvent(new CustomEvent('dbuy-collages-updated'));
+    addToast(
+      isKa
+        ? `„${name}“ წაიშალა საიტიდან.`
+        : `${name} deleted.`,
+      'info'
+    );
   };
 
   const handleCopyPrompt = async () => {
@@ -1314,13 +1829,9 @@ export const AdminCollageGenerator: React.FC = () => {
     }
   };
 
-  const handleSwapOrder = async (direction: -1 | 1) => {
-    const nextOrder = Math.max(0, Math.min(20, cardState.displayOrder + direction));
-    updateField('displayOrder', nextOrder);
-    if (!cardState.persisted) return;
-
+  const handleMoveCampaignOrder = async (campaignId: string, direction: -1 | 1) => {
     const orderedSaved = [...savedCampaigns].sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
-    const idx = orderedSaved.findIndex((c) => c.id === cardState.id);
+    const idx = orderedSaved.findIndex((c) => c.id === campaignId);
     const targetIdx = idx + direction;
     if (idx < 0 || targetIdx < 0 || targetIdx >= orderedSaved.length) return;
     const [moved] = orderedSaved.splice(idx, 1);
@@ -1331,6 +1842,9 @@ export const AdminCollageGenerator: React.FC = () => {
     );
     setSavedCampaigns(reindexed);
     saveVerticalCardSandboxState(reindexed);
+    if (cardState.id === campaignId) {
+      updateField('displayOrder', targetIdx);
+    }
     const orderedIds = reindexed.map((c) => c.id);
 
     const res = await safeFetchJson<{ success: boolean; collages?: HomepageCollage[] }>(
@@ -1343,21 +1857,29 @@ export const AdminCollageGenerator: React.FC = () => {
       }
     );
     if (res.ok && Array.isArray(res.data?.collages)) {
-      const merged = mergeCampaignLists(
-        res.data.collages.map(normalizeCampaignRecord),
-        reindexed
-      );
+      const remoteNorm = res.data.collages.map(normalizeCampaignRecord);
+      const merged =
+        remoteSource === 'd1'
+          ? [...remoteNorm].sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0))
+          : mergeCampaignLists(remoteNorm, reindexed);
       setSavedCampaigns(merged);
       saveVerticalCardSandboxState(merged);
     }
-    addToast('Display order updated.', 'success');
+    window.dispatchEvent(new CustomEvent('dbuy-collages-updated'));
+    addToast(isKa ? 'რიგითობა განახლდა.' : 'Display order updated.', 'success');
+  };
+
+  const handleSwapOrder = async (direction: -1 | 1) => {
+    if (!cardState.persisted) {
+      updateField('displayOrder', Math.max(0, Math.min(20, cardState.displayOrder + direction)));
+      return;
+    }
+    await handleMoveCampaignOrder(cardState.id, direction);
   };
 
   const eligibleBadgeTone =
     selectionValidation.validForPublish
       ? 'text-emerald-300'
-      : selectedTemplate.isCustom
-      ? 'text-amber-300'
       : 'text-amber-300';
 
   return (
@@ -1366,39 +1888,62 @@ export const AdminCollageGenerator: React.FC = () => {
       <div className="bg-[#0e131f] border border-slate-800 p-5 sm:p-6 rounded-2xl flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
           <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-            Multi-Campaign Banner &amp; Collage Manager
+            {isKa
+              ? 'საიტის კამპანიის ქარდების მართვა'
+              : 'Storefront Campaign Cards Manager'}
           </h2>
           <p className="text-sm text-slate-400">
-            Rounded vertical category cards · {STORE_MESSAGING_DEFAULTS.shippingLine} · {STORE_MESSAGING_DEFAULTS.supportLine} · Read-only catalog (sandbox isolated from live D1/R2)
+            {isKa
+              ? 'სრული კონტროლი მთავარ გვერდზე გამოტანილ ყველა კამპანიის ქარდზე: სურათის არჩევა, ტექსტი, დამალვა/ჩვენება და წაშლა.'
+              : `Full control over every homepage campaign card: choose images, edit copy, show/hide, reorder, or delete.`}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={isBulkHiding}
+            onClick={handleToggleHideAllCards}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap disabled:opacity-50 transition-colors ${
+              stripHiddenLocal || (savedCampaigns.length > 0 && activeSavedCount === 0)
+                ? 'border-emerald-500/50 bg-emerald-950/40 text-emerald-200 hover:bg-emerald-900/50'
+                : 'border-amber-500/50 bg-amber-950/40 text-amber-200 hover:bg-amber-900/50'
+            }`}
+          >
+            {isBulkHiding ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : stripHiddenLocal || (savedCampaigns.length > 0 && activeSavedCount === 0) ? (
+              <Eye className="w-3.5 h-3.5" />
+            ) : (
+              <EyeOff className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {stripHiddenLocal || (savedCampaigns.length > 0 && activeSavedCount === 0)
+                ? isKa
+                  ? 'ყველა ქარდის ჩვენება'
+                  : 'Show Cards on Site'
+                : isKa
+                ? 'ყველა ქარდის გაქრობა'
+                : 'Hide All Cards'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openNewCustomCampaign}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-xs font-semibold text-cyan-200 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>{isKa ? 'ახალი ქარდი' : 'New Card'}</span>
+          </button>
+
           <button
             type="button"
             onClick={loadCampaigns}
             className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-700 bg-[#131926] hover:bg-slate-800 text-xs font-semibold text-slate-200 cursor-pointer whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isLoadingList ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSaveCard('draft')}
-            disabled={isSaving}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-700 bg-[#131926] hover:bg-slate-800 disabled:opacity-50 text-xs sm:text-sm font-semibold text-white cursor-pointer whitespace-nowrap"
-          >
-            {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-            <span>Save Draft</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => handleSaveCard('active')}
-            disabled={isSaving || !selectionValidation.validForPublish}
-            className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#C81E2B] hover:bg-[#A21226] disabled:opacity-50 text-white rounded-xl text-xs sm:text-sm font-bold cursor-pointer whitespace-nowrap"
-          >
-            {isSaving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
-            <span>Save &amp; Publish Active</span>
+            <span>{isKa ? 'განახლება' : 'Refresh'}</span>
           </button>
         </div>
       </div>
@@ -1424,49 +1969,87 @@ export const AdminCollageGenerator: React.FC = () => {
         </div>
       )}
 
-      {/* Active Strip Preview with Per-Card Edit & Working Image Controls */}
+      {/* ALL Live & Saved Storefront Campaign Cards (every DB row individually controllable!) */}
       <div className="bg-[#0e131f] border border-slate-800 p-5 sm:p-6 rounded-2xl space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-base font-bold text-white">
-              Active Vertical Card Strip ({activeStripViews.length})
+              {isKa
+                ? `საიტზე შენახული კამპანიის ქარდები (${allSavedCardEntries.length})`
+                : `Saved Storefront Campaign Cards (${allSavedCardEntries.length})`}
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              Click any card or its Edit button to bind the editor to that card ID. Use the controls beneath each card to Upload, Paste URL, Regenerate, or Reset its photo.
+              {isKa
+                ? 'თითოეული ქარდი დამოუკიდებლად იმართება: შეცვალეთ სურათი (ატვირთვა / კატალოგიდან / URL / AI / გასუფთავება), დამალეთ ან წაშალეთ.'
+                : 'Every saved campaign record is listed individually below. Change images, pause/hide, reorder, edit copy, or delete any card.'}
             </p>
           </div>
           <span className="text-xs text-slate-400 tabular-nums">
-            {activeStripViews.length} active · {savedCampaigns.length} saved
+            {stripHiddenLocal
+              ? isKa
+                ? 'სექცია დამალულია საიტზე'
+                : 'Section hidden on site'
+              : `${activeSavedCount} ${isKa ? 'აქტიური' : 'visible'} · ${allSavedCardEntries.length} ${isKa ? 'სულ' : 'total'}`}
           </span>
         </div>
 
-        <div className="overflow-x-auto pb-2 -mx-1 px-1">
-          <div
-            className={`grid gap-3.5 ${
-              activeStripViews.length <= 4
-                ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
-                : 'grid-flow-col auto-cols-[minmax(265px,295px)]'
-            }`}
-          >
-            {(activeStripViews.length > 0 ? activeStripViews : allCardSummaries.slice(0, 4)).map(
-              ({ template, view }) => {
-                const isCardSelected = selectedKey === template.key;
-                const isCardUploading = uploadingCardId === template.id;
-                const isCardGenerating = generatingCardId === template.id;
-                const isUrlOpen = urlPopoverCardId === template.id;
-                const hasCustomPhoto =
-                  view.mediaSource !== 'BUNDLED_EDITORIAL' && view.mediaSource !== 'NONE';
+        {allSavedCardEntries.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-slate-700 bg-[#0b101d] p-8 text-center space-y-3">
+            <p className="text-sm text-slate-300 font-medium">
+              {isLoadingList
+                ? isKa
+                  ? 'იტვირთება კამპანიის ქარდები...'
+                  : 'Loading campaign cards...'
+                : isKa
+                ? 'შენახული კამპანიის ქარდები ჯერ არ არის.'
+                : 'No saved campaign cards in the database yet.'}
+            </p>
+            <p className="text-xs text-slate-500 max-w-md mx-auto">
+              {stripHiddenLocal
+                ? isKa
+                  ? 'სექცია ამჟამად გაქრობილია საიტიდან.'
+                  : 'The campaign strip is currently hidden on the storefront.'
+                : isKa
+                ? 'აირჩიეთ ქვემოთ შაბლონი ან დააჭირეთ „ახალი ქარდი“, რომ შექმნათ და გამოაქვეყნოთ სასურველი ქარდი.'
+                : 'Pick any category template below or click "New Card" to create and publish one.'}
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto pb-2 -mx-1 px-1">
+            <div
+              className={`grid gap-3.5 ${
+                allSavedCardEntries.length <= 4
+                  ? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
+                  : 'grid-flow-col auto-cols-[minmax(270px,305px)]'
+              }`}
+            >
+              {allSavedCardEntries.map(({ campaign, template, view }, idx) => {
+                const isCardSelected = cardState.id === campaign.id;
+                const isCardUploading = uploadingCardId === campaign.id;
+                const isCardGenerating = generatingCardId === campaign.id;
+                const isUrlOpen = urlPopoverCardId === campaign.id;
+                const isVisible = view.status === 'active' && !stripHiddenLocal;
+                const isBusy = isBusyOrderId === campaign.id;
+                const hasAnyPhoto = Boolean(view.imageUrl);
+                const target: MediaTarget = {
+                  id: campaign.id,
+                  template,
+                  label: view.categoryLabel || campaign.title || template.categoryName,
+                  saved: campaign,
+                };
 
                 return (
                   <div
-                    key={template.id}
+                    key={campaign.id}
                     className={`flex flex-col rounded-[24px] p-1.5 border transition-colors ${
                       isCardSelected
                         ? 'border-cyan-400/90 bg-cyan-950/15'
-                        : 'border-slate-800 bg-[#111726]'
+                        : isVisible
+                        ? 'border-slate-800 bg-[#111726]'
+                        : 'border-amber-500/35 bg-[#12131a] opacity-90'
                     }`}
                   >
-                    <div className="min-h-[420px] flex flex-col">
+                    <div className="min-h-[400px] flex flex-col">
                       <VerticalCategoryCard
                         id={view.id}
                         categoryLabel={view.categoryLabel}
@@ -1485,64 +2068,184 @@ export const AdminCollageGenerator: React.FC = () => {
                         imageAlt={view.imageAlt}
                         imagePosition={view.imagePosition}
                         isSelected={isCardSelected}
-                        emptyPhotoHint={`No photo yet — use Upload, Paste URL, or Regenerate below`}
-                        onClick={() => openCardEditor(template.key)}
+                        emptyPhotoHint={
+                          isKa
+                            ? 'სურათი არ არის არჩეული — გამოიყენეთ ქვემოთ ღილაკები'
+                            : 'No photo set — use controls below'
+                        }
+                        onClick={() => openCampaignEditor(campaign)}
                         onCopyPromoCode={(code) =>
                           addToast(`Promo code ${code} copied.`, 'success')
                         }
                       />
                     </div>
 
-                    {/* Per-Card Interactive Edit & Media Control Bar (outside card image surface) */}
+                    {/* Per-Card Full Control Bar (outside card visual) */}
                     <div className="mt-2 px-1 pb-1 space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0">
+                          <span
+                            className={`inline-block text-[10px] font-bold uppercase tracking-wide ${
+                              isVisible
+                                ? 'text-emerald-300'
+                                : view.status === 'paused'
+                                ? 'text-amber-300'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {isVisible
+                              ? isKa
+                                ? '● ჩანს საიტზე'
+                                : '● Visible'
+                              : view.status === 'paused'
+                              ? isKa
+                                ? '○ დამალულია'
+                                : '○ Hidden'
+                              : isKa
+                              ? '○ დრაფტი'
+                              : '○ Draft'}
+                          </span>
                           <span className="block text-[10px] font-mono text-slate-400 truncate">
-                            {view.id}
+                            {campaign.id}
                           </span>
                           <span className="text-[10px] text-slate-500 tabular-nums">
-                            {view.productIds.length}/6 items
+                            {view.productIds.length} {isKa ? 'პროდუქტი' : 'items'}
                             {isCardSelected && isEditorDirty ? ' · Unsaved' : ''}
                           </span>
                         </div>
+
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => handleMoveCampaignOrder(campaign.id, -1)}
+                            title="Move left"
+                            className="p-1.5 rounded-lg border border-slate-700 bg-[#0b101d] text-slate-300 hover:text-white disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowLeft className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === allSavedCardEntries.length - 1}
+                            onClick={() => handleMoveCampaignOrder(campaign.id, 1)}
+                            title="Move right"
+                            className="p-1.5 rounded-lg border border-slate-700 bg-[#0b101d] text-slate-300 hover:text-white disabled:opacity-30 cursor-pointer"
+                          >
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Primary Show/Hide + Edit + Delete Row */}
+                      <div className="flex items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => openCardEditor(template.key)}
-                          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                          onClick={() => openCampaignEditor(campaign)}
+                          className={`flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-semibold cursor-pointer whitespace-nowrap transition-colors ${
                             isCardSelected
                               ? 'bg-cyan-500 text-slate-950'
                               : 'bg-slate-800 hover:bg-slate-700 text-white border border-slate-700'
                           }`}
                         >
                           <Pencil className="w-3 h-3" />
-                          <span>{isCardSelected ? 'Editing' : 'Edit'}</span>
+                          <span>{isCardSelected ? (isKa ? 'რედაქტირებაში' : 'Editing') : (isKa ? 'რედაქტირება' : 'Edit')}</span>
                         </button>
+
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            handleToggleCampaignStatus(
+                              campaign,
+                              view.status === 'active' ? 'paused' : 'active'
+                            )
+                          }
+                          className={`inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                            view.status === 'active'
+                              ? 'border-amber-500/40 bg-amber-950/30 text-amber-200 hover:bg-amber-900/40'
+                              : 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200 hover:bg-emerald-900/40'
+                          }`}
+                        >
+                          {view.status === 'active' ? (
+                            <>
+                              <EyeOff className="w-3 h-3" />
+                              <span>{isKa ? 'დამალვა' : 'Hide'}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Eye className="w-3 h-3" />
+                              <span>{isKa ? 'ჩვენება' : 'Show'}</span>
+                            </>
+                          )}
+                        </button>
+
+                        {pendingDeleteId === campaign.id ? (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteSavedCard(campaign.id, target.label)}
+                              className="px-2 py-1.5 rounded-lg bg-red-600 text-[10px] font-bold text-white cursor-pointer"
+                            >
+                              {isKa ? 'დიახ' : 'Del'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteId(null)}
+                              className="px-1.5 py-1.5 rounded-lg border border-slate-700 text-[10px] text-slate-300 cursor-pointer"
+                            >
+                              {isKa ? 'არა' : 'No'}
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setPendingDeleteId(campaign.id)}
+                            title={isKa ? 'ქარდის წაშლა' : 'Delete card'}
+                            className="p-1.5 rounded-lg border border-slate-700/80 bg-[#0b101d] text-slate-400 hover:text-red-300 hover:border-red-500/40 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
 
+                      {/* Image Action Buttons: Upload / Catalog / URL / Regen / Clear */}
                       <input
                         ref={(el) => {
-                          stripFileRefs.current[template.id] = el;
+                          stripFileRefs.current[campaign.id] = el;
                         }}
                         type="file"
                         accept="image/png,image/jpeg,image/webp"
-                        onChange={(e) => handleUploadPhoto(template, e)}
+                        onChange={(e) => handleUploadPhoto(target, e)}
                         className="hidden"
                       />
 
-                      <div className="grid grid-cols-4 gap-1">
+                      <div className="grid grid-cols-5 gap-1">
                         <button
                           type="button"
                           disabled={isCardUploading}
-                          onClick={() => stripFileRefs.current[template.id]?.click()}
-                          title={`Upload photo for ${template.categoryName}`}
-                          className="inline-flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg border border-slate-700/80 bg-[#0b101d] hover:bg-slate-800 disabled:opacity-50 text-[10px] font-medium text-slate-200 cursor-pointer"
+                          onClick={() => stripFileRefs.current[campaign.id]?.click()}
+                          title={isKa ? 'სურათის ატვირთვა' : 'Upload photo'}
+                          className="inline-flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg border border-slate-700/80 bg-[#0b101d] hover:bg-slate-800 disabled:opacity-50 text-[9px] font-medium text-slate-200 cursor-pointer"
                         >
                           {isCardUploading ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
                           ) : (
                             <Upload className="w-3 h-3" />
                           )}
-                          <span>Upload</span>
+                          <span>{isKa ? 'ატვირთვა' : 'Upload'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPickerTarget(target);
+                            setPickerSearch('');
+                          }}
+                          title={isKa ? 'კატალოგიდან არჩევა' : 'Pick from catalog'}
+                          className="inline-flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg border border-slate-700/80 bg-[#0b101d] hover:bg-slate-800 text-[9px] font-medium text-slate-200 cursor-pointer"
+                        >
+                          <Images className="w-3 h-3" />
+                          <span>{isKa ? 'კატალოგი' : 'Catalog'}</span>
                         </button>
 
                         <button
@@ -1552,17 +2255,17 @@ export const AdminCollageGenerator: React.FC = () => {
                               setUrlPopoverCardId(null);
                               setPerCardUrlError(null);
                             } else {
-                              setUrlPopoverCardId(template.id);
+                              setUrlPopoverCardId(campaign.id);
                               setPerCardUrlDraft(
-                                hasCustomPhoto && !view.imageUrl.startsWith('data:')
+                                hasAnyPhoto && !view.imageUrl.startsWith('data:')
                                   ? view.imageUrl
                                   : ''
                               );
                               setPerCardUrlError(null);
                             }
                           }}
-                          title={`Paste image URL for ${template.categoryName}`}
-                          className={`inline-flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg border text-[10px] font-medium cursor-pointer ${
+                          title={isKa ? 'სურათის URL' : 'Paste image URL'}
+                          className={`inline-flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg border text-[9px] font-medium cursor-pointer ${
                             isUrlOpen
                               ? 'border-cyan-400 bg-cyan-950/40 text-cyan-200'
                               : 'border-slate-700/80 bg-[#0b101d] hover:bg-slate-800 text-slate-200'
@@ -1575,36 +2278,36 @@ export const AdminCollageGenerator: React.FC = () => {
                         <button
                           type="button"
                           disabled={isCardGenerating}
-                          onClick={() => handleRegeneratePhoto(template)}
-                          title={`Regenerate photo for ${template.categoryName}`}
-                          className="inline-flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg border border-red-500/40 bg-red-950/30 hover:bg-red-900/40 disabled:opacity-50 text-[10px] font-medium text-red-100 cursor-pointer"
+                          onClick={() => handleRegeneratePhoto(target)}
+                          title={isKa ? 'AI სურათი' : 'Regenerate AI photo'}
+                          className="inline-flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg border border-red-500/40 bg-red-950/30 hover:bg-red-900/40 disabled:opacity-50 text-[9px] font-medium text-red-100 cursor-pointer"
                         >
                           {isCardGenerating ? (
                             <Loader2 className="w-3 h-3 animate-spin" />
                           ) : (
                             <Sparkles className="w-3 h-3" />
                           )}
-                          <span>Regen</span>
+                          <span>AI</span>
                         </button>
 
                         <button
                           type="button"
-                          onClick={() => handleResetPhoto(template)}
-                          title={`Reset ${template.categoryName} photo to default`}
-                          className={`inline-flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg border text-[10px] font-medium cursor-pointer ${
-                            hasCustomPhoto
+                          onClick={() => handleClearPhoto(target)}
+                          title={isKa ? 'სურათის მოშორება' : 'Clear image'}
+                          className={`inline-flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-lg border text-[9px] font-medium cursor-pointer ${
+                            hasAnyPhoto
                               ? 'border-slate-600 bg-[#0b101d] hover:bg-slate-800 text-amber-200'
-                              : 'border-slate-800 bg-[#0b101d] hover:bg-slate-800 text-slate-400'
+                              : 'border-slate-800 bg-[#0b101d] hover:bg-slate-800 text-slate-500'
                           }`}
                         >
-                          <RotateCcw className="w-3 h-3" />
-                          <span>Reset</span>
+                          <ImageOff className="w-3 h-3" />
+                          <span>{isKa ? 'გასუფთ.' : 'Clear'}</span>
                         </button>
                       </div>
 
                       {isUrlOpen && (
                         <form
-                          onSubmit={(e) => handleApplyPerCardUrl(template, e)}
+                          onSubmit={(e) => handleApplyPerCardUrl(target, e)}
                           className="space-y-1.5 pt-1"
                         >
                           <input
@@ -1627,7 +2330,7 @@ export const AdminCollageGenerator: React.FC = () => {
                               type="submit"
                               className="flex-1 py-1 rounded-md bg-cyan-500 hover:bg-cyan-400 text-[11px] font-semibold text-slate-950 cursor-pointer"
                             >
-                              Apply URL
+                              {isKa ? 'შენახვა' : 'Apply URL'}
                             </button>
                             <button
                               type="button"
@@ -1637,7 +2340,7 @@ export const AdminCollageGenerator: React.FC = () => {
                               }}
                               className="px-2.5 py-1 rounded-md border border-slate-700 text-[11px] text-slate-300 hover:text-white cursor-pointer"
                             >
-                              Cancel
+                              {isKa ? 'გაუქმება' : 'Cancel'}
                             </button>
                           </div>
                         </form>
@@ -1645,10 +2348,10 @@ export const AdminCollageGenerator: React.FC = () => {
                     </div>
                   </div>
                 );
-              }
-            )}
+              })}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* All 10 Store Category Templates + 1 Custom Card Selector */}
@@ -1727,12 +2430,22 @@ export const AdminCollageGenerator: React.FC = () => {
                       }}
                       type="file"
                       accept="image/png,image/jpeg,image/webp"
-                      onChange={(e) => handleUploadPhoto(template, e)}
+                      onChange={(e) =>
+                        handleUploadPhoto(
+                          {
+                            id: saved?.id || template.id,
+                            template,
+                            label: template.categoryName,
+                            saved,
+                          },
+                          e
+                        )
+                      }
                       className="hidden"
                     />
                     <button
                       type="button"
-                      onClick={() => openCardEditor(template.key)}
+                      onClick={() => (saved ? openCampaignEditor(saved) : openCardEditor(template.key))}
                       className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-cyan-500/40 bg-cyan-500/10 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/20 cursor-pointer"
                     >
                       <Pencil className="w-3 h-3" />
@@ -1815,7 +2528,7 @@ export const AdminCollageGenerator: React.FC = () => {
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-base font-bold text-white">
-                    01. {selectedTemplate.categoryName} Card Details
+                    01. {cardState.isLegacyOrCustom ? (cardState.categoryLabel || cardState.title) : selectedTemplate.categoryName} Card Details
                   </h3>
                   <span className="font-mono text-[11px] text-cyan-300 bg-cyan-950/50 border border-cyan-500/30 rounded-md px-2 py-0.5">
                     ID: {cardState.id}
@@ -1831,8 +2544,8 @@ export const AdminCollageGenerator: React.FC = () => {
                   ) : null}
                 </div>
                 <p className="text-xs text-slate-400">
-                  {selectedTemplate.isCustom
-                    ? 'Custom Card mode — mix 4–6 real items from any store categories.'
+                  {isCustomEditor
+                    ? 'Custom / Campaign Card mode — mix real items from any store categories.'
                     : `Locked single-category card — only real items from ${selectedTemplate.categoryName}.`}
                 </p>
               </div>
@@ -2053,51 +2766,103 @@ export const AdminCollageGenerator: React.FC = () => {
               Swap this card&rsquo;s natural-light lifestyle image anytime using Upload, Paste URL, or Regenerate. Existing product R2 images and D1 rows are never modified.
             </p>
 
-            {/* Primary 3 Action Buttons: Upload / Regenerate / Reset */}
-            <div className="flex flex-wrap gap-2.5">
+            {/* Primary Action Buttons: Upload / Catalog Photo / Regenerate / Clear / Reset */}
+            <div className="flex flex-wrap gap-2">
               <input
                 ref={fileInputRef}
                 type="file"
                 accept="image/png,image/jpeg,image/webp"
-                onChange={(e) => handleUploadPhoto(selectedTemplate, e)}
+                onChange={(e) =>
+                  handleUploadPhoto(
+                    {
+                      id: cardState.id,
+                      template: selectedTemplate,
+                      label: cardState.categoryLabel || selectedTemplate.categoryName,
+                      saved: savedCampaigns.find((c) => c.id === cardState.id),
+                    },
+                    e
+                  )
+                }
                 className="hidden"
               />
               <button
                 type="button"
                 disabled={isUploadingMedia}
                 onClick={() => fileInputRef.current?.click()}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-700 bg-[#131926] hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-slate-700 bg-[#131926] hover:bg-slate-800 disabled:opacity-50 text-xs font-semibold text-white cursor-pointer whitespace-nowrap"
               >
                 {isUploadingMedia ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <Upload className="w-3.5 h-3.5" />
                 )}
-                <span>Upload Photo</span>
+                <span>{isKa ? 'სურათის ატვირთვა' : 'Upload Photo'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setPickerTarget({
+                    id: cardState.id,
+                    template: selectedTemplate,
+                    label: cardState.categoryLabel || selectedTemplate.categoryName,
+                    saved: savedCampaigns.find((c) => c.id === cardState.id),
+                  });
+                  setPickerSearch('');
+                }}
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 hover:bg-cyan-500/20 text-xs font-semibold text-cyan-200 cursor-pointer whitespace-nowrap"
+              >
+                <Images className="w-3.5 h-3.5" />
+                <span>{isKa ? 'კატალოგიდან არჩევა' : 'Catalog Photo'}</span>
               </button>
 
               <button
                 type="button"
                 disabled={isGeneratingMedia}
                 onClick={() => handleRegeneratePhoto()}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#C81E2B] to-[#8B0D1F] hover:from-[#b91c1c] hover:to-[#7f1d1d] disabled:opacity-50 text-xs font-bold text-white cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-gradient-to-r from-[#C81E2B] to-[#8B0D1F] hover:from-[#b91c1c] hover:to-[#7f1d1d] disabled:opacity-50 text-xs font-bold text-white cursor-pointer whitespace-nowrap"
               >
                 {isGeneratingMedia ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <Sparkles className="w-3.5 h-3.5" />
                 )}
-                <span>{isGeneratingMedia ? 'Regenerating...' : 'Regenerate Photo'}</span>
+                <span>{isGeneratingMedia ? 'Regenerating...' : isKa ? 'AI გენერაცია' : 'Regenerate Photo'}</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => handleResetPhoto(selectedTemplate)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                onClick={() =>
+                  handleClearPhoto({
+                    id: cardState.id,
+                    template: selectedTemplate,
+                    label: cardState.categoryLabel || selectedTemplate.categoryName,
+                    saved: savedCampaigns.find((c) => c.id === cardState.id),
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-amber-500/40 bg-amber-950/20 hover:bg-amber-900/30 text-xs font-semibold text-amber-200 cursor-pointer whitespace-nowrap"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>Reset to Default</span>
+                <ImageOff className="w-3.5 h-3.5" />
+                <span>{isKa ? 'სურათის მოშორება' : 'Clear Image'}</span>
               </button>
+
+              {isKnownVerticalTemplateId(cardState.id) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleResetPhoto({
+                      id: cardState.id,
+                      template: selectedTemplate,
+                      label: cardState.categoryLabel || selectedTemplate.categoryName,
+                      saved: savedCampaigns.find((c) => c.id === cardState.id),
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{isKa ? 'საწყისი' : 'Reset'}</span>
+                </button>
+              )}
             </div>
 
             {/* Paste URL */}
@@ -2173,7 +2938,7 @@ export const AdminCollageGenerator: React.FC = () => {
           <div className="bg-[#0e131f] border border-slate-800 p-5 sm:p-6 rounded-2xl space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                {selectedTemplate.isCustom ? (
+                {isCustomEditor ? (
                   <Shuffle className="w-4 h-4 text-cyan-400" />
                 ) : (
                   <Lock className="w-4 h-4 text-amber-300" />
@@ -2197,9 +2962,9 @@ export const AdminCollageGenerator: React.FC = () => {
             </div>
 
             <div className="rounded-xl border border-slate-800 bg-[#0b101d] px-3.5 py-2.5 text-xs text-slate-300">
-              {selectedTemplate.isCustom ? (
+              {isCustomEditor ? (
                 <span>
-                  Custom Card mode: select any <strong>{VERTICAL_MIN_PRODUCTS}–{VERTICAL_MAX_PRODUCTS}</strong> real items across all store categories ({eligibleProducts.length} available).
+                  Custom Card mode: select real items across all store categories ({eligibleProducts.length} available).
                 </span>
               ) : (
                 <span>
@@ -2246,7 +3011,7 @@ export const AdminCollageGenerator: React.FC = () => {
                   value={productSearch}
                   onChange={(e) => setProductSearch(e.target.value)}
                   placeholder={
-                    selectedTemplate.isCustom
+                    isCustomEditor
                       ? 'Search products across all categories...'
                       : `Search ${selectedTemplate.categoryName} products...`
                   }
@@ -2254,7 +3019,7 @@ export const AdminCollageGenerator: React.FC = () => {
                 />
               </div>
 
-              {selectedTemplate.isCustom && (
+              {isCustomEditor && (
                 <select
                   value={customCategoryFilter}
                   onChange={(e) => setCustomCategoryFilter(e.target.value)}
@@ -2275,7 +3040,7 @@ export const AdminCollageGenerator: React.FC = () => {
             <div className="max-h-64 overflow-y-auto space-y-1.5 border border-slate-800 rounded-xl p-2 bg-[#0b101d]">
               {visiblePickerProducts.length === 0 ? (
                 <p className="text-xs text-slate-400 text-center py-6 px-3">
-                  {selectedTemplate.isCustom
+                  {isCustomEditor
                     ? 'No products match your filter.'
                     : `No real catalog products currently found in ${selectedTemplate.categoryName}. You can still customize this card, upload/regenerate its photo, and save it as a Draft until more live ${selectedTemplate.categoryName} products are loaded.`}
                 </p>
@@ -2460,6 +3225,94 @@ export const AdminCollageGenerator: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Catalog Product Image Picker Modal */}
+      {pickerTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={isKa ? 'კატალოგიდან სურათის არჩევა' : 'Choose catalog photo'}
+          onClick={() => setPickerTarget(null)}
+        >
+          <div
+            className="w-full max-w-3xl max-h-[85vh] rounded-2xl border border-slate-700 bg-[#0e131f] flex flex-col overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-4 sm:p-5 border-b border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <h4 className="text-base font-bold text-white">
+                  {isKa ? 'აირჩიეთ სურათი კატალოგიდან' : 'Choose Image from Catalog'}
+                </h4>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {isKa
+                    ? `ქარდი: ${pickerTarget.label} (${pickerTarget.id})`
+                    : `Assigning image to: ${pickerTarget.label} (${pickerTarget.id})`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPickerTarget(null)}
+                aria-label="Close"
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 border-b border-slate-800">
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={pickerSearch}
+                  onChange={(e) => setPickerSearch(e.target.value)}
+                  placeholder={isKa ? 'მოძებნეთ პროდუქტი...' : 'Search products by name or category...'}
+                  className="w-full rounded-xl border border-slate-700 bg-[#131926] pl-9 pr-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-500"
+                />
+              </div>
+            </div>
+
+            <div className="p-4 overflow-y-auto grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
+              {catalogProductsWithImages.map((prod) => {
+                const img = getRealProductImage(prod);
+                const title = getProductTitle(prod);
+                return (
+                  <button
+                    key={prod.id}
+                    type="button"
+                    onClick={() => handlePickCatalogImage(prod)}
+                    className="group rounded-xl border border-slate-800 hover:border-cyan-400 bg-[#131926] overflow-hidden text-left transition-colors cursor-pointer flex flex-col"
+                  >
+                    <div className="aspect-square w-full bg-white p-2 flex items-center justify-center overflow-hidden">
+                      <img
+                        src={img}
+                        alt={title}
+                        referrerPolicy="no-referrer"
+                        loading="lazy"
+                        className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-200"
+                      />
+                    </div>
+                    <div className="p-2 space-y-0.5">
+                      <p className="text-[11px] font-semibold text-white line-clamp-2 leading-tight">
+                        {title}
+                      </p>
+                      <p className="text-[10px] text-slate-400 truncate">
+                        {String(prod.category || '')}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+              {catalogProductsWithImages.length === 0 && (
+                <p className="col-span-full text-center text-xs text-slate-400 py-8">
+                  {isKa ? 'სურათიანი პროდუქტი ვერ მოიძებნა.' : 'No products with images match your search.'}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

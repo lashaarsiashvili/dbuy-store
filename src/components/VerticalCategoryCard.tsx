@@ -178,9 +178,11 @@ export const VerticalCategoryCard: React.FC<VerticalCategoryCardProps> = ({
             />
           ) : (
             <div className="w-full h-full flex items-center justify-center p-5 text-center">
-              <p className="text-xs font-medium text-white/70 max-w-[180px] leading-relaxed">
-                {emptyPhotoHint}
-              </p>
+              {emptyPhotoHint ? (
+                <p className="text-xs font-medium text-white/70 max-w-[180px] leading-relaxed">
+                  {emptyPhotoHint}
+                </p>
+              ) : null}
             </div>
           )}
 

@@ -10,6 +10,7 @@ import {
   ResolvedVerticalCardView,
   campaignToVerticalCardView,
   isLocalSandboxHost,
+  isVerticalCardStripHiddenLocal,
   loadVerticalCardMediaOverrides,
   loadVerticalCardSandboxState,
   mergeCampaignLists,
@@ -26,64 +27,79 @@ export const MegaDealsCollage: React.FC = () => {
     addToast,
   } = useStore();
   const [activeCampaigns, setActiveCampaigns] = useState<HomepageCollage[]>([]);
+  const [hasControlledState, setHasControlledState] = useState(false);
+  const [isStripHidden, setIsStripHidden] = useState<boolean>(() =>
+    isVerticalCardStripHiddenLocal()
+  );
 
-  // Safely fetch active vertical category campaigns ordered by display_order.
-  // On local/AI Studio preview hosts, merge local sandbox edits without touching live D1/R2.
+  // Safely fetch all storefront campaign records ordered by display_order so we can tell
+  // when the admin explicitly paused/hid or deleted ALL cards (never resurrect ghost fallbacks).
   useEffect(() => {
     let cancelled = false;
     const isSandbox = isLocalSandboxHost();
 
+    const applyCampaignList = (
+      list: HomepageCollage[],
+      sourceIsAuthoritative: boolean
+    ) => {
+      if (cancelled) return;
+      if (sourceIsAuthoritative || list.length > 0) {
+        setHasControlledState(true);
+      }
+      const actives = list
+        .filter((c) => c.status === 'active' || c.isActive || c.is_active)
+        .sort((a, b) => {
+          const orderDiff = (a.displayOrder ?? 0) - (b.displayOrder ?? 0);
+          if (orderDiff !== 0) return orderDiff;
+          return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+        });
+      setActiveCampaigns(actives);
+    };
+
     const syncCampaigns = () => {
+      setIsStripHidden(isVerticalCardStripHiddenLocal());
+
       const localSandbox = isSandbox
         ? loadVerticalCardSandboxState().map(normalizeCampaignRecord)
         : [];
 
-      if (localSandbox.length > 0 && !cancelled) {
-        const localActives = localSandbox
-          .filter((c) => c.status === 'active' || c.isActive || c.is_active)
-          .sort((a, b) => {
-            const orderDiff = (a.displayOrder ?? 0) - (b.displayOrder ?? 0);
-            if (orderDiff !== 0) return orderDiff;
-            return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
-          });
-        setActiveCampaigns(localActives);
+      if (localSandbox.length > 0) {
+        applyCampaignList(localSandbox, true);
       }
 
-      safeFetchJson<{ success: boolean; collages?: HomepageCollage[] }>(
-        '/api/collages?status=active',
-        {
-          method: 'GET',
-          credentials: 'include',
-        }
-      ).then((result) => {
+      safeFetchJson<{
+        success: boolean;
+        collages?: HomepageCollage[];
+        source?: string;
+      }>('/api/collages', {
+        method: 'GET',
+        credentials: 'include',
+      }).then((result) => {
         if (cancelled) return;
         const remote =
           result.ok && result.data?.success && Array.isArray(result.data.collages)
             ? result.data.collages.map(normalizeCampaignRecord)
             : [];
+        const remoteSource = String(result.data?.source || '');
         const combined = isSandbox ? mergeCampaignLists(remote, localSandbox) : remote;
-        if (combined.length === 0) return;
 
-        const actives = combined
-          .filter((c) => c.status === 'active' || c.isActive || c.is_active)
-          .sort((a, b) => {
-            const orderDiff = (a.displayOrder ?? 0) - (b.displayOrder ?? 0);
-            if (orderDiff !== 0) return orderDiff;
-            return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
-          });
-        setActiveCampaigns(actives);
+        if (remoteSource === 'd1') {
+          // On production D1, the database list is authoritative even if empty (0 rows or all paused).
+          applyCampaignList(combined, true);
+          return;
+        }
+
+        if (combined.length > 0) {
+          applyCampaignList(combined, true);
+        }
       });
     };
 
     syncCampaigns();
-    if (isSandbox) {
-      window.addEventListener('dbuy-collages-updated', syncCampaigns);
-    }
+    window.addEventListener('dbuy-collages-updated', syncCampaigns);
     return () => {
       cancelled = true;
-      if (isSandbox) {
-        window.removeEventListener('dbuy-collages-updated', syncCampaigns);
-      }
+      window.removeEventListener('dbuy-collages-updated', syncCampaigns);
     };
   }, []);
 
@@ -106,10 +122,15 @@ export const MegaDealsCollage: React.FC = () => {
       .filter((view) => view.productIds.length >= 2);
   }, [activeCampaigns, activeProducts]);
 
+  // Completely hide the section if the user explicitly hid it OR if controlled state has 0 active cards
+  if (isStripHidden || (hasControlledState && publishedCardViews.length === 0)) {
+    return null;
+  }
+
   return (
     <CategoryCampaignStrip
       products={activeProducts}
-      customCards={publishedCardViews.length > 0 ? publishedCardViews : undefined}
+      customCards={hasControlledState ? publishedCardViews : undefined}
       onProductClick={(productId) => navigateToProduct(String(productId))}
       onAddToCart={(product, qty) => addToCart(product, qty ?? 1)}
       onBrowseCategory={(categorySlug) => {
