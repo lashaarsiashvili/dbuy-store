@@ -16,6 +16,7 @@ import { PayhipImportModal } from './PayhipImportModal';
 import { ThemeCustomizer } from './ThemeCustomizer';
 import { ProductUrlImporter } from './ProductUrlImporter';
 import { AdminHomepageManager } from './AdminHomepageManager';
+import { AdminFeaturedPromoCards } from './AdminFeaturedPromoCards';
 import { AdminCollageGenerator } from './AdminCollageGenerator';
 import { ExternalCampaignsStudio } from './ExternalCampaignsStudio';
 import { SupplierVaultTab, type VaultRowSaveState } from './SupplierVaultTab';
@@ -128,7 +129,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Calculator,
-  Tag
+  Tag,
+  LayoutGrid
 } from 'lucide-react';
 import { SocialShareModal } from './SocialShareModal';
 import { YouTubeShortsModal } from './YouTubeShortsModal';
@@ -284,7 +286,7 @@ export const AdminDashboard: React.FC = () => {
   }, [inspectingUser?.email]);
 
   // Tabs
-  const [activeTab, setActiveTab] = useState<'homepage' | 'analytics' | 'products' | 'descriptions' | 'promotions' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault' | 'collage' | 'external_campaigns'>('homepage');
+  const [activeTab, setActiveTab] = useState<'homepage' | 'promo_cards' | 'analytics' | 'products' | 'descriptions' | 'promotions' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault' | 'collage' | 'external_campaigns'>('homepage');
 
   // Supplier Vault & Net Profit Calculator State (Authoritative D1 persistence)
   const [supplierVault, setSupplierVault] = useState<Record<string, SupplierVaultEntry>>(() => loadSupplierVault());
@@ -3488,6 +3490,18 @@ export const AdminDashboard: React.FC = () => {
           </button>
 
           <button
+            onClick={() => setActiveTab('promo_cards')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
+              activeTab === 'promo_cards'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm border border-slate-200/80 dark:border-slate-700'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:text-white dark:hover:text-slate-100 hover:bg-white/50 dark:hover:bg-slate-800/50'
+            }`}
+          >
+            <LayoutGrid className="w-4 h-4 text-slate-700 dark:text-slate-300" />
+            <span>{isKa ? 'გამორჩეული პრომო ბარათები' : 'Featured Promo Cards'}</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('analytics')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
               activeTab === 'analytics'
@@ -3690,6 +3704,7 @@ export const AdminDashboard: React.FC = () => {
 
         {/* TAB: HOMEPAGE (HERO SLIDER & FEATURED CATEGORIES) */}
         {activeTab === 'homepage' && <AdminHomepageManager />}
+        {activeTab === 'promo_cards' && <AdminFeaturedPromoCards adminHeaders={adminHeaders} />}
         {activeTab === 'collage' && <AdminCollageGenerator />}
         {activeTab === 'external_campaigns' && <ExternalCampaignsStudio isKa={isKa} />}
 

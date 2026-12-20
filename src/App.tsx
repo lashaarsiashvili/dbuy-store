@@ -7,7 +7,7 @@ import { Header } from './components/Header';
 import { Hero } from './components/Hero';
 import { CategoryBrowse } from './components/CategoryBrowse';
 import { ProductGrid } from './components/ProductGrid';
-import { MegaDealsCollage } from './components/MegaDealsCollage';
+import { FeaturedPromoCardsSection } from './components/FeaturedPromoCardsSection';
 import { Footer } from './components/Footer';
 import { QuickViewModal } from './components/QuickViewModal';
 import { CartDrawer } from './components/CartDrawer';
@@ -403,7 +403,7 @@ const MainLayout: React.FC = () => {
           <>
             <Hero />
             <CategoryBrowse />
-            <MegaDealsCollage />
+            <FeaturedPromoCardsSection />
             <ProductGrid />
           </>
         )}

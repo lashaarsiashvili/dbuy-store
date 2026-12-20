@@ -11975,6 +11975,76 @@ function normalizeExpressCampaignRow(raw: any): any {
   };
 }
 
+// =========================================================================
+// FEATURED PROMO CARDS (Local Sandbox Only — Isolated from Cloudflare D1/R2)
+// =========================================================================
+app.get('/api/featured-promo-cards', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const stored = (storeDb as any).featuredPromoCards || null;
+  res.json({
+    success: true,
+    cards: Array.isArray(stored?.cards) ? stored.cards : null,
+    updatedAt: stored?.updatedAt || null,
+    source: 'local-sandbox',
+  });
+});
+
+app.post('/api/featured-promo-cards', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    if (!verifyExpressAdmin(req)) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Admin access required.' });
+    }
+    const rawCards = req.body?.cards;
+    if (!Array.isArray(rawCards)) {
+      return res.status(400).json({ success: false, error: 'Payload must include a "cards" array.' });
+    }
+    const allowedIds = ['promo-gaming', 'promo-smart-bottles', 'promo-beauty-health', 'promo-smart-tech'];
+    const byId = new Map<string, any>();
+    for (const item of rawCards) {
+      if (item && typeof item === 'object' && typeof item.id === 'string') {
+        byId.set(item.id, item);
+      }
+    }
+    const nowIso = new Date().toISOString();
+    const sanitized = allowedIds.map((id) => {
+      const entry = byId.get(id) || {};
+      const seen = new Set<string>();
+      const selectedProductIds: string[] = [];
+      if (Array.isArray(entry.selectedProductIds)) {
+        for (const pid of entry.selectedProductIds) {
+          const clean = String(pid || '').trim();
+          if (!clean || clean.length > 160 || seen.has(clean)) continue;
+          seen.add(clean);
+          selectedProductIds.push(clean);
+          if (selectedProductIds.length >= 12) break;
+        }
+      }
+      return {
+        id,
+        label: typeof entry.label === 'string' ? entry.label.trim().slice(0, 48) : '',
+        headline: typeof entry.headline === 'string' ? entry.headline.trim().slice(0, 80) : '',
+        subtitle: typeof entry.subtitle === 'string' ? entry.subtitle.trim().slice(0, 160) : '',
+        pillBadge: typeof entry.pillBadge === 'string' ? entry.pillBadge.trim().slice(0, 40) : '',
+        copyPromoCode: typeof entry.copyPromoCode === 'string' ? entry.copyPromoCode.trim().slice(0, 32).toUpperCase() : '',
+        imageBadge: typeof entry.imageBadge === 'string' ? entry.imageBadge.trim().slice(0, 32) : '',
+        themeBgTop: typeof entry.themeBgTop === 'string' && /^#[0-9a-fA-F]{6}$/.test(entry.themeBgTop) ? entry.themeBgTop : undefined,
+        themeBgBottom: typeof entry.themeBgBottom === 'string' && /^#[0-9a-fA-F]{6}$/.test(entry.themeBgBottom) ? entry.themeBgBottom : undefined,
+        emptySlotBg: typeof entry.emptySlotBg === 'string' && /^#[0-9a-fA-F]{6}$/.test(entry.emptySlotBg) ? entry.emptySlotBg : undefined,
+        imageBadgeBg: typeof entry.imageBadgeBg === 'string' && /^#[0-9a-fA-F]{6}$/.test(entry.imageBadgeBg) ? entry.imageBadgeBg : undefined,
+        imageBadgeText: typeof entry.imageBadgeText === 'string' && /^#[0-9a-fA-F]{6}$/.test(entry.imageBadgeText) ? entry.imageBadgeText : undefined,
+        selectedProductIds,
+        updatedAt: nowIso,
+      };
+    });
+    (storeDb as any).featuredPromoCards = { cards: sanitized, updatedAt: nowIso };
+    saveStoreDatabase();
+    res.json({ success: true, cards: sanitized, updatedAt: nowIso, source: 'local-sandbox' });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to save featured promo cards.' });
+  }
+});
+
 app.get('/api/collages', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   if (!Array.isArray((storeDb as any).homepageCollages)) {
