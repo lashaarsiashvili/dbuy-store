@@ -520,11 +520,14 @@ export const AdminDashboard: React.FC = () => {
   const [hasServerPass, setHasServerPass] = useState(true);
   const [testingSmtp, setTestingSmtp] = useState(false);
   const [smtpTestResult, setSmtpTestResult] = useState<{
+    ok?: boolean;
     success?: boolean;
     status?: number;
-    code?: string;
+    code?: string | null;
+    provider?: string;
     message?: string;
-    error?: string;
+    error?: string | null;
+    details?: Record<string, any>;
     hint?: string;
     method?: string;
     host?: string;
@@ -564,7 +567,7 @@ export const AdminDashboard: React.FC = () => {
       });
       const smtpText = await smtpRes.text();
       const smtpJson = parseJsonTextSafely(smtpText);
-      if (smtpJson?.success) {
+      if (smtpJson?.ok || smtpJson?.success) {
         setSmtpForm(prev => ({
           ...prev,
           host: smtpJson.host || 'smtp.zoho.eu',
@@ -572,12 +575,12 @@ export const AdminDashboard: React.FC = () => {
           user: smtpJson.user || prev.user || 'support@dbuystore.com',
           pass: prev.pass || '',
         }));
-        setHasServerPass(Boolean(smtpJson.hasPass));
+        setHasServerPass(Boolean(smtpJson.brevoConfigured || smtpJson.hasBrevoKey || smtpJson.hasPass));
       } else if (smtpRes.status === 503) {
         setHasServerPass(false);
       }
     } catch (err) {
-      console.warn('Error fetching Zoho SMTP status:', err);
+      console.warn('Error fetching email status:', err);
     }
   };
 
@@ -702,22 +705,39 @@ export const AdminDashboard: React.FC = () => {
         return;
       }
 
+      const isOk = Boolean(parsed.ok ?? parsed.success);
+      const resultDetails = parsed.details && typeof parsed.details === 'object' ? parsed.details : {};
       const result = {
         ...parsed,
+        ok: isOk,
+        success: isOk,
         status: typeof parsed.status === 'number' ? parsed.status : res.status,
+        hint: parsed.hint || resultDetails.hint,
+        provider: parsed.provider || resultDetails.provider,
+        method: parsed.method || resultDetails.method,
+        host: parsed.host || resultDetails.host,
+        port: parsed.port ?? resultDetails.port,
+        from: parsed.from || resultDetails.from,
+        to: parsed.to || resultDetails.to,
+        durationMs: typeof parsed.durationMs === 'number' ? parsed.durationMs : resultDetails.durationMs,
+        missing: parsed.missing || resultDetails.missing,
       };
       setSmtpTestResult(result);
 
-      if (res.ok && result.success) {
+      if (res.ok && isOk) {
         setHasServerPass(true);
         addToast(
-          isKa
+          result.provider === 'brevo'
+            ? isKa
+              ? 'Brevo HTTP API დაკავშირდა Cloudflare Pages-დან! ტესტ-იმეილი გაიგზავნა.'
+              : 'Brevo HTTP API connected via Cloudflare Pages! Test email sent.'
+            : isKa
             ? 'Zoho Mail SMTP დაკავშირდა Cloudflare Pages-დან! ტესტ-იმეილი გაიგზავნა.'
             : 'Zoho Mail SMTP connected via Cloudflare Pages! Test email sent.',
           'success'
         );
       } else {
-        if (result.status === 503 || result.code === 'MISSING_SMTP_ENV') {
+        if (result.status === 503 || result.code === 'MISSING_SMTP_ENV' || result.code === 'MISSING_BREVO_API_KEY') {
           setHasServerPass(false);
         }
         const shortErr =
@@ -726,8 +746,8 @@ export const AdminDashboard: React.FC = () => {
             : result.status === 403
             ? isKa ? '403: წვდომა აკრძალულია' : '403: Admin access denied'
             : result.status === 503
-            ? isKa ? '503: Zoho SMTP ცვლადები აკლია' : '503: Zoho SMTP env vars missing'
-            : result.error || `SMTP test failed (HTTP ${result.status})`;
+            ? isKa ? '503: ელ-ფოსტის API/SMTP ცვლადები აკლია' : '503: Email API/SMTP env vars missing'
+            : result.error || `Mail test failed (HTTP ${result.status})`;
         addToast(shortErr, 'error');
       }
     } catch (err: any) {

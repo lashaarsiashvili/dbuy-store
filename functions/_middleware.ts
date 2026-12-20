@@ -46,10 +46,33 @@ export const onRequest: PagesFunction<{ DB?: D1Database }> = async (context) => 
     return Response.redirect(new URL('/', url.origin).toString(), 301);
   }
 
-  // 2. Delegate /sitemap.xml, /api/*, /product/*, /b/*, and static assets directly to dedicated handlers
+  // 2. Delegate /api/* with JSON error boundary so uncaught function crashes never emit HTML 502
+  if (pathname.startsWith('/api/')) {
+    try {
+      return await next();
+    } catch (err: any) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          success: false,
+          code: 'FUNCTION_RUNTIME_ERROR',
+          error: err?.message || 'Unexpected server error in API function.',
+          details: { path: pathname, runtime: 'cloudflare-pages-functions' },
+        }),
+        {
+          status: 502,
+          headers: {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
+          },
+        }
+      );
+    }
+  }
+
+  // 2b. Delegate /sitemap.xml, /product/*, /b/*, and static assets directly to dedicated handlers
   if (
     pathname === '/sitemap.xml' ||
-    pathname.startsWith('/api/') ||
     pathname.startsWith('/product/') ||
     pathname.startsWith('/b/') ||
     pathname.startsWith('/uploads/') ||
