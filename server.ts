@@ -8995,11 +8995,18 @@ app.get('/robots.txt', (req, res) => {
   res.type('text/plain');
   res.send(`User-agent: *
 Allow: /
+Allow: /favicon.ico
+Allow: /icon.png
+Allow: /apple-touch-icon.png
+Allow: /favicon.svg
 Disallow: /api/
 Disallow: /admin
+Disallow: /administrator
 Disallow: /checkout
 Disallow: /my-orders
 Disallow: /auth/
+Disallow: /portal/
+Disallow: /campaigns
 
 Sitemap: https://www.dbuystore.com/sitemap.xml`);
 });

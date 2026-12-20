@@ -496,7 +496,7 @@ export const AdminDashboard: React.FC = () => {
     host: 'smtp.zoho.eu',
     port: 465,
     user: 'support@dbuystore.com',
-    pass: 'cjmwVviQbiaq',
+    pass: '',
   });
   const [showSmtpPass, setShowSmtpPass] = useState(false);
   const [hasServerPass, setHasServerPass] = useState(true);
@@ -517,7 +517,7 @@ export const AdminDashboard: React.FC = () => {
           host: smtpRes.host || 'smtp.zoho.eu',
           port: smtpRes.port || 465,
           user: smtpRes.user || 'support@dbuystore.com',
-          pass: prev.pass || 'cjmwVviQbiaq',
+          pass: prev.pass || '',
         }));
         setHasServerPass(smtpRes.hasPass ?? true);
       }

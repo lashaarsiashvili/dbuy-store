@@ -4,12 +4,23 @@
 // @ts-ignore
 import { connect } from 'cloudflare:sockets';
 import { WorkerMailer } from 'worker-mailer';
+import { escapeHtml } from '../_helpers/zohoMailer';
 
 interface Env {
+  ZOHO_EMAIL?: string;
   ZOHO_USER?: string;
+  ZOHO_SMTP_USER?: string;
   ZOHO_PASSWORD?: string;
+  ZOHO_SMTP_PASS?: string;
+  ZOHO_APP_PASSWORD?: string;
+  ZOHO_SMTP_HOST?: string;
+  ZOHO_SMTP_PORT?: string | number;
   ADMIN_EMAIL?: string;
   SUPPORT_EMAIL?: string;
+}
+
+function stripCrlf(value: unknown): string {
+  return String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
 }
 
 const CORS_HEADERS = {
@@ -153,18 +164,56 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     const body = await context.request.json().catch(() => ({}));
     const { name, email, orderNumber, subject, message } = body as Record<string, string>;
 
-    if (!name || !email || !message) {
+    const rawName = String(name).trim();
+    const rawEmail = String(email).trim();
+    const rawOrderNumber = orderNumber ? String(orderNumber).trim() : '';
+    const rawSubject = subject ? String(subject).trim() : '';
+    const rawMessage = String(message).trim();
+
+    if (!rawName || !rawEmail || !rawMessage) {
       return new Response(
         JSON.stringify({ success: false, error: 'Name, email, and message are required.' }),
         { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
       );
     }
 
-    const smtpUser = (context.env?.ZOHO_USER || 'support@dbuystore.com').trim();
-    const smtpPass = (context.env?.ZOHO_PASSWORD || 'cjmwVviQbiaq').trim();
+    const smtpHost = (context.env?.ZOHO_SMTP_HOST || 'smtp.zoho.eu').trim();
+    const smtpPortRaw = Number(context.env?.ZOHO_SMTP_PORT || 465);
+    const smtpPort = Number.isFinite(smtpPortRaw) && smtpPortRaw > 0 ? smtpPortRaw : 465;
+    const smtpUser = (
+      context.env?.ZOHO_EMAIL ||
+      context.env?.ZOHO_USER ||
+      context.env?.ZOHO_SMTP_USER ||
+      ''
+    ).trim();
+    const smtpPass = (
+      context.env?.ZOHO_PASSWORD ||
+      context.env?.ZOHO_SMTP_PASS ||
+      context.env?.ZOHO_APP_PASSWORD ||
+      ''
+    ).trim();
+
+    if (!smtpUser || !smtpPass) {
+      return new Response(
+        JSON.stringify({ success: false, error: 'Email service is not configured.' }),
+        { status: 503, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+      );
+    }
+
     const adminEmail = (context.env?.ADMIN_EMAIL || 'lashaarsiashvili@gmail.com').trim();
     const supportEmail = (context.env?.SUPPORT_EMAIL || 'support@dbuystore.com').trim();
     const recipients = [supportEmail, adminEmail].filter(Boolean);
+
+    const safeName = escapeHtml(rawName);
+    const safeEmail = escapeHtml(rawEmail);
+    const safeOrderNumber = escapeHtml(rawOrderNumber);
+    const safeSubject = escapeHtml(rawSubject || 'General Inquiry');
+    const safeMessage = escapeHtml(rawMessage);
+    const mailtoEmail = escapeHtml(encodeURIComponent(rawEmail));
+    const mailtoSubject = escapeHtml(encodeURIComponent(rawSubject || 'Your Inquiry'));
+    const headerName = stripCrlf(rawName);
+    const headerEmail = stripCrlf(rawEmail);
+    const headerSubject = stripCrlf(rawSubject || 'New Inquiry');
 
     const formattedDate = new Date().toLocaleString('en-US', {
       dateStyle: 'medium',
@@ -210,23 +259,23 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
                 <table width="100%" cellspacing="0" cellpadding="0" style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; margin-bottom: 24px; font-size: 13px;">
                   <tr>
                     <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-weight: 600; width: 35%;">Customer Name:</td>
-                    <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #0f172a; font-weight: 700;">${name}</td>
+                    <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #0f172a; font-weight: 700;">${safeName}</td>
                   </tr>
                   <tr>
                     <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-weight: 600;">Email Address:</td>
                     <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #2563eb; font-weight: 700;">
-                      <a href="mailto:${email}" style="color: #2563eb; text-decoration: none;">${email}</a>
+                      <a href="mailto:${mailtoEmail}" style="color: #2563eb; text-decoration: none;">${safeEmail}</a>
                     </td>
                   </tr>
                   <tr>
                     <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-weight: 600;">Order Number:</td>
                     <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #0f172a; font-weight: 600;">
-                      ${orderNumber ? `<span style="background-color: #eff6ff; color: #1d4ed8; padding: 2px 8px; border-radius: 6px; font-family: monospace; font-weight: 700;">#${orderNumber}</span>` : '<span style="color: #94a3b8;">None Provided</span>'}
+                      ${rawOrderNumber ? `<span style="background-color: #eff6ff; color: #1d4ed8; padding: 2px 8px; border-radius: 6px; font-family: monospace; font-weight: 700;">#${safeOrderNumber}</span>` : '<span style="color: #94a3b8;">None Provided</span>'}
                     </td>
                   </tr>
                   <tr>
                     <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #64748b; font-weight: 600;">Subject Topic:</td>
-                    <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #0f172a; font-weight: 600;">${subject || 'General Inquiry'}</td>
+                    <td style="padding: 12px 16px; border-bottom: 1px solid #e2e8f0; color: #0f172a; font-weight: 600;">${safeSubject}</td>
                   </tr>
                   <tr>
                     <td style="padding: 12px 16px; color: #64748b; font-weight: 600;">Received Time:</td>
@@ -236,12 +285,12 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
 
                 <div style="margin-bottom: 28px;">
                   <div style="font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: #475569; margin-bottom: 8px;">Customer Message:</div>
-                  <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #2563eb; border-radius: 8px; padding: 18px; font-size: 14px; color: #1e293b; line-height: 1.6; white-space: pre-wrap; word-break: break-word;">${message}</div>
+                  <div style="background-color: #f8fafc; border: 1px solid #cbd5e1; border-left: 4px solid #2563eb; border-radius: 8px; padding: 18px; font-size: 14px; color: #1e293b; line-height: 1.6; white-space: pre-wrap; word-break: break-word;">${safeMessage}</div>
                 </div>
 
                 <div style="text-align: center; margin-bottom: 8px;">
-                  <a href="mailto:${email}?subject=Re:%20[DBUY%20Support]%20${encodeURIComponent(subject || 'Your Inquiry')}" style="display: inline-block; background-color: #2563eb; color: #ffffff; font-size: 13px; font-weight: 700; text-decoration: none; padding: 12px 28px; border-radius: 10px; box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);">
-                    ✉️ Reply to ${name} (${email})
+                  <a href="mailto:${mailtoEmail}?subject=Re:%20[DBUY%20Support]%20${mailtoSubject}" style="display: inline-block; background-color: #2563eb; color: #ffffff; font-size: 13px; font-weight: 700; text-decoration: none; padding: 12px 28px; border-radius: 10px; box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);">
+                    ✉️ Reply to ${safeName} (${safeEmail})
                   </a>
                 </div>
               </td>
@@ -277,17 +326,17 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
             </tr>
             <tr>
               <td style="padding: 32px;">
-                <h1 style="margin: 0 0 12px 0; font-size: 18px; font-weight: 800; color: #0f172a;">Thank You for Reaching Out, ${name}!</h1>
+                <h1 style="margin: 0 0 12px 0; font-size: 18px; font-weight: 800; color: #0f172a;">Thank You for Reaching Out, ${safeName}!</h1>
                 <p style="margin: 0 0 16px 0; font-size: 14px; color: #334155; line-height: 1.6;">
                   We have successfully received your inquiry and forwarded it directly to our customer support team at <strong>support@dbuystore.com</strong>.
                 </p>
                 <p style="margin: 0 0 24px 0; font-size: 14px; color: #334155; line-height: 1.6;">
-                  Our team is reviewing your message and will respond to <strong>${email}</strong> within <strong>12 to 24 business hours</strong>.
+                  Our team is reviewing your message and will respond to <strong>${safeEmail}</strong> within <strong>12 to 24 business hours</strong>.
                 </p>
                 <div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 18px; margin-bottom: 24px;">
                   <div style="font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: #64748b; margin-bottom: 6px;">Your Inquiry Summary:</div>
-                  <div style="font-size: 13px; font-weight: 600; color: #0f172a; margin-bottom: 4px;">Subject: ${subject || 'General Inquiry'}</div>
-                  <div style="font-size: 13px; color: #475569; font-style: italic; line-height: 1.5; white-space: pre-wrap;">"${message}"</div>
+                  <div style="font-size: 13px; font-weight: 600; color: #0f172a; margin-bottom: 4px;">Subject: ${safeSubject}</div>
+                  <div style="font-size: 13px; color: #475569; font-style: italic; line-height: 1.5; white-space: pre-wrap;">"${safeMessage}"</div>
                 </div>
                 <p style="margin: 0; font-size: 14px; color: #334155; line-height: 1.6;">
                   Best regards,<br />
@@ -308,9 +357,9 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     try {
       await WorkerMailer.send(
         {
-          host: 'smtp.zoho.eu',
-          port: 465,
-          secure: true,
+          host: smtpHost,
+          port: smtpPort,
+          secure: smtpPort === 465,
           authType: ['login', 'plain'],
           credentials: {
             username: smtpUser,
@@ -322,10 +371,10 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
         {
           from: { name: 'DBUY Contact Form', email: smtpUser },
           to: recipients.map(r => ({ email: r })),
-          reply: { name, email },
-          subject: `[DBUY Support] ${subject || 'New Inquiry'} from ${name} (${email})`,
+          reply: { name: headerName, email: headerEmail },
+          subject: `[DBUY Support] ${headerSubject} from ${headerName} (${headerEmail})`,
           html: notificationHtml,
-          text: `Customer: ${name}\nEmail: ${email}\nOrder #: ${orderNumber || 'N/A'}\nSubject: ${subject}\n\nMessage:\n${message}`,
+          text: `Customer: ${rawName}\nEmail: ${rawEmail}\nOrder #: ${rawOrderNumber || 'N/A'}\nSubject: ${headerSubject}\n\nMessage:\n${rawMessage}`,
         }
       );
       sendMethod = 'WorkerMailer';
@@ -335,16 +384,16 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
 
       try {
         await sendSmtpsMail({
-          host: 'smtp.zoho.eu',
-          port: 465,
+          host: smtpHost,
+          port: smtpPort,
           user: smtpUser,
           pass: smtpPass,
           from: `"DBUY Contact Form" <${smtpUser}>`,
           to: recipients,
-          replyTo: `${name} <${email}>`,
-          subject: `[DBUY Support] ${subject || 'New Inquiry'} from ${name} (${email})`,
+          replyTo: `${headerName} <${headerEmail}>`,
+          subject: `[DBUY Support] ${headerSubject} from ${headerName} (${headerEmail})`,
           html: notificationHtml,
-          text: `Customer: ${name}\nEmail: ${email}\nOrder #: ${orderNumber || 'N/A'}\nSubject: ${subject}\n\nMessage:\n${message}`,
+          text: `Customer: ${rawName}\nEmail: ${rawEmail}\nOrder #: ${rawOrderNumber || 'N/A'}\nSubject: ${headerSubject}\n\nMessage:\n${rawMessage}`,
         });
         sendMethod = 'DirectSocketFallback';
         lastSendErr = null;
@@ -356,7 +405,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     if (!sendMethod) {
       console.error('[Cloudflare Pages Function] All dispatch attempts failed:', lastSendErr);
       return new Response(
-        JSON.stringify({ success: false, error: lastSendErr?.message || 'Failed to dispatch email to support@dbuystore.com' }),
+        JSON.stringify({ success: false, error: 'Failed to dispatch email to support@dbuystore.com' }),
         { status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
       );
     }
@@ -365,18 +414,18 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     try {
       WorkerMailer.send(
         {
-          host: 'smtp.zoho.eu',
-          port: 465,
-          secure: true,
+          host: smtpHost,
+          port: smtpPort,
+          secure: smtpPort === 465,
           authType: ['login', 'plain'],
           credentials: { username: smtpUser, password: smtpPass },
         },
         {
           from: { name: 'DBUY Customer Care', email: smtpUser },
-          to: [{ name, email }],
-          subject: `Message Received - DBUY Customer Care [${subject || 'Inquiry'}]`,
+          to: [{ name: headerName, email: headerEmail }],
+          subject: `Message Received - DBUY Customer Care [${headerSubject}]`,
           html: customerAckHtml,
-          text: `Hello ${name},\n\nWe received your message regarding "${subject || 'Inquiry'}". Our team will respond shortly.\n\nBest regards,\nDBUY Support Team`,
+          text: `Hello ${rawName},\n\nWe received your message regarding "${headerSubject}". Our team will respond shortly.\n\nBest regards,\nDBUY Support Team`,
         }
       ).catch(() => {});
     } catch {}
@@ -392,7 +441,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
   } catch (err: any) {
     console.error('[Cloudflare Pages Function] Contact Error:', err);
     return new Response(
-      JSON.stringify({ success: false, error: err?.message || 'Failed to dispatch email' }),
+      JSON.stringify({ success: false, error: 'Failed to dispatch email' }),
       { status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
     );
   }

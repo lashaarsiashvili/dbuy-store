@@ -1,3 +1,5 @@
+import { verifyAdminRequestDetailed, getOrderCorsHeaders } from '../_helpers/ordersDb';
+
 export interface EventContext<Env = any> {
   request: Request;
   env: Env;
@@ -10,16 +12,17 @@ export type PagesFunction<Env = any> = (context: EventContext<Env>) => Promise<R
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Slug, x-admin-key',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Slug, x-admin-key, X-Requested-With',
   'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
 };
 
-function jsonResponse(data: any, status = 200) {
+function jsonResponse(data: any, status = 200, extraHeaders: Record<string, string> = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json',
       ...CORS_HEADERS,
+      ...extraHeaders,
     },
   });
 }
@@ -100,9 +103,11 @@ function formatMonthYearNow(): string {
 
 export const onRequest: PagesFunction<any> = async (context) => {
   const { request, env } = context;
+  const authCorsHeaders = getOrderCorsHeaders(request);
 
   if (request.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: CORS_HEADERS });
+    const origin = request.headers.get('Origin');
+    return new Response(null, { status: 204, headers: origin ? authCorsHeaders : CORS_HEADERS });
   }
 
   if (!env || !env.DB || typeof env.DB.prepare !== 'function') {
@@ -186,8 +191,17 @@ export const onRequest: PagesFunction<any> = async (context) => {
         return jsonResponse({ success: false, error: 'productId is required' }, 400);
       }
 
-      // Batch import of extracted HTML reviews (capped at 10)
+      // Batch import of extracted HTML reviews (capped at 10) — Admin Only
       if (Array.isArray(body.reviews)) {
+        const auth = await verifyAdminRequestDetailed(request, env);
+        if (!auth.authorized) {
+          return jsonResponse(
+            { success: false, error: auth.reason || 'Unauthorized: Admin access required' },
+            auth.status,
+            authCorsHeaders
+          );
+        }
+
         const items = body.reviews.slice(0, 10);
         let insertedCount = 0;
 
@@ -233,7 +247,7 @@ export const onRequest: PagesFunction<any> = async (context) => {
           reviews,
           totalCount,
           averageRating,
-        });
+        }, 200, authCorsHeaders);
       }
 
       // Single customer review submission
@@ -291,8 +305,17 @@ export const onRequest: PagesFunction<any> = async (context) => {
       });
     }
 
-    // 3. DELETE /api/reviews?id=...
+    // 3. DELETE /api/reviews?id=... (Admin Only)
     if (request.method === 'DELETE') {
+      const auth = await verifyAdminRequestDetailed(request, env);
+      if (!auth.authorized) {
+        return jsonResponse(
+          { success: false, error: auth.reason || 'Unauthorized: Admin access required' },
+          auth.status,
+          authCorsHeaders
+        );
+      }
+
       let reviewId = (url.searchParams.get('id') || '').trim();
       if (!reviewId) {
         const body: any = await request.json().catch(() => ({}));
@@ -300,12 +323,12 @@ export const onRequest: PagesFunction<any> = async (context) => {
       }
 
       if (!reviewId) {
-        return jsonResponse({ success: false, error: 'Review id is required' }, 400);
+        return jsonResponse({ success: false, error: 'Review id is required' }, 400, authCorsHeaders);
       }
 
       await env.DB.prepare('DELETE FROM product_reviews WHERE id = ?').bind(reviewId).run();
 
-      return jsonResponse({ success: true, deletedId: reviewId });
+      return jsonResponse({ success: true, deletedId: reviewId }, 200, authCorsHeaders);
     }
 
     return jsonResponse({ success: false, error: 'Method not allowed' }, 405);

@@ -286,6 +286,7 @@ export function injectProductOpenGraphResponse(
     <meta property="og:url" content="${escapeHtml(canonicalUrl)}" id="og-url" />
     ${ogImageTags}
     ${primaryImage ? `<meta property="og:image:secure_url" content="${escapeHtml(primaryImage)}" id="og-image-secure" />` : ''}
+    ${primaryImage ? `<meta property="og:image:alt" content="${escapeHtml(displayName)}" id="og-image-alt" />` : ''}
     <meta property="product:price:currency" content="USD" id="og-price-currency" />
     ${product.price && product.price > 0 ? `<meta property="product:price:amount" content="${Number(product.price).toFixed(2)}" id="og-price-amount" />` : ''}
     <meta name="twitter:card" content="${primaryImage ? 'summary_large_image' : 'summary'}" />
@@ -392,8 +393,12 @@ export function injectNonProductPageSeoResponse(response: Response, requestUrl: 
       jsonLd = {
         '@context': 'https://schema.org',
         '@type': 'WebSite',
+        '@id': `${CANONICAL_ORIGIN}/#website`,
         name: 'DBUY Store',
         url: canonicalUrl,
+        publisher: {
+          '@id': `${CANONICAL_ORIGIN}/#store`,
+        },
       };
     }
   } else if (lower.startsWith('category/') || lower.startsWith('categories/') || lower === 'category' || lower === 'categories') {
@@ -478,10 +483,15 @@ export function injectNonProductPageSeoResponse(response: Response, requestUrl: 
     <meta property="og:url" content="${escapeHtml(canonicalUrl)}" id="og-url" />
     <meta property="og:image" content="${CANONICAL_ORIGIN}/icon.png" id="og-image" />
     <meta property="og:image:secure_url" content="${CANONICAL_ORIGIN}/icon.png" id="og-image-secure" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="512" id="og-image-width" />
+    <meta property="og:image:height" content="512" id="og-image-height" />
+    <meta property="og:image:alt" content="${escapeHtml(title)}" id="og-image-alt" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="${escapeHtml(title)}" id="twitter-title" />
     <meta name="twitter:description" content="${escapeHtml(description)}" id="twitter-description" />
     <meta name="twitter:image" content="${CANONICAL_ORIGIN}/icon.png" id="twitter-image" />
+    <meta name="twitter:image:alt" content="${escapeHtml(title)}" id="twitter-image-alt" />
     ${jsonLd ? `<script type="application/ld+json" id="seo-jsonld">${serializeJsonLd(jsonLd)}</script>` : ''}
   `;
 

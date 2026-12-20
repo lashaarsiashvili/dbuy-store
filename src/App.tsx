@@ -166,7 +166,9 @@ const MainLayout: React.FC = () => {
     let canonicalUrl = `${CANONICAL_ORIGIN}/`;
     let robots = 'index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1';
     let ogType: 'website' | 'product' = 'website';
-    let ogImage: string | null = `${CANONICAL_ORIGIN}/og-image.png`;
+    let ogImage: string | null = `${CANONICAL_ORIGIN}/icon.png`;
+    let ogImageAlt = 'DBUY Store';
+    let ogPriceAmount: string | null = null;
     let schemaData: Record<string, any> | null = null;
 
     const updateMeta = (attr: 'name' | 'property', value: string, content: string) => {
@@ -233,6 +235,9 @@ const MainLayout: React.FC = () => {
         const rawImages = [prod.image, ...parseImages(prod.images)].filter(Boolean);
         const resolvedImg = rawImages.map((img) => toAbsoluteImageUrl(img)).find(Boolean) || '';
         ogImage = resolvedImg || null;
+        ogImageAlt = isKa ? (prod.titleKa || prod.title) : (prod.titleEn || prod.title);
+        const numPrice = Number(prod.price);
+        ogPriceAmount = Number.isFinite(numPrice) && numPrice > 0 ? numPrice.toFixed(2) : null;
 
         let localReviews: Array<{
           authorName: string;
@@ -312,6 +317,9 @@ const MainLayout: React.FC = () => {
         '@id': `${CANONICAL_ORIGIN}/#website`,
         name: 'DBUY Store',
         url: `${CANONICAL_ORIGIN}/`,
+        publisher: {
+          '@id': `${CANONICAL_ORIGIN}/#store`,
+        },
         potentialAction: {
           '@type': 'SearchAction',
           target: `${CANONICAL_ORIGIN}/category/all?q={search_term_string}`,
@@ -355,16 +363,30 @@ const MainLayout: React.FC = () => {
     updateMeta('property', 'og:type', ogType);
     updateMeta('property', 'og:site_name', 'DBUY Store');
 
-    updateMeta('name', 'twitter:card', 'summary_large_image');
+    updateMeta('name', 'twitter:card', ogImage ? 'summary_large_image' : 'summary');
     updateMeta('name', 'twitter:title', title);
     updateMeta('name', 'twitter:description', description);
 
     if (ogImage) {
       updateMeta('property', 'og:image', ogImage);
+      updateMeta('property', 'og:image:secure_url', ogImage);
+      updateMeta('property', 'og:image:alt', ogImageAlt);
       updateMeta('name', 'twitter:image', ogImage);
+      updateMeta('name', 'twitter:image:alt', ogImageAlt);
     } else {
       removeMeta('property', 'og:image');
+      removeMeta('property', 'og:image:secure_url');
+      removeMeta('property', 'og:image:alt');
       removeMeta('name', 'twitter:image');
+      removeMeta('name', 'twitter:image:alt');
+    }
+
+    if (ogType === 'product' && ogPriceAmount) {
+      updateMeta('property', 'product:price:currency', 'USD');
+      updateMeta('property', 'product:price:amount', ogPriceAmount);
+    } else {
+      removeMeta('property', 'product:price:amount');
+      removeMeta('property', 'product:price:currency');
     }
 
     updateJsonLd(schemaData);

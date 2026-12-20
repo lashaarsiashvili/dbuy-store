@@ -4,6 +4,8 @@
  * Implements slug normalization, null checks, 404 handling, and batch operations.
  */
 
+import { verifyAdminRequestDetailed, getOrderCorsHeaders } from '../../_helpers/ordersDb';
+
 export interface Env {
   DB: {
     prepare(query: string): {
@@ -20,7 +22,7 @@ export interface Env {
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Slug, x-admin-key, X-Requested-With',
   'Content-Type': 'application/json',
   'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
   'Pragma': 'no-cache',
@@ -45,9 +47,11 @@ export const onRequest = async (context: {
   params: Record<string, string | string[]>;
 }): Promise<Response> => {
   const { request, env, params } = context;
+  const authCorsHeaders = { ...getOrderCorsHeaders(request), 'Content-Type': 'application/json' };
 
   if (request.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: CORS_HEADERS });
+    const origin = request.headers.get('Origin');
+    return new Response(null, { status: 204, headers: origin ? authCorsHeaders : CORS_HEADERS });
   }
 
   if (request.method !== 'GET' && request.method !== 'DELETE') {
@@ -85,6 +89,14 @@ export const onRequest = async (context: {
   const normalizedSlug = normalizeSlug(decodedId);
 
   if (request.method === 'DELETE') {
+    const auth = await verifyAdminRequestDetailed(request, env);
+    if (!auth.authorized) {
+      return new Response(
+        JSON.stringify({ success: false, error: auth.reason || 'Unauthorized: Admin access required' }),
+        { status: auth.status, headers: authCorsHeaders }
+      );
+    }
+
     try {
       const res = await env.DB.prepare(
         "DELETE FROM products WHERE id = ? OR slug = ?"
@@ -94,13 +106,13 @@ export const onRequest = async (context: {
 
       return new Response(
         JSON.stringify({ success: true, deleted: decodedId, result: res }),
-        { status: 200, headers: CORS_HEADERS }
+        { status: 200, headers: authCorsHeaders }
       );
     } catch (err: any) {
       console.error('[Cloudflare D1 /api/product DELETE] Query error:', err);
       return new Response(
         JSON.stringify({ success: false, error: err?.message || 'Database deletion error' }),
-        { status: 500, headers: CORS_HEADERS }
+        { status: 500, headers: authCorsHeaders }
       );
     }
   }

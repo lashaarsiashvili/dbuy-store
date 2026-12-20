@@ -1,3 +1,5 @@
+import { verifyAdminRequestDetailed, getOrderCorsHeaders } from '../../_helpers/ordersDb';
+
 const POSTHOG_PROJECT_ID = '661027';
 const POSTHOG_PROJECT_TOKEN = 'phc_xBZDpwYNkS5gaEPe5EAT3wcBSyeSryw9wYY3qnEsMErJ';
 const POSTHOG_API_HOST = 'https://us.posthog.com';
@@ -651,15 +653,24 @@ function setBoundedCache(key: string, payload: any) {
 
 export const onRequest: PagesFunction<any> = async (context) => {
   const { env, request } = context;
+  const corsHeaders = getOrderCorsHeaders(request);
 
   if (request.method === 'OPTIONS') {
-    return new Response(null, {
-      headers: {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, OPTIONS',
-        'Access-Control-Allow-Headers': 'X-Admin-Slug, x-admin-slug, Content-Type',
-      },
-    });
+    return new Response(null, { status: 204, headers: corsHeaders });
+  }
+
+  const auth = await verifyAdminRequestDetailed(request, env);
+  if (!auth.authorized) {
+    return new Response(
+      JSON.stringify({ success: false, error: auth.reason || 'Unauthorized: Admin access required' }),
+      {
+        status: auth.status,
+        headers: {
+          ...corsHeaders,
+          'Content-Type': 'application/json',
+        },
+      }
+    );
   }
 
   const url = new URL(request.url);
@@ -680,8 +691,8 @@ export const onRequest: PagesFunction<any> = async (context) => {
     if (cached && Date.now() < cached.expiresAt) {
       return new Response(JSON.stringify(cached.payload), {
         headers: {
+          ...corsHeaders,
           'Content-Type': 'application/json',
-          'Access-Control-Allow-Origin': '*',
           'Cache-Control': 'private, max-age=60',
           'X-Analytics-Cache': 'HIT',
         },
@@ -1228,20 +1239,20 @@ export const onRequest: PagesFunction<any> = async (context) => {
 
     return new Response(JSON.stringify(responsePayload), {
       headers: {
+        ...corsHeaders,
         'Content-Type': 'application/json',
-        'Access-Control-Allow-Origin': '*',
         'Cache-Control': bypassCache ? 'no-store' : 'private, max-age=60',
         'X-Analytics-Cache': bypassCache ? 'BYPASS' : 'MISS',
       },
     });
   } catch (err: any) {
     return new Response(
-      JSON.stringify({ success: false, error: err?.message || 'Analytics error' }),
+      JSON.stringify({ success: false, error: 'Analytics error' }),
       {
         status: 500,
         headers: {
+          ...corsHeaders,
           'Content-Type': 'application/json',
-          'Access-Control-Allow-Origin': '*',
         },
       }
     );

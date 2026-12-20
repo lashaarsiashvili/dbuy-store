@@ -13,12 +13,22 @@ export interface ZohoSmtpEnv {
   // Optional legacy env aliases (still strictly from env, never hardcoded)
   SMTP_HOST?: string;
   SMTP_PORT?: string | number;
+  ZOHO_EMAIL?: string;
   ZOHO_USER?: string;
   ZOHO_PASSWORD?: string;
   ZOHO_APP_PASSWORD?: string;
   SMTP_USER?: string;
   SMTP_PASS?: string;
   SMTP_FROM_NAME?: string;
+}
+
+export function escapeHtml(value: unknown): string {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 export interface SendZohoEmailParams {
@@ -158,7 +168,9 @@ export function resolveZohoSmtpConfig(env: ZohoSmtpEnv | undefined) {
   const host = String(env?.ZOHO_SMTP_HOST || env?.SMTP_HOST || 'smtp.zoho.com').trim();
   const portRaw = Number(env?.ZOHO_SMTP_PORT || env?.SMTP_PORT || 465);
   const port = Number.isFinite(portRaw) && portRaw > 0 ? portRaw : 465;
-  const user = String(env?.ZOHO_SMTP_USER || env?.ZOHO_USER || env?.SMTP_USER || '').trim();
+  const user = String(
+    env?.ZOHO_SMTP_USER || env?.ZOHO_EMAIL || env?.ZOHO_USER || env?.SMTP_USER || ''
+  ).trim();
   const pass = String(
     env?.ZOHO_SMTP_PASS || env?.ZOHO_PASSWORD || env?.ZOHO_APP_PASSWORD || env?.SMTP_PASS || ''
   ).trim();
@@ -166,7 +178,7 @@ export function resolveZohoSmtpConfig(env: ZohoSmtpEnv | undefined) {
 
   if (!user || !pass) {
     throw new Error(
-      'Zoho SMTP credentials are not configured. Set ZOHO_SMTP_USER and ZOHO_SMTP_PASS in Cloudflare environment variables.'
+      'Zoho SMTP credentials are not configured. Set ZOHO_SMTP_USER (or ZOHO_EMAIL) and ZOHO_PASSWORD in Cloudflare environment variables.'
     );
   }
 

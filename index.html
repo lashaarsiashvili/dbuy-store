@@ -49,9 +49,10 @@
     <meta property="og:description" content="Shop curated electronics, gaming gear, smart home devices, studio audio, and wellness essentials at DBUY Store with tracked worldwide shipping." id="og-description" />
     <meta property="og:image" content="https://www.dbuystore.com/icon.png" id="og-image" />
     <meta property="og:image:secure_url" content="https://www.dbuystore.com/icon.png" id="og-image-secure" />
+    <meta property="og:image:type" content="image/png" />
     <meta property="og:image:alt" content="DBUY Store" id="og-image-alt" />
-    <meta property="og:image:width" content="1200" id="og-image-width" />
-    <meta property="og:image:height" content="630" id="og-image-height" />
+    <meta property="og:image:width" content="512" id="og-image-width" />
+    <meta property="og:image:height" content="512" id="og-image-height" />
     <meta property="og:url" content="https://www.dbuystore.com/" id="og-url" />
     <meta property="product:price:currency" content="USD" id="og-price-currency" />
     <meta property="product:price:amount" content="" id="og-price-amount" />
@@ -137,6 +138,13 @@
               var twImg = document.getElementById('twitter-image') || document.querySelector('meta[name="twitter:image"]');
               if (twImg) twImg.setAttribute('content', fullImg);
             }
+            if (data.imageAlt || data.title) {
+              var altText = data.imageAlt || data.title;
+              var ogImgAlt = document.getElementById('og-image-alt') || document.querySelector('meta[property="og:image:alt"]');
+              if (ogImgAlt) ogImgAlt.setAttribute('content', altText);
+              var twImgAlt = document.getElementById('twitter-image-alt') || document.querySelector('meta[name="twitter:image:alt"]');
+              if (twImgAlt) twImgAlt.setAttribute('content', altText);
+            }
             if (data.url) {
               var ogUrl = document.getElementById('og-url') || document.querySelector('meta[property="og:url"]');
               if (ogUrl) ogUrl.setAttribute('content', data.url);
@@ -198,18 +206,7 @@
       })();
     </script>
     
-    <!-- Structured Data (JSON-LD Organization Schema for Googlebot) -->
-    <script type="application/ld+json">
-    {
-      "@context": "https://schema.org",
-      "@type": "Organization",
-      "name": "DBUY Store",
-      "url": "https://www.dbuystore.com",
-      "logo": "https://www.dbuystore.com/icon.png"
-    }
-    </script>
-
-    <!-- Business Legitimacy & Security Schema.org Markup (JSON-LD) -->
+    <!-- Structured Data (Unified OnlineStore / Organization JSON-LD Schema for Search Engines) -->
     <script type="application/ld+json">
     {
       "@context": "https://schema.org",
@@ -218,7 +215,7 @@
       "name": "DBUY Store",
       "url": "https://www.dbuystore.com",
       "logo": "https://www.dbuystore.com/icon.png",
-      "description": "DBUY Store is an online-only global storefront offering consumer electronics, smart hydration, gaming gear, and lifestyle essentials with tracked worldwide delivery, a 7-day replacement guarantee for damaged or incorrect items, and 256-bit SSL secure checkout.",
+      "description": "DBUY Store is an online-only global storefront offering consumer electronics, smart hydration, gaming gear, and lifestyle essentials with tracked worldwide shipping, a 7-day replacement guarantee for damaged or incorrect items, and 256-bit SSL secure checkout.",
       "telephone": "+1-302-609-5594",
       "email": "support@dbuystore.com",
       "priceRange": "$$",
@@ -228,18 +225,30 @@
         "contactType": "customer support",
         "email": "support@dbuystore.com",
         "areaServed": "Worldwide",
-        "availableLanguage": ["English", "Georgian"]
+        "availableLanguage": ["English", "Georgian"],
+        "hoursAvailable": {
+          "@type": "OpeningHoursSpecification",
+          "dayOfWeek": [
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+            "Sunday"
+          ],
+          "opens": "00:00",
+          "closes": "23:59"
+        }
       },
       "paymentAccepted": "Credit Card, PayPal, Apple Pay, Google Pay",
       "hasMerchantReturnPolicy": {
         "@type": "MerchantReturnPolicy",
-        "applicableCountry": "Worldwide",
         "returnPolicyCategory": "https://schema.org/MerchantReturnFiniteReturnPeriod",
         "merchantReturnDays": 7,
         "returnMethod": "https://schema.org/ReturnByMail",
         "returnFees": "https://schema.org/FreeReturn"
-      },
-      "iso6523": "0088:dbuystore"
+      }
     }
     </script>
     <title>DBUY Store – Curated Tech, Gaming, Audio & Everyday Essentials</title>

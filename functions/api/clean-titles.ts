@@ -1,3 +1,5 @@
+import { verifyAdminRequestDetailed, getOrderCorsHeaders } from '../_helpers/ordersDb';
+
 export interface EventContext<Env = any> {
   request: Request;
   env: Env;
@@ -7,35 +9,42 @@ export interface EventContext<Env = any> {
 
 export type PagesFunction<Env = any> = (context: EventContext<Env>) => Promise<Response> | Response;
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Slug, x-admin-key',
-  'Cache-Control': 'no-store, no-cache, must-revalidate',
-};
-
-function jsonResponse(data: any, status = 200) {
+function jsonResponse(data: any, status = 200, corsHeaders: Record<string, string> = {}) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json',
-      ...CORS_HEADERS,
+      ...corsHeaders,
     },
   });
 }
 
 export const onRequest: PagesFunction<any> = async (context) => {
   const { request, env } = context;
+  const corsHeaders = getOrderCorsHeaders(request);
 
   if (request.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: CORS_HEADERS });
+    return new Response(null, { status: 204, headers: corsHeaders });
+  }
+
+  if (request.method !== 'GET' && request.method !== 'POST') {
+    return jsonResponse({ success: false, error: 'Method Not Allowed' }, 405, corsHeaders);
+  }
+
+  const auth = await verifyAdminRequestDetailed(request, env);
+  if (!auth.authorized) {
+    return jsonResponse(
+      { success: false, error: auth.reason || 'Unauthorized: Admin access required' },
+      auth.status,
+      corsHeaders
+    );
   }
 
   if (!env || !env.DB || typeof env.DB.prepare !== 'function') {
     return jsonResponse({
       success: false,
       error: 'Cloudflare D1 database connection unavailable',
-    }, 500);
+    }, 500, corsHeaders);
   }
 
   try {
@@ -47,7 +56,17 @@ export const onRequest: PagesFunction<any> = async (context) => {
 
     const affectedRows = Array.isArray(checkRes?.results) ? checkRes.results : [];
 
-    // 2. Execute safe, targeted SQL update using TRIM(REPLACE(...)) ONLY on affected products
+    // GET is strictly read-only — never mutate D1 on GET
+    if (request.method === 'GET') {
+      return jsonResponse({
+        success: true,
+        readOnly: true,
+        affectedCount: affectedRows.length,
+        affectedProductIds: affectedRows.map((r: any) => r.id),
+      }, 200, corsHeaders);
+    }
+
+    // 2. POST only: Execute safe, targeted SQL update using TRIM(REPLACE(...)) ONLY on affected products
     const updateResult = await env.DB.prepare(`
       UPDATE products
       SET 
@@ -96,11 +115,11 @@ export const onRequest: PagesFunction<any> = async (context) => {
       previouslyAffectedCount: affectedRows.length,
       affectedProductIds: affectedRows.map((r: any) => r.id),
       meta: updateResult?.meta || null,
-    });
+    }, 200, corsHeaders);
   } catch (err: any) {
     return jsonResponse({
       success: false,
-      error: err?.message || 'Error executing D1 title cleanup',
-    }, 500);
+      error: 'Error executing D1 title cleanup',
+    }, 500, corsHeaders);
   }
 };

@@ -468,7 +468,7 @@ export const QuickViewModal: React.FC = () => {
                     >
                       <CachedImage
                         src={imgUrl}
-                        alt={`Thumbnail ${idx + 1}`}
+                        alt={`${displayTitle} - photo ${idx + 1}`}
                         referrerPolicy="no-referrer"
                         className="w-full h-full object-contain p-1"
                       />
@@ -853,7 +853,7 @@ export const QuickViewModal: React.FC = () => {
                 >
                   <CachedImage
                     src={imgUrl}
-                    alt=""
+                    alt={`${displayTitle} - thumbnail ${idx + 1}`}
                     className="w-full h-full object-contain p-1"
                   />
                 </button>

@@ -833,7 +833,7 @@ export const ProductDetailPage: React.FC = () => {
                     <div className="relative w-full h-full bg-slate-950 flex items-center justify-center">
                       <CachedImage
                         src={item.thumbUrl || cleanMainImg}
-                        alt="Video Thumbnail"
+                        alt={`${displayTitle} - video thumbnail`}
                         className="w-full h-full object-cover opacity-60"
                       />
                       <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
@@ -1442,7 +1442,7 @@ export const ProductDetailPage: React.FC = () => {
                 >
                   <CachedImage
                     src={item.type === 'video' ? (item.thumbUrl || cleanMainImg) : item.url}
-                    alt=""
+                    alt={`${displayTitle} - thumbnail ${idx + 1}`}
                     className="w-full h-full object-contain p-1"
                   />
                   {item.type === 'video' && (

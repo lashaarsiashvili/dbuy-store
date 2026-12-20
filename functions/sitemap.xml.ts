@@ -21,7 +21,15 @@ function isProductActive(p: any): boolean {
   if (status === 'draft' || status === 'inactive' || status === 'archived' || status === 'deleted' || status === 'hidden') {
     return false;
   }
-  if (p.is_active === 0 || p.is_active === false || p.isActive === false) {
+  if (
+    p.is_active === 0 ||
+    p.is_active === false ||
+    p.isActive === false ||
+    p.is_published === 0 ||
+    p.is_published === false ||
+    p.published === 0 ||
+    p.published === false
+  ) {
     return false;
   }
   return true;

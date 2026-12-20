@@ -1,3 +1,5 @@
+import { verifyAdminRequestDetailed, getOrderCorsHeaders } from '../_helpers/ordersDb';
+
 export interface EventContext<Env = any> {
   request: Request;
   env: Env;
@@ -10,17 +12,23 @@ export type PagesFunction<Env = any> = (context: EventContext<Env>) => Promise<R
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Slug, x-admin-key',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Slug, x-admin-key, X-Requested-With',
   'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=60',
 };
 
-function jsonResponse(data: any, status = 200, isGet = false) {
+function jsonResponse(
+  data: any,
+  status = 200,
+  isGet = false,
+  extraHeaders: Record<string, string> = {}
+) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json',
       'Access-Control-Allow-Origin': '*',
       'Cache-Control': isGet ? 'public, s-maxage=300, stale-while-revalidate=60' : 'no-store, no-cache, must-revalidate',
+      ...extraHeaders,
     },
   });
 }
@@ -70,62 +78,13 @@ function stripAlibabaSuffix(title: string): string {
     .trim();
 }
 
-let hasCleanedAlibabaTitles = false;
-async function cleanAlibabaTitlesInD1(db: any) {
-  if (hasCleanedAlibabaTitles) return;
-  try {
-    await db.prepare(`
-      UPDATE products
-      SET 
-        title = TRIM(
-          REPLACE(
-            REPLACE(
-              REPLACE(
-                REPLACE(
-                  REPLACE(title, ' - Buy Product on Alibaba.com (Copy)', ''),
-                  ' - Buy Product on Alibaba.com', ''
-                ),
-                ' - Buy product on Alibaba.com', ''
-              ),
-              'Buy Product on Alibaba.com', ''
-            ),
-            'Buy product on Alibaba.com', ''
-          ),
-          ' -|–—	'
-        ),
-        name = CASE 
-          WHEN name LIKE '%Alibaba.com%' THEN 
-            TRIM(
-              REPLACE(
-                REPLACE(
-                  REPLACE(
-                    REPLACE(
-                      REPLACE(name, ' - Buy Product on Alibaba.com (Copy)', ''),
-                      ' - Buy Product on Alibaba.com', ''
-                    ),
-                    ' - Buy product on Alibaba.com', ''
-                  ),
-                  'Buy Product on Alibaba.com', ''
-                ),
-                'Buy product on Alibaba.com', ''
-              ),
-              ' -|–—	'
-            )
-          ELSE name 
-        END
-      WHERE title LIKE '%Alibaba.com%' OR name LIKE '%Alibaba.com%';
-    `).run();
-    hasCleanedAlibabaTitles = true;
-  } catch (e) {
-    // Non-blocking cleanup
-  }
-}
-
 export const onRequest: PagesFunction<any> = async (context) => {
   const { request, env } = context;
+  const authCorsHeaders = getOrderCorsHeaders(request);
 
   if (request.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: CORS_HEADERS });
+    const origin = request.headers.get('Origin');
+    return new Response(null, { status: 204, headers: origin ? authCorsHeaders : CORS_HEADERS });
   }
 
   if (!env || !env.DB || typeof env.DB.prepare !== 'function') {
@@ -135,11 +94,6 @@ export const onRequest: PagesFunction<any> = async (context) => {
       products: [],
     }, 500, false);
   }
-
-  // Ensure safe performance indexes exist
-  await ensureIndexes(env.DB);
-  // Ensure titles in D1 are cleaned of Alibaba trailing suffixes safely
-  await cleanAlibabaTitlesInD1(env.DB);
 
   try {
     // 1. GET: Fetch products safely with optional limit/pagination and restored real view counts
@@ -477,11 +431,23 @@ export const onRequest: PagesFunction<any> = async (context) => {
       }, 200, true);
     }
 
-    // 2. POST / PUT: Add or Update a product safely without data destruction
+    // 2. POST / PUT: Add or Update a product safely without data destruction (Admin Only)
     if (request.method === 'POST' || request.method === 'PUT') {
+      const auth = await verifyAdminRequestDetailed(request, env);
+      if (!auth.authorized) {
+        return jsonResponse(
+          { success: false, error: auth.reason || 'Unauthorized: Admin access required' },
+          auth.status,
+          false,
+          authCorsHeaders
+        );
+      }
+
+      await ensureIndexes(env.DB);
+
       const body = await request.json<any>().catch(() => null);
       if (!body) {
-        return jsonResponse({ success: false, error: 'Invalid JSON payload' }, 400);
+        return jsonResponse({ success: false, error: 'Invalid JSON payload' }, 400, false, authCorsHeaders);
       }
 
       const rawList = Array.isArray(body) ? body : (body.products || [body]);
@@ -768,11 +734,21 @@ export const onRequest: PagesFunction<any> = async (context) => {
         product: savedProducts[0],
         products: savedProducts,
         count: savedProducts.length,
-      }, request.method === 'POST' ? 201 : 200);
+      }, request.method === 'POST' ? 201 : 200, false, authCorsHeaders);
     }
 
-    // 3. DELETE: Remove single product by ID safely
+    // 3. DELETE: Remove single product by ID safely (Admin Only)
     if (request.method === 'DELETE') {
+      const auth = await verifyAdminRequestDetailed(request, env);
+      if (!auth.authorized) {
+        return jsonResponse(
+          { success: false, error: auth.reason || 'Unauthorized: Admin access required' },
+          auth.status,
+          false,
+          authCorsHeaders
+        );
+      }
+
       const url = new URL(request.url);
       let id = url.searchParams.get('id') || url.searchParams.get('productId') || '';
 
@@ -782,11 +758,11 @@ export const onRequest: PagesFunction<any> = async (context) => {
       }
 
       if (!id) {
-        return jsonResponse({ success: false, error: 'Product ID is required for deletion' }, 400);
+        return jsonResponse({ success: false, error: 'Product ID is required for deletion' }, 400, false, authCorsHeaders);
       }
 
       await env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id).run();
-      return jsonResponse({ success: true, deletedId: id });
+      return jsonResponse({ success: true, deletedId: id }, 200, false, authCorsHeaders);
     }
 
     return jsonResponse({ success: false, error: `Method ${request.method} Not Allowed` }, 405);
@@ -795,7 +771,6 @@ export const onRequest: PagesFunction<any> = async (context) => {
     return jsonResponse({
       success: false,
       error: err?.message || 'Database operation error',
-      stack: err?.stack,
     }, 500);
   }
 };

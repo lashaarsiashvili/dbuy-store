@@ -1171,7 +1171,7 @@
     "host": "smtp.zoho.eu",
     "port": 465,
     "user": "support@dbuystore.com",
-    "pass": "cjmwVviQbiaq",
+    "pass": "",
     "verified": true,
     "lastVerifiedAt": "2026-09-08T21:08:44.618Z"
   }

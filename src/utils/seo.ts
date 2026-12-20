@@ -296,6 +296,32 @@ export function buildProductJsonLd(
   }
 
   if (hasValidPrice) {
+    const shippingDetails: Record<string, any> = {
+      '@type': 'OfferShippingDetails',
+      deliveryTime: {
+        '@type': 'ShippingDeliveryTime',
+        handlingTime: {
+          '@type': 'QuantitativeValue',
+          minValue: 1,
+          maxValue: 3,
+          unitCode: 'DAY',
+        },
+        transitTime: {
+          '@type': 'QuantitativeValue',
+          minValue: 7,
+          maxValue: 15,
+          unitCode: 'DAY',
+        },
+      },
+    };
+    if (priceNum > 50) {
+      shippingDetails.shippingRate = {
+        '@type': 'MonetaryAmount',
+        value: '0.00',
+        currency: 'USD',
+      };
+    }
+
     schema.offers = {
       '@type': 'Offer',
       url: canonicalUrl,
@@ -305,8 +331,10 @@ export function buildProductJsonLd(
       availability: inStock ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
       seller: {
         '@type': 'Organization',
+        '@id': `${CANONICAL_ORIGIN}/#store`,
         name: 'DBUY Store',
       },
+      shippingDetails,
     };
   }
 

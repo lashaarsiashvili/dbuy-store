@@ -6,8 +6,11 @@ Allow: /apple-touch-icon.png
 Allow: /favicon.svg
 Disallow: /api/
 Disallow: /admin
+Disallow: /administrator
 Disallow: /checkout
 Disallow: /my-orders
 Disallow: /auth/
+Disallow: /portal/
+Disallow: /campaigns
 
 Sitemap: https://www.dbuystore.com/sitemap.xml

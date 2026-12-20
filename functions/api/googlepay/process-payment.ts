@@ -4,10 +4,17 @@
 // @ts-ignore
 import { connect } from 'cloudflare:sockets';
 import { WorkerMailer } from 'worker-mailer';
+import { escapeHtml } from '../../_helpers/zohoMailer';
 
 interface Env {
+  ZOHO_EMAIL?: string;
   ZOHO_USER?: string;
+  ZOHO_SMTP_USER?: string;
   ZOHO_PASSWORD?: string;
+  ZOHO_SMTP_PASS?: string;
+  ZOHO_APP_PASSWORD?: string;
+  ZOHO_SMTP_HOST?: string;
+  ZOHO_SMTP_PORT?: string | number;
   ADMIN_EMAIL?: string;
   SUPPORT_EMAIL?: string;
 }
@@ -107,8 +114,37 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     };
 
     const formattedAmount = Number(amount || 0).toFixed(2);
-    const smtpUser = env?.ZOHO_USER || 'support@dbuystore.com';
-    const smtpPass = env?.ZOHO_PASSWORD || 'Lashalasha1@';
+    const smtpHost = (env?.ZOHO_SMTP_HOST || 'smtp.zoho.eu').trim();
+    const smtpPortRaw = Number(env?.ZOHO_SMTP_PORT || 465);
+    const smtpPort = Number.isFinite(smtpPortRaw) && smtpPortRaw > 0 ? smtpPortRaw : 465;
+    const smtpUser = (env?.ZOHO_EMAIL || env?.ZOHO_USER || env?.ZOHO_SMTP_USER || '').trim();
+    const smtpPass = (env?.ZOHO_PASSWORD || env?.ZOHO_SMTP_PASS || env?.ZOHO_APP_PASSWORD || '').trim();
+
+    if (!smtpUser || !smtpPass) {
+      return new Response(
+        JSON.stringify({
+          success: false,
+          error: 'Email notification service is not configured.',
+        }),
+        {
+          status: 503,
+          headers: {
+            ...CORS_HEADERS,
+            'Content-Type': 'application/json',
+          },
+        }
+      );
+    }
+
+    const safeTxnId = escapeHtml(txnId);
+    const safeAmount = escapeHtml(formattedAmount);
+    const safeCurrency = escapeHtml(currency);
+    const safePayerName = escapeHtml(payer.name);
+    const safePayerEmail = escapeHtml(payer.email);
+    const safePayerAddress = escapeHtml(payer.address);
+    const safePayerCity = escapeHtml(payer.city);
+    const safePayerZip = escapeHtml(payer.zip);
+    const safePayerCountry = escapeHtml(payer.country);
 
     // Dispatch asynchronous order alert email with professional store branding
     const orderAlertHtml = `
@@ -127,7 +163,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
                     </td>
                     <td style="text-align: right;">
                       <span style="background-color: #2563eb; color: #ffffff; padding: 6px 14px; border-radius: 9999px; font-size: 12px; font-weight: 800; text-transform: uppercase;">
-                        ✓ $${formattedAmount} ${currency}
+                        ✓ $${safeAmount} ${safeCurrency}
                       </span>
                     </td>
                   </tr>
@@ -140,15 +176,15 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
                 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; margin-bottom: 20px; font-size: 13px;">
                   <tr>
                     <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 600; color: #64748b; width: 35%;">Transaction ID:</td>
-                    <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 800; color: #1e40af; font-family: monospace;">${txnId}</td>
+                    <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 800; color: #1e40af; font-family: monospace;">${safeTxnId}</td>
                   </tr>
                   <tr>
                     <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 600; color: #64748b;">Customer:</td>
-                    <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 700; color: #0f172a;">${payer.name} (${payer.email})</td>
+                    <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 700; color: #0f172a;">${safePayerName} (${safePayerEmail})</td>
                   </tr>
                   <tr>
                     <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 600; color: #64748b;">Shipping Destination:</td>
-                    <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; color: #0f172a;">${payer.address}, ${payer.city} ${payer.zip}, ${payer.country}</td>
+                    <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; color: #0f172a;">${safePayerAddress}, ${safePayerCity} ${safePayerZip}, ${safePayerCountry}</td>
                   </tr>
                   <tr>
                     <td style="padding: 10px 14px; font-weight: 600; color: #64748b;">Payment Method:</td>
@@ -159,7 +195,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
                   <strong>⚡ Instant Express Dispatch:</strong> This order has been processed via Google Pay and logged in the DBUY Store management system.
                 </div>
                 <div style="text-align: center;">
-                  <a href="https://dbuystore.com/admin" style="display: inline-block; background-color: #0f172a; color: #ffffff; padding: 12px 28px; border-radius: 10px; font-size: 13px; font-weight: 700; text-decoration: none;">
+                  <a href="https://www.dbuystore.com/admin" style="display: inline-block; background-color: #0f172a; color: #ffffff; padding: 12px 28px; border-radius: 10px; font-size: 13px; font-weight: 700; text-decoration: none;">
                     Open Store Admin Panel
                   </a>
                 </div>
@@ -201,22 +237,22 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
             </tr>
             <tr>
               <td style="padding: 28px;">
-                <h1 style="margin: 0 0 8px 0; font-size: 20px; font-weight: 800; color: #0f172a;">Thank You, ${payer.name}!</h1>
+                <h1 style="margin: 0 0 8px 0; font-size: 20px; font-weight: 800; color: #0f172a;">Thank You, ${safePayerName}!</h1>
                 <p style="margin: 0 0 20px 0; font-size: 14px; color: #475569; line-height: 1.5;">
-                  Your Google Pay purchase of <strong>$${formattedAmount} ${currency}</strong> has been successfully authorized and confirmed.
+                  Your Google Pay purchase of <strong>$${safeAmount} ${safeCurrency}</strong> has been successfully authorized and confirmed.
                 </p>
                 <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; margin-bottom: 20px; font-size: 13px;">
                   <tr>
                     <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 600; color: #64748b; width: 35%;">Transaction ID:</td>
-                    <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 800; color: #1e40af; font-family: monospace;">${txnId}</td>
+                    <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 800; color: #1e40af; font-family: monospace;">${safeTxnId}</td>
                   </tr>
                   <tr>
                     <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 600; color: #64748b;">Amount Paid:</td>
-                    <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 800; color: #0f172a;">$${formattedAmount} ${currency}</td>
+                    <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 800; color: #0f172a;">$${safeAmount} ${safeCurrency}</td>
                   </tr>
                   <tr>
                     <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; font-weight: 600; color: #64748b;">Shipping Destination:</td>
-                    <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; color: #0f172a;">${payer.address}, ${payer.city} ${payer.zip}, ${payer.country}</td>
+                    <td style="padding: 10px 14px; border-bottom: 1px solid #e2e8f0; color: #0f172a;">${safePayerAddress}, ${safePayerCity} ${safePayerZip}, ${safePayerCountry}</td>
                   </tr>
                   <tr>
                     <td style="padding: 10px 14px; font-weight: 600; color: #64748b;">Payment Method:</td>
@@ -224,7 +260,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
                   </tr>
                 </table>
                 <div style="text-align: center; margin-top: 24px;">
-                  <a href="https://dbuystore.com" style="display: inline-block; background-color: #2563eb; color: #ffffff; padding: 12px 30px; border-radius: 10px; font-size: 13px; font-weight: 700; text-decoration: none;">
+                  <a href="https://www.dbuystore.com" style="display: inline-block; background-color: #2563eb; color: #ffffff; padding: 12px 30px; border-radius: 10px; font-size: 13px; font-weight: 700; text-decoration: none;">
                     Return to DBUY Store
                   </a>
                 </div>
@@ -242,12 +278,12 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
 
     // 1. Dispatch Admin Alert
     sendOrderEmail({
-      host: 'smtp.zoho.eu',
-      port: 465,
+      host: smtpHost,
+      port: smtpPort,
       user: smtpUser,
       pass: smtpPass,
       from: smtpUser,
-      to: ['lashaarsiashvili@gmail.com', 'support@dbuystore.com'],
+      to: [env?.ADMIN_EMAIL || 'lashaarsiashvili@gmail.com', env?.SUPPORT_EMAIL || 'support@dbuystore.com'].filter(Boolean),
       subject: `[DBUY Order] Google Pay: $${formattedAmount} (${txnId})`,
       html: orderAlertHtml,
       text: `Google Pay Order Authorized!\nTxn ID: ${txnId}\nAmount: $${formattedAmount} ${currency}\nCustomer: ${payer.name} (${payer.email})\nAddress: ${payer.address}, ${payer.city}, ${payer.country}`,
@@ -256,8 +292,8 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     // 2. Dispatch Customer Receipt if customer email provided
     if (payer.email && payer.email.includes('@')) {
       sendOrderEmail({
-        host: 'smtp.zoho.eu',
-        port: 465,
+        host: smtpHost,
+        port: smtpPort,
         user: smtpUser,
         pass: smtpPass,
         from: smtpUser,
@@ -291,7 +327,7 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     return new Response(
       JSON.stringify({
         success: false,
-        error: err?.message || 'Failed to process Google Pay payment',
+        error: 'Failed to process Google Pay payment',
       }),
       {
         status: 500,

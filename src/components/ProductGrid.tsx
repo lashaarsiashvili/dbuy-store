@@ -567,6 +567,8 @@ export const ProductGrid: React.FC = () => {
               <img
                 src="/uploads/ref-promo-1-clean.jpg"
                 alt="Smart Living Speaker, Smart Bulb and Plant"
+                loading="lazy"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="absolute right-0 -top-[14%] h-[128%] w-auto max-w-none pointer-events-none transition-transform duration-500 group-hover:scale-[1.03]"
                 style={{
@@ -618,6 +620,8 @@ export const ProductGrid: React.FC = () => {
               <img
                 src="/uploads/ref-promo-2-clean.jpg"
                 alt="PlayStation Controller RGB Gaming"
+                loading="lazy"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="absolute -right-[2%] -top-[28%] h-[166%] w-auto max-w-none pointer-events-none transition-transform duration-500 group-hover:scale-[1.03]"
                 style={{
@@ -644,7 +648,7 @@ export const ProductGrid: React.FC = () => {
 
                 <div>
                   <a
-                    href="/category/pro-gaming"
+                    href="/category/gaming"
                     onClick={(e) => {
                       e.stopPropagation();
                       e.preventDefault();
@@ -674,6 +678,8 @@ export const ProductGrid: React.FC = () => {
               <img
                 src="/uploads/ref-promo-3-clean.jpg"
                 alt="Premium Smart Mug Warm Morning Light"
+                loading="lazy"
+                decoding="async"
                 referrerPolicy="no-referrer"
                 className="absolute right-0 -top-[17%] h-[122%] w-auto max-w-none pointer-events-none transition-transform duration-500 group-hover:scale-[1.03]"
                 style={{
@@ -696,7 +702,7 @@ export const ProductGrid: React.FC = () => {
 
                 <div>
                   <a
-                    href="/category/smart-hydration"
+                    href="/category/smart-bottles"
                     onClick={(e) => {
                       e.stopPropagation();
                       e.preventDefault();

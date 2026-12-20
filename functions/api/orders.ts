@@ -3,7 +3,7 @@ import {
   getOrderCorsHeaders,
   normalizeOrderRecord,
   persistOrderUpdate,
-  verifyAdminRequest,
+  verifyAdminRequestDetailed,
 } from '../_helpers/ordersDb';
 
 export interface EventContext<Env = any> {
@@ -38,8 +38,17 @@ export const onRequest: PagesFunction<any> = async (context) => {
   }
 
   try {
-    // GET: Fetch all orders with their items (normalized cleanly)
+    // GET: Fetch all orders with their items (Admin Only — protects customer PII)
     if (request.method === 'GET') {
+      const auth = await verifyAdminRequestDetailed(request, env);
+      if (!auth.authorized) {
+        return jsonResponse(
+          { success: false, error: auth.reason || 'Unauthorized: Admin access required' },
+          auth.status,
+          corsHeaders
+        );
+      }
+
       const cols = await ensureOrdersNotificationColumns(env.DB);
       let result: any[] = [];
 
@@ -84,9 +93,13 @@ export const onRequest: PagesFunction<any> = async (context) => {
 
     // UPDATE: Update order status or tracking (when called directly on /api/orders/:id fallback)
     if (request.method === 'PUT' || request.method === 'POST') {
-      const isAdmin = await verifyAdminRequest(request, env);
-      if (!isAdmin) {
-        return jsonResponse({ success: false, error: 'Unauthorized' }, 403, corsHeaders);
+      const auth = await verifyAdminRequestDetailed(request, env);
+      if (!auth.authorized) {
+        return jsonResponse(
+          { success: false, error: auth.reason || 'Unauthorized: Admin access required' },
+          auth.status,
+          corsHeaders
+        );
       }
 
       const url = new URL(request.url);
