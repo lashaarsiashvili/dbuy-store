@@ -815,6 +815,436 @@ export const CollageCompositionCanvas: React.FC<CollageCompositionCanvasProps> =
           </div>
         </div>
       )}
+
+      {/* Style 5: Lifestyle Split Grid (Bento / 2x2 Collage) */}
+      {style === 'lifestyle-bento' && (
+        <div
+          className={`relative z-10 grid gap-5 p-5 sm:p-7 items-center ${
+            isMobile ? 'grid-cols-1' : 'grid-cols-1 lg:grid-cols-[38%_1fr]'
+          }`}
+        >
+          {/* Left Copy Column (~38% width) */}
+          <div className="relative z-20 space-y-4">
+            <h3
+              className="font-bold tracking-tight text-white leading-[1.12] drop-shadow-sm"
+              style={{
+                fontSize: isMobile ? '1.5rem' : 'clamp(1.6rem, 2.5vw, 2.25rem)',
+                textWrap: 'balance',
+              }}
+            >
+              {heroTitle}
+            </h3>
+            <p className="text-sm text-slate-200 leading-relaxed max-w-md">
+              {heroSubtitle}
+            </p>
+
+            {bundle.totalSavings > 0 && (
+              <div className="flex flex-wrap items-baseline gap-2.5 text-sm pt-1">
+                <span className="text-slate-300">Complete lineup</span>
+                <span className="font-mono font-bold text-white tabular-nums">
+                  ${bundle.totalPrice.toFixed(2)}
+                </span>
+                <span className="font-mono text-xs text-slate-400 line-through tabular-nums">
+                  ${bundle.totalOriginalPrice.toFixed(2)}
+                </span>
+                <span className={`text-xs font-semibold ${palette.accentTextClass} tabular-nums`}>
+                  Save ${bundle.totalSavings.toFixed(2)}
+                </span>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-3 pt-2">
+              <button
+                type="button"
+                onClick={onCtaClick}
+                className={`pointer-events-auto inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs sm:text-sm font-bold transition-colors cursor-pointer whitespace-nowrap shadow-lg ${palette.ctaBgClass}`}
+              >
+                <span>{ctaText}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+              {promoTitle && (
+                <span className="text-xs text-slate-200/90 max-w-[240px] leading-snug">
+                  {promoTitle}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Right Asymmetrical Bento Grid (~62% width, 16:9 desktop framing) */}
+          <div className={`relative z-10 w-full ${isMobile ? '' : 'aspect-[16/9]'}`}>
+            <div
+              className={`grid gap-2.5 w-full h-full ${
+                isMobile ? 'grid-cols-2' : 'grid-cols-12 grid-rows-2'
+              }`}
+            >
+              {slots.slice(0, 4).map((slot, idx) => {
+                const isHeroTile = idx === 0;
+                const gridSpanClass = isMobile
+                  ? isHeroTile
+                    ? 'col-span-2 aspect-[16/10]'
+                    : 'col-span-1 aspect-square'
+                  : isHeroTile
+                  ? 'col-span-7 row-span-2'
+                  : idx === 1
+                  ? slots.length === 2
+                    ? 'col-span-5 row-span-2'
+                    : 'col-span-5 row-span-1'
+                  : 'col-span-5 row-span-1';
+
+                if (!isMobile && idx === 2 && slots.length >= 4) {
+                  return null; // Rendered together inside the bottom-right split cell below
+                }
+                if (!isMobile && idx === 3 && slots.length >= 4) {
+                  const pair = [slots[2], slots[3]];
+                  return (
+                    <div key="bento-pair" className="col-span-5 row-span-1 grid grid-cols-2 gap-2.5 h-full">
+                      {pair.map((pSlot) => (
+                        <a
+                          key={pSlot.productId}
+                          href={pSlot.href}
+                          target={openLinksInNewTab ? '_blank' : undefined}
+                          rel={openLinksInNewTab ? 'noopener noreferrer' : undefined}
+                          onClick={(e) => handleProductAnchorClick(e, pSlot)}
+                          data-product-id={pSlot.productId}
+                          aria-label={`View ${pSlot.title}`}
+                          className="group relative pointer-events-auto h-full w-full overflow-hidden rounded-[12px] border border-white/15 bg-slate-950/70 transition-all duration-200 hover:border-white/40 no-underline"
+                        >
+                          <div className="absolute inset-0 bg-white/95">
+                            <ProductThumb
+                              src={pSlot.imageUrl}
+                              alt={pSlot.title}
+                              className="w-full h-full object-contain p-2 group-hover:scale-105 transition-transform duration-300"
+                            />
+                          </div>
+                          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#060913]/90 via-[#060913]/15 to-transparent" />
+                          {pSlot.badgeLabel && (
+                            <span
+                              className={`absolute top-2 left-2 rounded-md px-1.5 py-0.5 text-[10px] font-bold shadow ${palette.badgeBgClass}`}
+                            >
+                              {pSlot.badgeLabel}
+                            </span>
+                          )}
+                          <div className="absolute inset-x-0 bottom-0 p-2">
+                            <p className="text-[11px] font-semibold text-white line-clamp-1 leading-tight">
+                              {pSlot.title}
+                            </p>
+                            <span className="font-mono text-[11px] font-bold text-white/95 tabular-nums">
+                              ${pSlot.pricing.price.toFixed(2)}
+                            </span>
+                          </div>
+                        </a>
+                      ))}
+                    </div>
+                  );
+                }
+
+                return (
+                  <a
+                    key={slot.productId}
+                    href={slot.href}
+                    target={openLinksInNewTab ? '_blank' : undefined}
+                    rel={openLinksInNewTab ? 'noopener noreferrer' : undefined}
+                    onClick={(e) => handleProductAnchorClick(e, slot)}
+                    data-product-id={slot.productId}
+                    aria-label={`View ${slot.title}`}
+                    className={`group relative pointer-events-auto overflow-hidden rounded-[12px] border border-white/15 bg-slate-950/70 transition-all duration-200 hover:border-white/40 no-underline ${gridSpanClass}`}
+                  >
+                    <div className="absolute inset-0 bg-white/95">
+                      <ProductThumb
+                        src={slot.imageUrl}
+                        alt={slot.title}
+                        className={`w-full h-full object-contain group-hover:scale-105 transition-transform duration-300 ${
+                          isHeroTile ? 'p-4' : 'p-2.5'
+                        }`}
+                      />
+                    </div>
+                    <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#060913]/92 via-[#060913]/18 to-transparent" />
+                    {slot.badgeLabel && (
+                      <span
+                        className={`absolute top-2.5 left-2.5 rounded-md px-2 py-0.5 font-bold shadow ${
+                          isHeroTile ? 'text-[11px]' : 'text-[10px]'
+                        } ${palette.badgeBgClass}`}
+                      >
+                        {slot.badgeLabel}
+                      </span>
+                    )}
+                    <div className={`absolute inset-x-0 bottom-0 ${isHeroTile ? 'p-3.5' : 'p-2.5'}`}>
+                      <p
+                        className={`font-semibold text-white line-clamp-1 leading-snug ${
+                          isHeroTile ? 'text-sm' : 'text-xs'
+                        }`}
+                      >
+                        {slot.title}
+                      </p>
+                      <div className="flex items-baseline gap-2 mt-0.5">
+                        <span
+                          className={`font-mono font-bold text-white tabular-nums ${
+                            isHeroTile ? 'text-base' : 'text-xs'
+                          }`}
+                        >
+                          ${slot.pricing.price.toFixed(2)}
+                        </span>
+                        {slot.pricing.originalPrice && (
+                          <span className="font-mono text-[11px] text-slate-300 line-through tabular-nums">
+                            ${slot.pricing.originalPrice.toFixed(2)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </a>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Style 6: Before / After Setup Transformation */}
+      {style === 'before-after' && (
+        <div
+          className={`relative z-10 grid overflow-hidden ${
+            isMobile ? 'grid-cols-1' : 'grid-cols-[38%_1fr]'
+          }`}
+        >
+          {/* Left Side: "Before" (Dimmer, cooler, slightly desaturated everyday tone) */}
+          <div className="relative z-20 flex flex-col justify-between gap-5 bg-gradient-to-br from-[#1b2230]/95 via-[#131824]/95 to-[#0b0e16]/98 p-5 sm:p-7 saturate-[0.75]">
+            <div className="space-y-3">
+              <div className="inline-flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.16em] text-slate-400">
+                <span className="h-1.5 w-1.5 rounded-full bg-slate-500" />
+                <span>Before · Everyday Setup</span>
+              </div>
+              <h3
+                className="font-bold tracking-tight text-white leading-[1.12]"
+                style={{
+                  fontSize: isMobile ? '1.45rem' : 'clamp(1.55rem, 2.3vw, 2.15rem)',
+                  textWrap: 'balance',
+                }}
+              >
+                {heroTitle}
+              </h3>
+              <p className="text-sm text-slate-300 leading-relaxed">{heroSubtitle}</p>
+            </div>
+
+            <div className="space-y-3 border-t border-white/10 pt-4">
+              {bundle.totalSavings > 0 && (
+                <div className="flex flex-wrap items-baseline gap-2 text-xs text-slate-300">
+                  <span>Full upgrade</span>
+                  <span className="font-mono text-base font-bold text-white tabular-nums">
+                    ${bundle.totalPrice.toFixed(2)}
+                  </span>
+                  <span className={`font-semibold ${palette.accentTextClass} tabular-nums`}>
+                    Save ${bundle.totalSavings.toFixed(2)}
+                  </span>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={onCtaClick}
+                className={`pointer-events-auto w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-xs sm:text-sm font-bold transition-colors cursor-pointer shadow-lg ${palette.ctaBgClass}`}
+              >
+                <span>{ctaText}</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Sleek Glowing Vertical Divider Line on Desktop */}
+            {!isMobile && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute right-0 top-0 bottom-0 w-[2px] z-30"
+                style={{
+                  background: `linear-gradient(180deg, transparent 0%, ${palette.swatches[2]} 25%, #ffffff 50%, ${palette.swatches[2]} 75%, transparent 100%)`,
+                  boxShadow: `0 0 18px ${palette.swatches[2]}, 0 0 6px rgba(255,255,255,0.8)`,
+                }}
+              />
+            )}
+          </div>
+
+          {/* Right Side: "After — Upgraded Setup" (Vibrant, high-contrast editorial showcase) */}
+          <div className="relative z-10 flex flex-col justify-between gap-4 p-5 sm:p-7 bg-gradient-to-br from-black/35 via-transparent to-black/55">
+            <div className="flex items-center justify-between gap-2">
+              <div className={`inline-flex items-center gap-2 text-[10px] font-bold uppercase tracking-[0.16em] ${palette.accentTextClass}`}>
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: palette.swatches[2], boxShadow: `0 0 8px ${palette.swatches[2]}` }}
+                />
+                <span>After · Upgraded Setup</span>
+              </div>
+              <span className="text-[11px] font-medium text-slate-300 tabular-nums">
+                {slots.slice(0, 4).length} featured picks
+              </span>
+            </div>
+
+            <div
+              className={`grid gap-3 ${
+                isMobile
+                  ? 'grid-cols-2'
+                  : slots.length <= 2
+                  ? 'grid-cols-2'
+                  : slots.length === 3
+                  ? 'grid-cols-3'
+                  : 'grid-cols-2 sm:grid-cols-4'
+              }`}
+            >
+              {slots.slice(0, 4).map((slot, idx) => (
+                <a
+                  key={slot.productId}
+                  href={slot.href}
+                  target={openLinksInNewTab ? '_blank' : undefined}
+                  rel={openLinksInNewTab ? 'noopener noreferrer' : undefined}
+                  onClick={(e) => handleProductAnchorClick(e, slot)}
+                  data-product-id={slot.productId}
+                  aria-label={`View ${slot.title}`}
+                  className="group relative pointer-events-auto flex flex-col rounded-[12px] border border-white/15 bg-[#0e1424]/88 backdrop-blur-md hover:border-white/45 overflow-hidden transition-all duration-200 hover:-translate-y-1 shadow-[0_18px_36px_rgba(0,0,0,0.5)] no-underline"
+                >
+                  <div className="relative aspect-square w-full bg-white p-2.5">
+                    <ProductThumb
+                      src={slot.imageUrl}
+                      alt={slot.title}
+                      className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                    />
+                    {slot.badgeLabel && (
+                      <span
+                        className={`absolute top-2 left-2 rounded-md px-1.5 py-0.5 text-[10px] font-bold shadow ${palette.badgeBgClass}`}
+                      >
+                        {slot.badgeLabel}
+                      </span>
+                    )}
+                  </div>
+                  <div className="p-2.5 flex-1 flex flex-col justify-between gap-1">
+                    <div>
+                      <span className="block text-[10px] uppercase tracking-wider text-slate-400">
+                        {idx === 0 ? 'Centerpiece' : 'Upgrade'}
+                      </span>
+                      <p className="text-xs font-semibold text-white line-clamp-2 leading-snug">
+                        {slot.title}
+                      </p>
+                    </div>
+                    <div className="flex items-baseline gap-1.5 pt-0.5">
+                      <span className="font-mono text-xs font-bold text-white tabular-nums">
+                        ${slot.pricing.price.toFixed(2)}
+                      </span>
+                      {slot.pricing.originalPrice && (
+                        <span className="font-mono text-[10px] text-slate-400 line-through tabular-nums">
+                          ${slot.pricing.originalPrice.toFixed(2)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </a>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Style 7: Occasion & Price Strip (Amazon-Style 4-Card Grid) */}
+      {style === 'occasion-strip' && (
+        <div className="relative z-10 p-5 sm:p-7 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div className="space-y-1 max-w-2xl">
+              <h3
+                className="font-bold tracking-tight text-white leading-[1.15]"
+                style={{
+                  fontSize: isMobile ? '1.35rem' : 'clamp(1.45rem, 2.2vw, 1.9rem)',
+                  textWrap: 'balance',
+                }}
+              >
+                {heroTitle}
+              </h3>
+              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+                {heroSubtitle}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onCtaClick}
+              className={`pointer-events-auto inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap shrink-0 shadow ${palette.ctaBgClass}`}
+            >
+              <span>{ctaText}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div
+            className={`grid gap-3.5 ${
+              isMobile ? 'grid-cols-2' : 'grid-cols-2 lg:grid-cols-4'
+            }`}
+          >
+            {slots.slice(0, 4).map((slot, idx) => {
+              const fallbackLabels = [
+                slot.pricing.price > 0 && slot.pricing.price < 25 ? 'Under $25' : 'Top Value',
+                'Best Sellers',
+                'Gift Picks',
+                'Tech Deals',
+              ];
+              const occasionLabel =
+                slot.card?.cardSubtitle?.trim() &&
+                slot.card.cardSubtitle.trim().length <= 24
+                  ? slot.card.cardSubtitle.trim()
+                  : fallbackLabels[idx % fallbackLabels.length];
+
+              return (
+                <a
+                  key={slot.productId}
+                  href={slot.href}
+                  target={openLinksInNewTab ? '_blank' : undefined}
+                  rel={openLinksInNewTab ? 'noopener noreferrer' : undefined}
+                  onClick={(e) => handleProductAnchorClick(e, slot)}
+                  data-product-id={slot.productId}
+                  aria-label={`View ${slot.title}`}
+                  className="group relative pointer-events-auto flex flex-col aspect-[3/4] rounded-[12px] border border-white/15 bg-[#0f1626]/90 overflow-hidden hover:border-white/45 transition-all duration-200 hover:-translate-y-1 shadow-xl no-underline"
+                >
+                  {/* Clean Top 18% Zone */}
+                  <div className="relative z-10 h-[18%] min-h-[48px] px-3 flex items-center justify-between gap-2 bg-gradient-to-b from-black/55 to-black/15">
+                    <span className="text-xs font-bold tracking-tight text-white truncate">
+                      {occasionLabel}
+                    </span>
+                    {slot.badgeLabel && (
+                      <span
+                        className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold shrink-0 ${palette.badgeBgClass}`}
+                      >
+                        {slot.badgeLabel}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Center Curated Product Vignette */}
+                  <div className="relative flex-1 bg-white p-3.5 flex items-center justify-center overflow-hidden">
+                    <ProductThumb
+                      src={slot.imageUrl}
+                      alt={slot.title}
+                      className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                    />
+                  </div>
+
+                  {/* Clean Bottom 18% Zone */}
+                  <div className="relative z-10 h-[20%] min-h-[58px] px-3 py-2 flex flex-col justify-center gap-0.5 bg-gradient-to-t from-black/75 via-black/45 to-black/20">
+                    <p className="text-xs font-semibold text-white line-clamp-1">
+                      {slot.title}
+                    </p>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-baseline gap-1.5">
+                        <span className="font-mono text-xs sm:text-sm font-bold text-white tabular-nums">
+                          ${slot.pricing.price.toFixed(2)}
+                        </span>
+                        {slot.pricing.originalPrice && (
+                          <span className="font-mono text-[10px] text-slate-300 line-through tabular-nums">
+                            ${slot.pricing.originalPrice.toFixed(2)}
+                          </span>
+                        )}
+                      </div>
+                      <span className={`text-[10px] font-semibold ${palette.accentTextClass} group-hover:text-white`}>
+                        {slot.card?.ctaText || 'Shop'}
+                      </span>
+                    </div>
+                  </div>
+                </a>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

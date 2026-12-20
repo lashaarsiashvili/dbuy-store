@@ -38,6 +38,10 @@ export interface SupplierVaultCloudLoadResult {
   status: number;
   vault: Record<string, SupplierVaultEntry> | null;
   settings: SupplierVaultSettings | null;
+  catalogCount?: number;
+  dbBinding?: string;
+  warning?: string;
+  source?: string;
   error?: string;
   code?: string;
   tableMissing?: boolean;
@@ -49,10 +53,111 @@ export interface SupplierVaultCloudSaveResult {
   entries?: Record<string, SupplierVaultEntry>;
   entry?: SupplierVaultEntry;
   settings?: SupplierVaultSettings;
+  catalogCount?: number;
   updatedAt?: string;
   error?: string;
   code?: string;
   tableMissing?: boolean;
+}
+
+async function safeParseApiResponse(res: Response): Promise<{
+  data: any;
+  rawText: string;
+  parseError: string | null;
+}> {
+  let rawText = '';
+  try {
+    rawText = await res.text();
+  } catch (err: any) {
+    return {
+      data: null,
+      rawText: '',
+      parseError: err?.message || 'Unable to read response body',
+    };
+  }
+
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    return {
+      data: null,
+      rawText,
+      parseError: 'Empty response body',
+    };
+  }
+
+  try {
+    return {
+      data: JSON.parse(trimmed),
+      rawText,
+      parseError: null,
+    };
+  } catch (err: any) {
+    return {
+      data: null,
+      rawText,
+      parseError: err?.message || 'Invalid JSON response',
+    };
+  }
+}
+
+function formatHttpError(
+  status: number,
+  data: any,
+  rawText: string,
+  parseError: string | null,
+  fallbackAction: string
+): string {
+  const statusPrefix = status > 0 ? `HTTP ${status}` : 'Network error';
+  const serverErr =
+    data && typeof data === 'object' && typeof data.error === 'string' && data.error.trim()
+      ? data.error.trim()
+      : '';
+  const codeSuffix =
+    data && typeof data === 'object' && typeof data.code === 'string' && data.code.trim()
+      ? ` [${data.code.trim()}]`
+      : '';
+
+  if (serverErr) {
+    return serverErr.includes(`HTTP ${status}`)
+      ? `${serverErr}${codeSuffix}`
+      : `${statusPrefix}: ${serverErr}${codeSuffix}`;
+  }
+
+  const cleanedSnippet = rawText
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 220);
+
+  if (cleanedSnippet) {
+    return `${statusPrefix}: ${cleanedSnippet}`;
+  }
+
+  if (status === 401) {
+    return `${statusPrefix}: Admin session missing or expired — please sign in again.`;
+  }
+  if (status === 403) {
+    return `${statusPrefix}: Admin authorization required to ${fallbackAction}.`;
+  }
+  if (parseError) {
+    return `${statusPrefix}: ${parseError} while trying to ${fallbackAction}.`;
+  }
+  return `${statusPrefix}: Failed to ${fallbackAction}.`;
+}
+
+function buildVaultRequestHeaders(
+  adminHeaders: Record<string, string>,
+  includeJsonContentType = false
+): Record<string, string> {
+  const merged: Record<string, string> = {
+    ...adminHeaders,
+    'Cache-Control': 'no-store',
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (includeJsonContentType) {
+    merged['Content-Type'] = 'application/json';
+  }
+  return merged;
 }
 
 export interface SupplierProfitCalculation {
@@ -154,24 +259,8 @@ export function loadSupplierVault(): Record<string, SupplierVaultEntry> {
     if (Array.isArray(parsed)) {
       for (const item of parsed) {
         if (item && item.product_id) {
-          out[String(item.product_id)] = {
-            product_id: String(item.product_id),
-            source_url: typeof item.source_url === 'string' ? item.source_url : '',
-            supplier_price:
-              typeof item.supplier_price === 'number' && Number.isFinite(item.supplier_price)
-                ? item.supplier_price
-                : null,
-            tax_fee_override_percent:
-              typeof item.tax_fee_override_percent === 'number' && Number.isFinite(item.tax_fee_override_percent)
-                ? item.tax_fee_override_percent
-                : null,
-            extra_shipping_cost:
-              typeof item.extra_shipping_cost === 'number' && Number.isFinite(item.extra_shipping_cost)
-                ? item.extra_shipping_cost
-                : null,
-            source_platform: typeof item.source_platform === 'string' ? item.source_platform : undefined,
-            updated_at: typeof item.updated_at === 'string' ? item.updated_at : new Date().toISOString(),
-          };
+          const norm = normalizeCloudEntry(item);
+          if (norm) out[norm.product_id] = norm;
         }
       }
       return out;
@@ -179,28 +268,8 @@ export function loadSupplierVault(): Record<string, SupplierVaultEntry> {
 
     if (parsed && typeof parsed === 'object') {
       for (const [key, val] of Object.entries(parsed)) {
-        const entry: any = val;
-        if (entry && typeof entry === 'object') {
-          const pid = String(entry.product_id || key);
-          out[pid] = {
-            product_id: pid,
-            source_url: typeof entry.source_url === 'string' ? entry.source_url : '',
-            supplier_price:
-              typeof entry.supplier_price === 'number' && Number.isFinite(entry.supplier_price)
-                ? entry.supplier_price
-                : null,
-            tax_fee_override_percent:
-              typeof entry.tax_fee_override_percent === 'number' && Number.isFinite(entry.tax_fee_override_percent)
-                ? entry.tax_fee_override_percent
-                : null,
-            extra_shipping_cost:
-              typeof entry.extra_shipping_cost === 'number' && Number.isFinite(entry.extra_shipping_cost)
-                ? entry.extra_shipping_cost
-                : null,
-            source_platform: typeof entry.source_platform === 'string' ? entry.source_platform : undefined,
-            updated_at: typeof entry.updated_at === 'string' ? entry.updated_at : new Date().toISOString(),
-          };
-        }
+        const norm = normalizeCloudEntry(val, key);
+        if (norm) out[norm.product_id] = norm;
       }
       return out;
     }
@@ -266,9 +335,9 @@ export async function fetchSupplierVaultFromCloud(
       method: 'GET',
       credentials: 'include',
       cache: 'no-store',
-      headers: { ...adminHeaders, 'Cache-Control': 'no-store' },
+      headers: buildVaultRequestHeaders(adminHeaders, false),
     });
-    const data = await res.json().catch(() => ({} as any));
+    const { data, rawText, parseError } = await safeParseApiResponse(res);
     if (!res.ok || !data?.success) {
       return {
         ok: false,
@@ -277,7 +346,7 @@ export async function fetchSupplierVaultFromCloud(
         settings: null,
         code: typeof data?.code === 'string' ? data.code : undefined,
         tableMissing: Boolean(data?.tableMissing),
-        error: data?.error || (res.status === 403 ? 'Admin authentication required to load Supplier Vault' : `Failed to load Supplier Vault (HTTP ${res.status})`),
+        error: formatHttpError(res.status, data, rawText, parseError, 'load Supplier Vault from D1'),
       };
     }
 
@@ -299,14 +368,23 @@ export async function fetchSupplierVaultFromCloud(
     }
 
     saveSupplierVault(normalizedVault);
-    return { ok: true, status: res.status, vault: normalizedVault, settings };
+    return {
+      ok: true,
+      status: res.status,
+      vault: normalizedVault,
+      settings,
+      catalogCount: Number.isFinite(Number(data.catalog_count)) ? Number(data.catalog_count) : undefined,
+      dbBinding: typeof data.db_binding === 'string' ? data.db_binding : undefined,
+      warning: typeof data.warning === 'string' ? data.warning : undefined,
+      source: typeof data.source === 'string' ? data.source : undefined,
+    };
   } catch (err: any) {
     return {
       ok: false,
       status: 0,
       vault: null,
       settings: null,
-      error: err?.message || 'Network error while loading Supplier Vault from D1',
+      error: `Network error while loading Supplier Vault from D1: ${err?.message || 'Unknown error'}`,
     };
   }
 }
@@ -343,17 +421,17 @@ export async function saveSupplierVaultEntryToCloud(
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
-      headers: { ...adminHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      headers: buildVaultRequestHeaders(adminHeaders, true),
       body: JSON.stringify(payload),
     });
-    const data = await res.json().catch(() => ({} as any));
+    const { data, rawText, parseError } = await safeParseApiResponse(res);
     if (!res.ok || !data?.success) {
       return {
         ok: false,
         status: res.status,
         code: typeof data?.code === 'string' ? data.code : undefined,
         tableMissing: Boolean(data?.tableMissing),
-        error: data?.error || (res.status === 403 ? 'Admin authentication required to save' : `Save failed (HTTP ${res.status})`),
+        error: formatHttpError(res.status, data, rawText, parseError, 'save Supplier Vault entry to D1'),
       };
     }
 
@@ -371,13 +449,14 @@ export async function saveSupplierVaultEntryToCloud(
       entries,
       entry: entries[productId],
       settings: data.settings,
+      catalogCount: Number.isFinite(Number(data.catalog_count)) ? Number(data.catalog_count) : undefined,
       updatedAt: data.updatedAt,
     };
   } catch (err: any) {
     return {
       ok: false,
       status: 0,
-      error: err?.message || 'Network error while saving to D1',
+      error: `Network error while saving to D1: ${err?.message || 'Unknown error'}`,
     };
   }
 }
@@ -394,17 +473,17 @@ export async function saveSupplierVaultSettingsToCloud(
       method: 'POST',
       credentials: 'include',
       cache: 'no-store',
-      headers: { ...adminHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      headers: buildVaultRequestHeaders(adminHeaders, true),
       body: JSON.stringify({ settings }),
     });
-    const data = await res.json().catch(() => ({} as any));
+    const { data, rawText, parseError } = await safeParseApiResponse(res);
     if (!res.ok || !data?.success) {
       return {
         ok: false,
         status: res.status,
         code: typeof data?.code === 'string' ? data.code : undefined,
         tableMissing: Boolean(data?.tableMissing),
-        error: data?.error || (res.status === 403 ? 'Admin authentication required to save tax setting' : `Save failed (HTTP ${res.status})`),
+        error: formatHttpError(res.status, data, rawText, parseError, 'save global tax setting to D1'),
       };
     }
 
@@ -427,13 +506,14 @@ export async function saveSupplierVaultSettingsToCloud(
       status: res.status,
       entries,
       settings: data.settings || settings,
+      catalogCount: Number.isFinite(Number(data.catalog_count)) ? Number(data.catalog_count) : undefined,
       updatedAt: data.updatedAt,
     };
   } catch (err: any) {
     return {
       ok: false,
       status: 0,
-      error: err?.message || 'Network error while saving global tax setting',
+      error: `Network error while saving global tax setting: ${err?.message || 'Unknown error'}`,
     };
   }
 }
@@ -448,13 +528,19 @@ export async function saveSupplierVaultToCloud(
     const res = await fetch('/api/admin/supplier-vault', {
       method: 'POST',
       credentials: 'include',
-      headers: { ...adminHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      cache: 'no-store',
+      headers: buildVaultRequestHeaders(adminHeaders, true),
       body: JSON.stringify({ vaultEntries: Object.values(vault) }),
     });
-    if (res.ok) {
-      const data = await res.json() as any;
-      return Boolean(data?.success);
+    const { data, rawText, parseError } = await safeParseApiResponse(res);
+    if (!res.ok || !data?.success) {
+      console.warn(
+        '[SupplierVault] Failed to sync to D1 Cloud:',
+        formatHttpError(res.status, data, rawText, parseError, 'sync Supplier Vault to D1')
+      );
+      return false;
     }
+    return true;
   } catch (err) {
     console.warn('[SupplierVault] Failed to sync to D1 Cloud:', err);
   }

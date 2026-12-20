@@ -6,7 +6,7 @@
 // STRICT SAFETY: Never modifies, deletes, or alters `products`, `orders`, `billboards`,
 // `product_reviews`, analytics tables, or R2 buckets.
 
-import { verifyAdminRequest, getOrderCorsHeaders } from '../../_helpers/ordersDb';
+import { verifyAdminRequestDetailed, getOrderCorsHeaders } from '../../_helpers/ordersDb';
 
 const DEFAULT_GLOBAL_TAX_FEE_PERCENT = 10;
 
@@ -21,9 +21,20 @@ function jsonResponse(data: any, corsHeaders: Record<string, string>, status = 2
     headers: {
       ...corsHeaders,
       'Content-Type': 'application/json',
-      'Cache-Control': 'no-store',
+      'Cache-Control': 'no-store, no-cache, must-revalidate',
     },
   });
+}
+
+function extractD1ErrorDetails(err: any): { message: string; code?: string } {
+  const raw = String(err?.message || err || 'Unknown database error').trim();
+  const cause = err?.cause ? String(err.cause?.message || err.cause).trim() : '';
+  const message = cause && !raw.includes(cause) ? `${raw} (${cause})` : raw;
+  const codeMatch = message.match(/\b(D1_[A-Z_]+|SQLITE_[A-Z_]+)\b/);
+  return {
+    message,
+    code: codeMatch ? codeMatch[1] : undefined,
+  };
 }
 
 function toFiniteNonNegative(val: any): number | null {
@@ -164,10 +175,41 @@ function sanitizePlatform(raw: any): string {
   return raw.trim().slice(0, 64);
 }
 
+const REQUIRED_COSTS_COLUMNS = [
+  'product_id',
+  'source_cost',
+  'shipping_cost',
+  'tax_percent',
+  'source_platform',
+  'source_url',
+  'net_profit',
+  'margin_percent',
+  'updated_at',
+] as const;
+
+async function inspectCostsTableMissingColumns(db: any): Promise<string[]> {
+  try {
+    const info = await db.prepare('PRAGMA table_info(supplier_vault_costs)').all();
+    const existing = new Set<string>();
+    if (Array.isArray(info?.results)) {
+      for (const row of info.results) {
+        if (row && typeof row.name === 'string') {
+          existing.add(row.name.toLowerCase());
+        }
+      }
+    }
+    if (existing.size === 0) return [];
+    return REQUIRED_COSTS_COLUMNS.filter((col) => !existing.has(col));
+  } catch {
+    return [];
+  }
+}
+
 function missingCostsTableResponse(corsHeaders: Record<string, string>) {
   return jsonResponse(
     {
       success: false,
+      status: 503,
       code: MISSING_COSTS_TABLE_CODE,
       tableMissing: true,
       migration: 'migrations/0009_add_supplier_vault_costs_table.sql',
@@ -285,14 +327,15 @@ async function readGlobalTaxSetting(
   return { globalTaxFeePercent: DEFAULT_GLOBAL_TAX_FEE_PERCENT };
 }
 
-async function readProductPricesMap(db: any, hasStoreKvTable = true): Promise<Map<string, number>> {
+async function readProductPricesMap(
+  db: any,
+  hasStoreKvTable = true
+): Promise<{ prices: Map<string, number>; warning?: string }> {
   const prices = new Map<string, number>();
+  let warning: string | undefined;
   try {
-    // Strictly read-only SELECT against existing products table
-    const { results } = await db
-      .prepare('SELECT id, price FROM products')
-      .all()
-      .catch(() => ({ results: [] }));
+    // Strictly read-only SELECT against the live catalog products table (same env.DB binding as /api/products)
+    const { results } = await db.prepare('SELECT id, price FROM products').all();
     if (Array.isArray(results)) {
       for (const row of results) {
         if (row && row.id !== undefined && row.id !== null) {
@@ -302,14 +345,15 @@ async function readProductPricesMap(db: any, hasStoreKvTable = true): Promise<Ma
       }
     }
   } catch (err) {
-    console.warn('[supplier-vault] read-only product price lookup warning:', err);
+    const details = extractD1ErrorDetails(err);
+    warning = `Catalog price lookup warning: ${details.message}`;
+    console.warn('[supplier-vault] read-only product price lookup warning:', details.message);
   }
   if (prices.size === 0 && hasStoreKvTable) {
     try {
       const kvRow: any = await db
         .prepare("SELECT value FROM store_kv WHERE key = 'products' LIMIT 1")
-        .first()
-        .catch(() => null);
+        .first();
       if (kvRow?.value) {
         const parsed = typeof kvRow.value === 'string' ? JSON.parse(kvRow.value) : kvRow.value;
         if (Array.isArray(parsed)) {
@@ -321,9 +365,14 @@ async function readProductPricesMap(db: any, hasStoreKvTable = true): Promise<Ma
           }
         }
       }
-    } catch {}
+    } catch (err) {
+      if (!warning) {
+        const details = extractD1ErrorDetails(err);
+        warning = `Catalog KV fallback warning: ${details.message}`;
+      }
+    }
   }
-  return prices;
+  return { prices, warning };
 }
 
 async function readMergedVaultRows(
@@ -441,29 +490,31 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
   const { request, env } = context;
   const corsHeaders = getOrderCorsHeaders(request);
 
-  const isAdmin = await verifyAdminRequest(request, env);
-  if (!isAdmin) {
-    return jsonResponse({ success: false, error: 'Unauthorized: Admin access required' }, corsHeaders, 403);
+  const auth = await verifyAdminRequestDetailed(request, env);
+  if (!auth.authorized) {
+    return jsonResponse(
+      {
+        success: false,
+        status: auth.status,
+        code: auth.status === 401 ? 'ADMIN_AUTH_REQUIRED' : 'ADMIN_FORBIDDEN',
+        error: auth.reason || 'Unauthorized: Admin access required',
+      },
+      corsHeaders,
+      auth.status
+    );
   }
 
   const db = env?.DB;
   if (!db || typeof db.prepare !== 'function') {
     return jsonResponse(
       {
-        success: true,
-        vault: {},
-        settings: { globalTaxFeePercent: DEFAULT_GLOBAL_TAX_FEE_PERCENT },
-        summary: {
-          source_linked: 0,
-          costed_count: 0,
-          net_profit_sum: 0,
-          avg_margin_percent: null,
-        },
-        count: 0,
-        source: 'empty',
+        success: false,
+        status: 503,
+        code: 'D1_BINDING_MISSING',
+        error: 'Cloudflare D1 database binding (env.DB) is unavailable. Check wrangler.toml and Pages D1 bindings.',
       },
       corsHeaders,
-      200
+      503
     );
   }
 
@@ -477,7 +528,24 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
       tables.hasCostsTable = true;
     }
 
-    const [settings, pricesMap, mergedRows] = await Promise.all([
+    const missingCols = await inspectCostsTableMissingColumns(db);
+    if (missingCols.length > 0) {
+      return jsonResponse(
+        {
+          success: false,
+          status: 503,
+          code: 'SUPPLIER_VAULT_SCHEMA_MISMATCH',
+          tableMissing: true,
+          missingColumns: missingCols,
+          migration: 'migrations/0009_add_supplier_vault_costs_table.sql',
+          error: `supplier_vault_costs table is missing expected column(s): ${missingCols.join(', ')}. Verify schema against migrations/0009_add_supplier_vault_costs_table.sql.`,
+        },
+        corsHeaders,
+        503
+      );
+    }
+
+    const [settings, priceLookup, mergedRows] = await Promise.all([
       readGlobalTaxSetting(db, tables.hasStoreKvTable),
       readProductPricesMap(db, tables.hasStoreKvTable),
       readMergedVaultRows(db, tables),
@@ -485,7 +553,7 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
 
     const vault: Record<string, any> = {};
     for (const [pid, row] of mergedRows.entries()) {
-      const sellingPrice = pricesMap.get(pid) ?? 0;
+      const sellingPrice = priceLookup.prices.get(pid) ?? 0;
       vault[pid] = formatVaultEntry(row, sellingPrice, settings.globalTaxFeePercent);
     }
 
@@ -496,6 +564,9 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
         settings,
         summary: buildVaultSummary(vault),
         count: Object.keys(vault).length,
+        catalog_count: priceLookup.prices.size,
+        db_binding: 'DB',
+        ...(priceLookup.warning ? { warning: priceLookup.warning } : {}),
         source: 'd1',
       },
       corsHeaders,
@@ -505,8 +576,14 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
     if (isMissingTableError(err, SUPPLIER_VAULT_COSTS_TABLE)) {
       return missingCostsTableResponse(corsHeaders);
     }
+    const details = extractD1ErrorDetails(err);
     return jsonResponse(
-      { success: false, error: err?.message || 'Failed to load supplier vault' },
+      {
+        success: false,
+        status: 500,
+        code: details.code,
+        error: `Failed to load Supplier Vault from D1: ${details.message}`,
+      },
       corsHeaders,
       500
     );
@@ -517,14 +594,32 @@ async function handleUpsert(context: { request: Request; env: any }) {
   const { request, env } = context;
   const corsHeaders = getOrderCorsHeaders(request);
 
-  const isAdmin = await verifyAdminRequest(request, env);
-  if (!isAdmin) {
-    return jsonResponse({ success: false, error: 'Unauthorized: Admin access required' }, corsHeaders, 403);
+  const auth = await verifyAdminRequestDetailed(request, env);
+  if (!auth.authorized) {
+    return jsonResponse(
+      {
+        success: false,
+        status: auth.status,
+        code: auth.status === 401 ? 'ADMIN_AUTH_REQUIRED' : 'ADMIN_FORBIDDEN',
+        error: auth.reason || 'Unauthorized: Admin access required',
+      },
+      corsHeaders,
+      auth.status
+    );
   }
 
   const db = env?.DB;
   if (!db || typeof db.prepare !== 'function') {
-    return jsonResponse({ success: false, error: 'Database unavailable' }, corsHeaders, 500);
+    return jsonResponse(
+      {
+        success: false,
+        status: 503,
+        code: 'D1_BINDING_MISSING',
+        error: 'Cloudflare D1 database binding (env.DB) is unavailable.',
+      },
+      corsHeaders,
+      503
+    );
   }
 
   try {
@@ -590,10 +685,28 @@ async function handleUpsert(context: { request: Request; env: any }) {
         .run();
     }
 
-    const [pricesMap, existingRows] = await Promise.all([
+    const missingCols = await inspectCostsTableMissingColumns(db);
+    if (missingCols.length > 0) {
+      return jsonResponse(
+        {
+          success: false,
+          status: 503,
+          code: 'SUPPLIER_VAULT_SCHEMA_MISMATCH',
+          tableMissing: true,
+          missingColumns: missingCols,
+          migration: 'migrations/0009_add_supplier_vault_costs_table.sql',
+          error: `supplier_vault_costs table is missing expected column(s): ${missingCols.join(', ')}. Verify schema against migrations/0009_add_supplier_vault_costs_table.sql.`,
+        },
+        corsHeaders,
+        503
+      );
+    }
+
+    const [priceLookup, existingRows] = await Promise.all([
       readProductPricesMap(db, tables.hasStoreKvTable),
       readMergedVaultRows(db, tables),
     ]);
+    const pricesMap = priceLookup.prices;
 
     const upsertCostsStmt = db.prepare(`
       INSERT INTO supplier_vault_costs (
@@ -632,7 +745,8 @@ async function handleUpsert(context: { request: Request; env: any }) {
     const hasOwn = (obj: any, key: string) =>
       Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined;
 
-    const statements: any[] = [];
+    const costStatements: any[] = [];
+    const legacyStatements: any[] = [];
     const savedEntries: Record<string, any> = {};
     const touchedIds = new Set<string>();
 
@@ -697,7 +811,7 @@ async function handleUpsert(context: { request: Request; env: any }) {
 
       savedEntries[pid] = formatted;
 
-      statements.push(
+      costStatements.push(
         upsertCostsStmt.bind(
           pid,
           formatted.source_cost,
@@ -712,7 +826,7 @@ async function handleUpsert(context: { request: Request; env: any }) {
       );
 
       if (upsertLegacyStmt) {
-        statements.push(
+        legacyStatements.push(
           upsertLegacyStmt.bind(
             pid,
             formatted.source_url || '',
@@ -732,7 +846,7 @@ async function handleUpsert(context: { request: Request; env: any }) {
         const sellingPrice = pricesMap.get(pid) ?? 0;
         const formatted = formatVaultEntry(prev, sellingPrice, settings.globalTaxFeePercent);
         savedEntries[pid] = formatted;
-        statements.push(
+        costStatements.push(
           upsertCostsStmt.bind(
             pid,
             formatted.source_cost,
@@ -748,16 +862,36 @@ async function handleUpsert(context: { request: Request; env: any }) {
       }
     }
 
-    if (statements.length > 0) {
+    // 1. Authoritative write to supplier_vault_costs (never coupled to legacy table batch)
+    if (costStatements.length > 0) {
       if (typeof db.batch === 'function') {
         const CHUNK_SIZE = 60;
-        for (let i = 0; i < statements.length; i += CHUNK_SIZE) {
-          await db.batch(statements.slice(i, i + CHUNK_SIZE));
+        for (let i = 0; i < costStatements.length; i += CHUNK_SIZE) {
+          await db.batch(costStatements.slice(i, i + CHUNK_SIZE));
         }
       } else {
-        for (const s of statements) {
+        for (const s of costStatements) {
           await s.run();
         }
+      }
+    }
+
+    // 2. Best-effort backward-compatible mirror to legacy supplier_vault table
+    // Isolated so any legacy schema difference can never block or roll back supplier_vault_costs persistence.
+    if (legacyStatements.length > 0) {
+      try {
+        if (typeof db.batch === 'function') {
+          const CHUNK_SIZE = 60;
+          for (let i = 0; i < legacyStatements.length; i += CHUNK_SIZE) {
+            await db.batch(legacyStatements.slice(i, i + CHUNK_SIZE));
+          }
+        } else {
+          for (const s of legacyStatements) {
+            await s.run();
+          }
+        }
+      } catch (legacyErr) {
+        console.warn('[supplier-vault] legacy table mirror skipped:', extractD1ErrorDetails(legacyErr).message);
       }
     }
 
@@ -765,6 +899,8 @@ async function handleUpsert(context: { request: Request; env: any }) {
       {
         success: true,
         count: touchedIds.size || Object.keys(savedEntries).length,
+        catalog_count: pricesMap.size,
+        db_binding: 'DB',
         updatedAt: nowIso,
         entries: savedEntries,
         settings,
@@ -780,6 +916,7 @@ async function handleUpsert(context: { request: Request; env: any }) {
       return jsonResponse(
         {
           success: false,
+          status: 503,
           tableMissing: true,
           error: MISSING_STORE_KV_TABLE_MESSAGE,
         },
@@ -787,8 +924,14 @@ async function handleUpsert(context: { request: Request; env: any }) {
         503
       );
     }
+    const details = extractD1ErrorDetails(err);
     return jsonResponse(
-      { success: false, error: err?.message || 'Failed to save supplier vault entries' },
+      {
+        success: false,
+        status: 500,
+        code: details.code,
+        error: `Failed to save Supplier Vault entries to D1: ${details.message}`,
+      },
       corsHeaders,
       500
     );

@@ -8,7 +8,10 @@ export type CollageLayoutStyle =
   | 'hero-pedestal'
   | 'diagonal-action'
   | 'split-bundle'
-  | 'spotlight-grid';
+  | 'spotlight-grid'
+  | 'lifestyle-bento'
+  | 'before-after'
+  | 'occasion-strip';
 
 export type CampaignStatus = 'active' | 'draft' | 'paused';
 export type CoverAspectRatio = '16:9' | '4:3' | '9:16';
@@ -90,6 +93,30 @@ export function jsonCollageResponse(
 
 export function normalizeLayoutStyle(raw: unknown): CollageLayoutStyle {
   const value = String(raw || '').trim().toLowerCase();
+  if (
+    value === 'lifestyle-bento' ||
+    value.includes('bento') ||
+    value.includes('lifestyle')
+  ) {
+    return 'lifestyle-bento';
+  }
+  if (
+    value === 'before-after' ||
+    value.includes('before') ||
+    value.includes('after') ||
+    value.includes('transformation')
+  ) {
+    return 'before-after';
+  }
+  if (
+    value === 'occasion-strip' ||
+    value.includes('occasion') ||
+    value.includes('price-strip') ||
+    value.includes('4-card') ||
+    value.includes('strip')
+  ) {
+    return 'occasion-strip';
+  }
   if (
     value === 'hero-pedestal' ||
     value.includes('pedestal') ||

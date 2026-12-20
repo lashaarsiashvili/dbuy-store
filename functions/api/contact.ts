@@ -1,155 +1,37 @@
 // Cloudflare Pages Function: /api/contact
-// Direct SMTP submission over Cloudflare Sockets (port 465 TLS) to Zoho Mail
+// Uses shared Zoho Mail SMTP helper (WorkerMailer + port 465 raw SMTPS socket fallback)
+// Reads credentials strictly from Cloudflare environment variables (never hardcoded).
 
-// @ts-ignore
-import { connect } from 'cloudflare:sockets';
-import { WorkerMailer } from 'worker-mailer';
-import { escapeHtml } from '../_helpers/zohoMailer';
+import {
+  classifySmtpError,
+  escapeHtml,
+  inspectZohoSmtpConfig,
+  sendZohoTransactionalEmail,
+  stripCrlf,
+  ZohoSmtpEnv,
+} from '../_helpers/zohoMailer';
 
-interface Env {
-  ZOHO_EMAIL?: string;
-  ZOHO_USER?: string;
-  ZOHO_SMTP_USER?: string;
-  ZOHO_PASSWORD?: string;
-  ZOHO_SMTP_PASS?: string;
-  ZOHO_APP_PASSWORD?: string;
-  ZOHO_SMTP_HOST?: string;
-  ZOHO_SMTP_PORT?: string | number;
+interface Env extends ZohoSmtpEnv {
   ADMIN_EMAIL?: string;
   SUPPORT_EMAIL?: string;
-}
-
-function stripCrlf(value: unknown): string {
-  return String(value ?? '').replace(/[\r\n]+/g, ' ').trim();
 }
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Slug, Authorization',
+  'Access-Control-Allow-Headers': 'Content-Type, X-Admin-Slug, Authorization, X-Requested-With',
   'Access-Control-Max-Age': '86400',
 };
 
-// Helper: Send email directly using raw SMTPS over Cloudflare Sockets
-async function sendSmtpsMail(options: {
-  host: string;
-  port: number;
-  user: string;
-  pass: string;
-  from: string;
-  to: string[];
-  replyTo?: string;
-  subject: string;
-  html: string;
-  text?: string;
-}) {
-  const socket = connect(
-    { hostname: options.host, port: options.port },
-    { secureTransport: 'on', allowHalfOpen: false }
-  );
-
-  const writer = socket.writable.getWriter();
-  const reader = socket.readable.getReader();
-  const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
-
-  async function readResponse(): Promise<string> {
-    let result = '';
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      result += decoder.decode(value, { stream: true });
-      const lines = result.split('\r\n').filter(Boolean);
-      const lastLine = lines[lines.length - 1];
-      if (lastLine && /^\d{3} /.test(lastLine)) {
-        break;
-      }
-    }
-    return result;
-  }
-
-  async function sendCommand(cmd: string, expectedCode?: number): Promise<string> {
-    await writer.write(encoder.encode(cmd + '\r\n'));
-    const response = await readResponse();
-    if (expectedCode) {
-      const lines = response.split('\r\n').filter(Boolean);
-      const lastLine = lines[lines.length - 1] || '';
-      if (!lastLine.startsWith(String(expectedCode))) {
-        throw new Error(`SMTP Error on command: ${response.trim()}`);
-      }
-    }
-    return response;
-  }
-
-  // 1. Initial 220 greeting
-  const greeting = await readResponse();
-  if (!greeting.startsWith('220')) {
-    throw new Error(`Invalid SMTP Greeting from ${options.host}: ${greeting}`);
-  }
-
-  // 2. EHLO handshake
-  await sendCommand('EHLO dbuystore.com', 250);
-
-  // 3. Authenticate with LOGIN method
-  await sendCommand('AUTH LOGIN', 334);
-  await sendCommand(btoa(options.user), 334);
-  await sendCommand(btoa(options.pass), 235);
-
-  // 4. MAIL FROM
-  await sendCommand(`MAIL FROM:<${options.user}>`, 250);
-
-  // 5. RCPT TO
-  for (const recipient of options.to) {
-    await sendCommand(`RCPT TO:<${recipient}>`, 250);
-  }
-
-  // 6. DATA command
-  await sendCommand('DATA', 354);
-
-  // 7. Construct RFC-5322 MIME payload with mandatory header-body separators
-  const boundary = '----=_Part_' + Date.now() + '_' + Math.random().toString(36).slice(2);
-  const encodedSubject = '=?UTF-8?B?' + btoa(unescape(encodeURIComponent(options.subject))) + '?=';
-  const base64Text = btoa(unescape(encodeURIComponent(options.text || options.subject)));
-  const base64Html = btoa(unescape(encodeURIComponent(options.html)));
-
-  const headerLines = [
-    `From: ${options.from}`,
-    `To: ${options.to.join(', ')}`,
-    ...(options.replyTo ? [`Reply-To: ${options.replyTo}`] : []),
-    `Subject: ${encodedSubject}`,
-    `Date: ${new Date().toUTCString()}`,
-    `MIME-Version: 1.0`,
-    `Content-Type: multipart/alternative; boundary="${boundary}"`,
-  ];
-
-  const mimeBody = [
-    ...headerLines,
-    '', // Mandatory blank line separating headers from body
-    `--${boundary}`,
-    'Content-Type: text/plain; charset=UTF-8',
-    'Content-Transfer-Encoding: base64',
-    '', // Mandatory blank line separating part header from body
-    base64Text,
-    `--${boundary}`,
-    'Content-Type: text/html; charset=UTF-8',
-    'Content-Transfer-Encoding: base64',
-    '', // Mandatory blank line separating part header from body
-    base64Html,
-    `--${boundary}--`,
-    '.',
-  ].join('\r\n');
-
-  await sendCommand(mimeBody, 250);
-
-  // 8. QUIT
-  try {
-    await sendCommand('QUIT');
-  } catch {}
-
-  try {
-    await writer.close();
-    await socket.close();
-  } catch {}
+function jsonResponse(payload: Record<string, unknown>, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      ...CORS_HEADERS,
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
+    },
+  });
 }
 
 export const onRequestOptions = async () => {
@@ -161,48 +43,43 @@ export const onRequestOptions = async () => {
 
 export const onRequestPost = async (context: { request: Request; env: Env }) => {
   try {
-    const body = await context.request.json().catch(() => ({}));
-    const { name, email, orderNumber, subject, message } = body as Record<string, string>;
+    const body = (await context.request.json().catch(() => ({}))) as Record<string, unknown>;
 
-    const rawName = String(name).trim();
-    const rawEmail = String(email).trim();
-    const rawOrderNumber = orderNumber ? String(orderNumber).trim() : '';
-    const rawSubject = subject ? String(subject).trim() : '';
-    const rawMessage = String(message).trim();
+    const rawName = String(body.name ?? '').trim();
+    const rawEmail = String(body.email ?? '').trim();
+    const rawOrderNumber = body.orderNumber ? String(body.orderNumber).trim() : '';
+    const rawSubject = body.subject ? String(body.subject).trim() : '';
+    const rawMessage = String(body.message ?? '').trim();
 
     if (!rawName || !rawEmail || !rawMessage) {
-      return new Response(
-        JSON.stringify({ success: false, error: 'Name, email, and message are required.' }),
-        { status: 400, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+      return jsonResponse(
+        { success: false, error: 'Name, email, and message are required.' },
+        400
       );
     }
 
-    const smtpHost = (context.env?.ZOHO_SMTP_HOST || 'smtp.zoho.eu').trim();
-    const smtpPortRaw = Number(context.env?.ZOHO_SMTP_PORT || 465);
-    const smtpPort = Number.isFinite(smtpPortRaw) && smtpPortRaw > 0 ? smtpPortRaw : 465;
-    const smtpUser = (
-      context.env?.ZOHO_EMAIL ||
-      context.env?.ZOHO_USER ||
-      context.env?.ZOHO_SMTP_USER ||
-      ''
-    ).trim();
-    const smtpPass = (
-      context.env?.ZOHO_PASSWORD ||
-      context.env?.ZOHO_SMTP_PASS ||
-      context.env?.ZOHO_APP_PASSWORD ||
-      ''
-    ).trim();
+    if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(rawEmail)) {
+      return jsonResponse(
+        { success: false, error: 'Please provide a valid email address.' },
+        400
+      );
+    }
 
-    if (!smtpUser || !smtpPass) {
-      return new Response(
-        JSON.stringify({ success: false, error: 'Email service is not configured.' }),
-        { status: 503, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+    const smtpConfig = inspectZohoSmtpConfig(context.env);
+    if (!smtpConfig.configured) {
+      return jsonResponse(
+        {
+          success: false,
+          code: 'MISSING_SMTP_ENV',
+          error: 'Email service is not configured.',
+        },
+        503
       );
     }
 
     const adminEmail = (context.env?.ADMIN_EMAIL || 'lashaarsiashvili@gmail.com').trim();
     const supportEmail = (context.env?.SUPPORT_EMAIL || 'support@dbuystore.com').trim();
-    const recipients = [supportEmail, adminEmail].filter(Boolean);
+    const recipients = Array.from(new Set([supportEmail, adminEmail].filter(Boolean)));
 
     const safeName = escapeHtml(rawName);
     const safeEmail = escapeHtml(rawEmail);
@@ -215,11 +92,12 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
     const headerEmail = stripCrlf(rawEmail);
     const headerSubject = stripCrlf(rawSubject || 'New Inquiry');
 
-    const formattedDate = new Date().toLocaleString('en-US', {
-      dateStyle: 'medium',
-      timeStyle: 'short',
-      timeZone: 'UTC',
-    }) + ' UTC';
+    const formattedDate =
+      new Date().toLocaleString('en-US', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+        timeZone: 'UTC',
+      }) + ' UTC';
 
     // 1. Support team notification email (matching official DBUY styling)
     const notificationHtml = `
@@ -350,99 +228,55 @@ export const onRequestPost = async (context: { request: Request; env: Env }) => 
       </html>
     `;
 
-    // 1. Primary email dispatch (WorkerMailer with SMTPS raw socket fallback)
-    let sendMethod = '';
-    let lastSendErr: any = null;
-
+    // 1. Primary dispatch via shared zohoMailer helper
+    let sendResult: { method: string; host: string; port: number; from: string; to: string[] };
     try {
-      await WorkerMailer.send(
+      sendResult = await sendZohoTransactionalEmail(context.env, {
+        fromName: 'DBUY Contact Form',
+        to: recipients,
+        replyTo: headerEmail,
+        replyToName: headerName,
+        subject: `[DBUY Support] ${headerSubject} from ${headerName} (${headerEmail})`,
+        html: notificationHtml,
+        text: `Customer: ${rawName}\nEmail: ${rawEmail}\nOrder #: ${rawOrderNumber || 'N/A'}\nSubject: ${headerSubject}\n\nMessage:\n${rawMessage}`,
+      });
+    } catch (sendErr: any) {
+      const classified = classifySmtpError(sendErr);
+      console.error('[Cloudflare Pages Function] Contact dispatch failed:', classified.code, classified.detail);
+      return jsonResponse(
         {
-          host: smtpHost,
-          port: smtpPort,
-          secure: smtpPort === 465,
-          authType: ['login', 'plain'],
-          credentials: {
-            username: smtpUser,
-            password: smtpPass,
-          },
-          socketTimeoutMs: 15000,
-          responseTimeoutMs: 15000,
+          success: false,
+          code: classified.code,
+          error: 'Failed to dispatch email to support@dbuystore.com',
         },
-        {
-          from: { name: 'DBUY Contact Form', email: smtpUser },
-          to: recipients.map(r => ({ email: r })),
-          reply: { name: headerName, email: headerEmail },
-          subject: `[DBUY Support] ${headerSubject} from ${headerName} (${headerEmail})`,
-          html: notificationHtml,
-          text: `Customer: ${rawName}\nEmail: ${rawEmail}\nOrder #: ${rawOrderNumber || 'N/A'}\nSubject: ${headerSubject}\n\nMessage:\n${rawMessage}`,
-        }
-      );
-      sendMethod = 'WorkerMailer';
-    } catch (wmErr: any) {
-      console.warn('[Cloudflare Pages] WorkerMailer failed, trying direct socket fallback:', wmErr?.message || wmErr);
-      lastSendErr = wmErr;
-
-      try {
-        await sendSmtpsMail({
-          host: smtpHost,
-          port: smtpPort,
-          user: smtpUser,
-          pass: smtpPass,
-          from: `"DBUY Contact Form" <${smtpUser}>`,
-          to: recipients,
-          replyTo: `${headerName} <${headerEmail}>`,
-          subject: `[DBUY Support] ${headerSubject} from ${headerName} (${headerEmail})`,
-          html: notificationHtml,
-          text: `Customer: ${rawName}\nEmail: ${rawEmail}\nOrder #: ${rawOrderNumber || 'N/A'}\nSubject: ${headerSubject}\n\nMessage:\n${rawMessage}`,
-        });
-        sendMethod = 'DirectSocketFallback';
-        lastSendErr = null;
-      } catch (fallbackErr: any) {
-        lastSendErr = fallbackErr;
-      }
-    }
-
-    if (!sendMethod) {
-      console.error('[Cloudflare Pages Function] All dispatch attempts failed:', lastSendErr);
-      return new Response(
-        JSON.stringify({ success: false, error: 'Failed to dispatch email to support@dbuystore.com' }),
-        { status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        classified.status
       );
     }
 
-    // 2. Non-blocking customer auto-acknowledgement
+    // 2. Non-blocking customer auto-acknowledgement via the same shared helper
     try {
-      WorkerMailer.send(
-        {
-          host: smtpHost,
-          port: smtpPort,
-          secure: smtpPort === 465,
-          authType: ['login', 'plain'],
-          credentials: { username: smtpUser, password: smtpPass },
-        },
-        {
-          from: { name: 'DBUY Customer Care', email: smtpUser },
-          to: [{ name: headerName, email: headerEmail }],
-          subject: `Message Received - DBUY Customer Care [${headerSubject}]`,
-          html: customerAckHtml,
-          text: `Hello ${rawName},\n\nWe received your message regarding "${headerSubject}". Our team will respond shortly.\n\nBest regards,\nDBUY Support Team`,
-        }
-      ).catch(() => {});
+      sendZohoTransactionalEmail(context.env, {
+        fromName: 'DBUY Customer Care',
+        to: headerEmail,
+        subject: `Message Received - DBUY Customer Care [${headerSubject}]`,
+        html: customerAckHtml,
+        text: `Hello ${rawName},\n\nWe received your message regarding "${headerSubject}". Our team will respond shortly.\n\nBest regards,\nDBUY Support Team`,
+      }).catch(() => {});
     } catch {}
 
-    return new Response(
-      JSON.stringify({
+    return jsonResponse(
+      {
         success: true,
         message: 'Message successfully sent to DBUY Support',
-        method: sendMethod,
-      }),
-      { status: 200, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+        method: sendResult.method,
+      },
+      200
     );
   } catch (err: any) {
     console.error('[Cloudflare Pages Function] Contact Error:', err);
-    return new Response(
-      JSON.stringify({ success: false, error: 'Failed to dispatch email' }),
-      { status: 500, headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' } }
+    return jsonResponse(
+      { success: false, error: 'Failed to dispatch email' },
+      500
     );
   }
 };

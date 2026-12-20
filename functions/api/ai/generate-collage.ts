@@ -128,6 +128,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     });
 
     const styleGuidance: Record<string, string> = {
+      'lifestyle-bento':
+        'Lifestyle Split Grid (Bento / 2x2): Left column has flagship campaign headline and CTA; right 62% width is an asymmetrical Bento grid with item 0 as the large hero lifestyle tile (role="hero") and items 1-3 as crisp supporting detail tiles (role="tile"). Keep badgeText concise like "-20%", "Top Pick", or "Best Seller" only when backed by real pricing.',
+      'before-after':
+        'Before / After Setup Transformation: Dramatic split transformation banner contrasting an ordinary cluttered everyday setup (left) with an upgraded modern setup featuring the selected products (right). Emphasize upgrade/transformation benefit in heroTitle and concise product highlights.',
+      'occasion-strip':
+        'Occasion & Price 4-Card Strip: Amazon-style 4-card vertical deal strip with clean top and bottom overlay zones. Use concise category/occasion cardSubtitle labels (e.g. "Under $25" ONLY if price < 25, "Best Sellers", "Value Pick", "Tech Deals") and short punchy cardTitle.',
       'hero-pedestal':
         'Hero Pedestal Showcase: item 0 is the dominant foreground hero product (role="hero", x=50, y=54, scale=1.08-1.16, zIndex=6). Companion items sit symmetrically behind it on glowing podiums (x staggered 16-84, y=38-50, scale=0.76-0.92, zIndex=2-4).',
       'diagonal-action':

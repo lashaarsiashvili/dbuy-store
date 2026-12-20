@@ -30,15 +30,18 @@ import {
 import { useStore } from '../context/StoreContext';
 import { Product } from '../types';
 import {
+  CAMPAIGN_PROMPT_MODES,
   COMPOSITION_STYLES,
   COVER_ASPECT_RATIOS,
   COVER_PALETTES,
+  CampaignPromptMode,
   CampaignStatus,
   CollageCardLayout,
   CollageLayoutStyle,
   CoverAspectRatio,
   CoverPaletteId,
   HomepageCollage,
+  buildCampaignCoverPrompt,
   computeBundlePricing,
   getCampaignProductHref,
   getPaletteOption,
@@ -49,6 +52,7 @@ import {
   normalizeCampaignRecord,
   normalizeCollageStyle,
   resolveCampaignProduct,
+  resolveEffectivePromptMode,
   safeFetchJson,
   sanitizeSafeImageUrl,
 } from '../utils/collageTypes';
@@ -106,7 +110,12 @@ export const AdminCollageGenerator: React.FC = () => {
   const [coverImageUrl, setCoverImageUrl] = useState('');
   const [coverUrlDraft, setCoverUrlDraft] = useState('');
   const [coverAspectRatio, setCoverAspectRatio] = useState<CoverAspectRatio>('16:9');
+  const [coverPromptMode, setCoverPromptMode] = useState<CampaignPromptMode>('auto');
   const [coverCustomPrompt, setCoverCustomPrompt] = useState('');
+  const [masterPromptOverride, setMasterPromptOverride] = useState('');
+  const [showCompiledPrompt, setShowCompiledPrompt] = useState(false);
+  const [copiedPrompt, setCopiedPrompt] = useState(false);
+  const [lastRefImagesUsed, setLastRefImagesUsed] = useState<number | null>(null);
   const [generatedCoverPreview, setGeneratedCoverPreview] = useState('');
   const [isGeneratingCover, setIsGeneratingCover] = useState(false);
   const [isUploadingCover, setIsUploadingCover] = useState(false);
@@ -257,7 +266,10 @@ export const AdminCollageGenerator: React.FC = () => {
     setCoverImageUrl('');
     setCoverUrlDraft('');
     setCoverAspectRatio('16:9');
+    setCoverPromptMode('auto');
     setCoverCustomPrompt('');
+    setMasterPromptOverride('');
+    setLastRefImagesUsed(null);
     setGeneratedCoverPreview('');
     setCoverError(null);
     setHasAiDraft(false);
@@ -292,6 +304,9 @@ export const AdminCollageGenerator: React.FC = () => {
     setCoverImageUrl(c.coverImageUrl || '');
     setCoverUrlDraft(c.coverImageUrl || '');
     setCoverAspectRatio(c.coverAspectRatio);
+    setCoverPromptMode('auto');
+    setMasterPromptOverride('');
+    setLastRefImagesUsed(null);
     setGeneratedCoverPreview('');
     setCoverError(null);
     if (Array.isArray(c.selectedProductIds) && c.selectedProductIds.length > 0) {
@@ -406,6 +421,53 @@ export const AdminCollageGenerator: React.FC = () => {
     addToast('Campaign copy and product layout generated.', 'success');
   };
 
+  const compiledPromptInfo = useMemo(
+    () =>
+      buildCampaignCoverPrompt({
+        promptMode: coverPromptMode,
+        layoutStyle,
+        palette: coverPalette,
+        aspectRatio: coverAspectRatio,
+        title: title.trim() || heroTitle.trim() || 'Featured Tech Campaign',
+        headline: heroTitle.trim(),
+        subheadline: heroSubtitle.trim(),
+        customPrompt: coverCustomPrompt.trim(),
+        selectedProducts: selectedProducts.map((p) => ({
+          title: getProductTitle(p),
+          category: p.category || '',
+        })),
+      }),
+    [
+      coverPromptMode,
+      layoutStyle,
+      coverPalette,
+      coverAspectRatio,
+      title,
+      heroTitle,
+      heroSubtitle,
+      coverCustomPrompt,
+      selectedProducts,
+    ]
+  );
+
+  const effectivePromptMode = resolveEffectivePromptMode(coverPromptMode, layoutStyle);
+  const attachedRefProducts = useMemo(
+    () => selectedProducts.filter((p) => Boolean(getRealProductImage(p))).slice(0, 4),
+    [selectedProducts]
+  );
+
+  const handleCopyCompiledPrompt = async () => {
+    const textToCopy = masterPromptOverride.trim() || compiledPromptInfo.prompt;
+    try {
+      await navigator.clipboard?.writeText(textToCopy);
+      setCopiedPrompt(true);
+      addToast('Campaign prompt copied to clipboard.', 'success');
+      setTimeout(() => setCopiedPrompt(false), 1800);
+    } catch {
+      setCopiedPrompt(false);
+    }
+  };
+
   const handleGenerateCoverImage = async () => {
     setCoverError(null);
     setIsGeneratingCover(true);
@@ -414,6 +476,8 @@ export const AdminCollageGenerator: React.FC = () => {
       success: boolean;
       url?: string;
       key?: string;
+      referenceImagesUsed?: number;
+      promptMode?: string;
       error?: string;
     }>('/api/ai/generate-campaign-cover', {
       method: 'POST',
@@ -425,12 +489,15 @@ export const AdminCollageGenerator: React.FC = () => {
         headline: heroTitle.trim(),
         subheadline: heroSubtitle.trim(),
         layoutType: layoutStyle,
+        promptMode: coverPromptMode,
         palette: coverPalette,
         aspectRatio: coverAspectRatio,
         customPrompt: coverCustomPrompt.trim(),
+        masterPromptOverride: masterPromptOverride.trim(),
         selectedProducts: selectedProducts.map((p) => ({
           title: getProductTitle(p),
           category: p.category || '',
+          imageUrl: getRealProductImage(p),
         })),
       }),
     });
@@ -455,8 +522,18 @@ export const AdminCollageGenerator: React.FC = () => {
       return;
     }
 
+    const refCount =
+      typeof result.data.referenceImagesUsed === 'number'
+        ? result.data.referenceImagesUsed
+        : null;
+    setLastRefImagesUsed(refCount);
     setGeneratedCoverPreview(safeUrl);
-    addToast('Cover image generated. Preview it and click "Use as Campaign Cover".', 'success');
+    addToast(
+      refCount && refCount > 0
+        ? `Cover image generated using ${refCount} real product reference photo(s). Click "Use as Campaign Cover" to apply.`
+        : 'Cover image generated. Preview it and click "Use as Campaign Cover".',
+      'success'
+    );
   };
 
   const handleApplyGeneratedCover = () => {
@@ -1398,6 +1475,69 @@ export const AdminCollageGenerator: React.FC = () => {
               Generate a bespoke backdrop tailored to this campaign&rsquo;s title, palette, and selected products. Existing product R2 images are never touched.
             </p>
 
+            {/* Template Prompt Mode Selector */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-semibold text-slate-300">
+                Visual Prompt Template Mode
+              </label>
+              <select
+                value={coverPromptMode}
+                onChange={(e) => {
+                  setCoverPromptMode(e.target.value as CampaignPromptMode);
+                  setMasterPromptOverride('');
+                }}
+                className="w-full bg-[#131926] border border-slate-700 rounded-xl px-3 py-2 text-xs text-white focus:outline-none focus:border-amber-400"
+              >
+                {CAMPAIGN_PROMPT_MODES.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-slate-400">
+                {
+                  CAMPAIGN_PROMPT_MODES.find((m) => m.id === coverPromptMode)
+                    ?.description
+                }
+              </p>
+            </div>
+
+            {/* Real Product Reference Photos Strip */}
+            {effectivePromptMode !== 'studio-backdrop' && (
+              <div className="rounded-xl border border-slate-700/80 bg-[#131926]/80 p-3 space-y-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-emerald-300">
+                    Real Product Reference Photos ({attachedRefProducts.length}/4)
+                  </span>
+                  <span className="text-slate-400">Grounded in AI image</span>
+                </div>
+                {attachedRefProducts.length > 0 ? (
+                  <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
+                    {attachedRefProducts.map((p) => (
+                      <div
+                        key={p.id}
+                        className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#0b101d] pr-2 p-1 shrink-0 max-w-[165px]"
+                      >
+                        <img
+                          src={getRealProductImage(p)}
+                          alt={getProductTitle(p)}
+                          referrerPolicy="no-referrer"
+                          className="w-7 h-7 rounded bg-white object-contain p-0.5 shrink-0"
+                        />
+                        <span className="text-[10px] text-slate-200 truncate">
+                          {getProductTitle(p)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-slate-400">
+                    Select products with stored catalog images above to ground exact product fidelity.
+                  </p>
+                )}
+              </div>
+            )}
+
             {/* Aspect Ratio Selector */}
             <div className="grid grid-cols-3 gap-2">
               {COVER_ASPECT_RATIOS.map((opt) => {
@@ -1431,10 +1571,69 @@ export const AdminCollageGenerator: React.FC = () => {
                 rows={2}
                 value={coverCustomPrompt}
                 onChange={(e) => setCoverCustomPrompt(e.target.value)}
-                placeholder="e.g. Dark matte architectural pedestal with subtle diagonal light beams, sleek minimalist studio mood..."
+                placeholder="e.g. Warm natural window side light on matte walnut desk, shallow depth of field, authentic everyday room mood..."
                 maxLength={500}
                 className="w-full bg-[#131926] border border-slate-700 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-amber-400 resize-none"
               />
+            </div>
+
+            {/* Collapsible Compiled Master Prompt Viewer / Editor */}
+            <div className="rounded-xl border border-slate-800 bg-[#0b101d] overflow-hidden">
+              <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-800/80">
+                <button
+                  type="button"
+                  onClick={() => setShowCompiledPrompt((prev) => !prev)}
+                  className="text-left text-xs font-semibold text-cyan-300 hover:text-cyan-200 cursor-pointer flex items-center gap-1.5"
+                >
+                  <span>
+                    {showCompiledPrompt
+                      ? 'Hide Compiled Master Prompt'
+                      : 'View / Edit Compiled Master Prompt'}
+                  </span>
+                  {masterPromptOverride.trim() && (
+                    <span className="text-[10px] text-amber-300 font-normal">
+                      (Customized)
+                    </span>
+                  )}
+                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {masterPromptOverride.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setMasterPromptOverride('')}
+                      className="text-[10px] font-semibold text-slate-400 hover:text-white px-2 py-1 rounded border border-slate-700 cursor-pointer"
+                    >
+                      Reset
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleCopyCompiledPrompt}
+                    className="inline-flex items-center gap-1 text-[10px] font-semibold text-slate-200 hover:text-white px-2 py-1 rounded border border-slate-700 bg-[#131926] cursor-pointer"
+                  >
+                    {copiedPrompt ? (
+                      <Check className="w-3 h-3 text-emerald-400" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>{copiedPrompt ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
+              </div>
+              {showCompiledPrompt && (
+                <div className="p-2.5 space-y-1.5">
+                  <textarea
+                    rows={8}
+                    value={masterPromptOverride || compiledPromptInfo.prompt}
+                    onChange={(e) => setMasterPromptOverride(e.target.value)}
+                    maxLength={4000}
+                    className="w-full bg-[#131926] border border-slate-700/80 rounded-lg px-3 py-2 text-[11px] leading-relaxed font-mono text-slate-200 focus:outline-none focus:border-cyan-500 resize-y"
+                  />
+                  <p className="text-[10px] text-slate-400">
+                    Auto-filled with live products and palette. Editing here overrides the prompt for this generation only.
+                  </p>
+                </div>
+              )}
             </div>
 
             {/* Generate & Regenerate Buttons */}
@@ -1496,8 +1695,13 @@ export const AdminCollageGenerator: React.FC = () => {
             {/* Generated Preview & Apply Action */}
             {generatedCoverPreview && (
               <div className="space-y-2.5 rounded-xl border border-amber-500/40 bg-[#131926] p-3">
-                <div className="flex items-center justify-between text-[11px] text-amber-200 font-semibold">
-                  <span>Generated Preview ({coverAspectRatio})</span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-200 font-semibold">
+                  <span>
+                    Generated Preview ({coverAspectRatio})
+                    {lastRefImagesUsed !== null && lastRefImagesUsed > 0
+                      ? ` · ${lastRefImagesUsed} ref photo${lastRefImagesUsed === 1 ? '' : 's'} grounded`
+                      : ''}
+                  </span>
                   <span>{getPaletteOption(coverPalette).label}</span>
                 </div>
                 <div className="overflow-hidden rounded-lg border border-slate-700 bg-black">

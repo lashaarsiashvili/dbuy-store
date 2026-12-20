@@ -297,10 +297,13 @@ export const AdminDashboard: React.FC = () => {
   const [vaultLastSavedAt, setVaultLastSavedAt] = useState<string | null>(null);
   const [vaultRowStatuses, setVaultRowStatuses] = useState<Record<string, VaultRowSaveState>>({});
   const [vaultRowErrors, setVaultRowErrors] = useState<Record<string, string>>({});
+  const [vaultCatalogCount, setVaultCatalogCount] = useState<number | null>(null);
+  const [vaultWarning, setVaultWarning] = useState<string | null>(null);
 
   const adminHeaders = useMemo(() => {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
     };
     if (adminSecretSlug) headers['X-Admin-Slug'] = adminSecretSlug;
     const token =
@@ -327,6 +330,10 @@ export const AdminDashboard: React.FC = () => {
         if (result.settings && Number.isFinite(result.settings.globalTaxFeePercent)) {
           setGlobalTaxFeePercent(result.settings.globalTaxFeePercent);
         }
+        if (typeof result.catalogCount === 'number' && Number.isFinite(result.catalogCount)) {
+          setVaultCatalogCount(result.catalogCount);
+        }
+        setVaultWarning(result.warning || null);
         // Build from authoritative D1 snapshot so stale local errors/values cannot skew KPIs.
         const d1Vault = result.vault || {};
         const { vault: catalogShells } = syncProductsToSupplierVault(productsRef.current, {});
@@ -358,7 +365,7 @@ export const AdminDashboard: React.FC = () => {
         setIsVaultHydrating(false);
         return true;
       } else {
-        setVaultLoadError(result.error || 'Failed to load Supplier Vault from D1');
+        setVaultLoadError(result.error || `HTTP ${result.status}: Failed to load Supplier Vault from D1`);
         setIsVaultHydrating(false);
         return false;
       }
@@ -383,13 +390,20 @@ export const AdminDashboard: React.FC = () => {
 
   const handleGlobalTaxFeePercentChange = useCallback(async (pct: number): Promise<boolean> => {
     const clamped = Math.min(100, Math.max(0, pct));
-    setGlobalTaxFeePercent(clamped);
-    saveSupplierVaultSettings({ globalTaxFeePercent: clamped });
     setVaultSaveStatus('saving');
     setVaultSaveError(null);
 
     const result = await saveSupplierVaultSettingsToCloud({ globalTaxFeePercent: clamped }, adminHeaders);
     if (result.ok) {
+      const savedPct =
+        result.settings && Number.isFinite(result.settings.globalTaxFeePercent)
+          ? result.settings.globalTaxFeePercent
+          : clamped;
+      setGlobalTaxFeePercent(savedPct);
+      saveSupplierVaultSettings({ globalTaxFeePercent: savedPct });
+      if (typeof result.catalogCount === 'number' && Number.isFinite(result.catalogCount)) {
+        setVaultCatalogCount(result.catalogCount);
+      }
       if (result.entries && Object.keys(result.entries).length > 0) {
         setSupplierVault((prev) => {
           const next = { ...prev, ...result.entries };
@@ -404,9 +418,10 @@ export const AdminDashboard: React.FC = () => {
       await hydrateSupplierVaultFromD1({ preserveSaveStatus: true });
       return true;
     } else {
+      const msg = result.error || `HTTP ${result.status}: Failed to save global tax setting to D1`;
       setVaultSaveStatus('error');
-      setVaultSaveError(result.error || 'Failed to save global tax setting to D1');
-      addToast(result.error || 'Failed to save global tax setting to D1', 'error');
+      setVaultSaveError(msg);
+      addToast(msg, 'error');
       return false;
     }
   }, [adminHeaders, addToast, hydrateSupplierVaultFromD1]);
@@ -444,10 +459,13 @@ export const AdminDashboard: React.FC = () => {
         setVaultRowStatuses((prev) => ({ ...prev, [productId]: 'saved' }));
         setVaultSaveStatus('saved');
         setVaultLastSavedAt(result.updatedAt || new Date().toISOString());
+        if (typeof result.catalogCount === 'number' && Number.isFinite(result.catalogCount)) {
+          setVaultCatalogCount(result.catalogCount);
+        }
         await hydrateSupplierVaultFromD1({ preserveSaveStatus: true });
         return true;
       } else {
-        const msg = result.error || 'Failed to save to D1';
+        const msg = result.error || `HTTP ${result.status}: Failed to save to D1`;
         setVaultRowStatuses((prev) => ({ ...prev, [productId]: 'error' }));
         setVaultRowErrors((prev) => ({ ...prev, [productId]: msg }));
         setVaultSaveStatus('error');
@@ -501,28 +519,65 @@ export const AdminDashboard: React.FC = () => {
   const [showSmtpPass, setShowSmtpPass] = useState(false);
   const [hasServerPass, setHasServerPass] = useState(true);
   const [testingSmtp, setTestingSmtp] = useState(false);
-  const [smtpTestResult, setSmtpTestResult] = useState<{ success?: boolean; message?: string; error?: string } | null>(null);
+  const [smtpTestResult, setSmtpTestResult] = useState<{
+    success?: boolean;
+    status?: number;
+    code?: string;
+    message?: string;
+    error?: string;
+    hint?: string;
+    method?: string;
+    host?: string;
+    port?: number;
+    from?: string;
+    to?: string[];
+    durationMs?: number;
+    missing?: string[];
+    runtime?: string;
+  } | null>(null);
 
-  // Fetch messages and SMTP info
+  const parseJsonTextSafely = (rawText: string): any | null => {
+    const trimmed = rawText.trim();
+    if (!trimmed) return null;
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  };
+
+  // Fetch messages and Cloudflare-native Zoho SMTP status
   const fetchSmtpAndMessages = async () => {
     try {
-      const [msgRes, smtpRes] = await Promise.all([
-        smartApiFetch('/api/contact/messages').then(r => r.json() as Promise<any>),
-        smartApiFetch('/api/admin/smtp').then(r => r.json() as Promise<any>)
-      ]);
-      if (msgRes?.success) setContactMessages(msgRes.messages || []);
-      if (smtpRes?.success) {
+      const msgRes = await smartApiFetch('/api/contact/messages', { credentials: 'include' });
+      const msgText = await msgRes.text();
+      const msgJson = parseJsonTextSafely(msgText);
+      if (msgJson?.success) setContactMessages(msgJson.messages || []);
+    } catch (err) {
+      console.warn('Error fetching contact messages:', err);
+    }
+
+    try {
+      const smtpRes = await smartApiFetch('/api/admin/zoho-test', {
+        method: 'GET',
+        credentials: 'include',
+      });
+      const smtpText = await smtpRes.text();
+      const smtpJson = parseJsonTextSafely(smtpText);
+      if (smtpJson?.success) {
         setSmtpForm(prev => ({
           ...prev,
-          host: smtpRes.host || 'smtp.zoho.eu',
-          port: smtpRes.port || 465,
-          user: smtpRes.user || 'support@dbuystore.com',
+          host: smtpJson.host || 'smtp.zoho.eu',
+          port: smtpJson.port || 465,
+          user: smtpJson.user || prev.user || 'support@dbuystore.com',
           pass: prev.pass || '',
         }));
-        setHasServerPass(smtpRes.hasPass ?? true);
+        setHasServerPass(Boolean(smtpJson.hasPass));
+      } else if (smtpRes.status === 503) {
+        setHasServerPass(false);
       }
     } catch (err) {
-      console.warn('Error fetching SMTP or messages:', err);
+      console.warn('Error fetching Zoho SMTP status:', err);
     }
   };
 
@@ -572,22 +627,21 @@ export const AdminDashboard: React.FC = () => {
     try {
       const res = await smartApiFetch('/api/admin/smtp', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(smtpForm),
       });
-      let data: any = {};
-      const contentType = res.headers.get('content-type');
-      if (contentType && contentType.includes('application/json')) {
-        data = await res.json();
-      } else {
-        const text = await res.text();
-        data = { 
-          success: false, 
-          error: res.status === 405 
-            ? (isKa ? 'სტატიკური ჰოსტინგის შეცდომა (405): რეალურ ჰოსტინგზე გაშვებულია მხოლოდ ფრონტენდი backend სერვერის (server.cjs) გარეშე. გააშვით Full-Stack Node.js სერვერი (npm start) ან მიუთითეთ /api რედაირექტი.' : 'Static Hosting Error (405): Your production host is serving static files without running the Node.js backend (server.cjs). Please run as Full-Stack Node.js app (npm start) or configure /api rewrite.')
-            : `Server response error (${res.status}): ${text.substring(0, 200) || 'Empty response'}` 
-        };
-      }
+      const rawText = await res.text();
+      const parsed = parseJsonTextSafely(rawText);
+      const data: any = parsed ?? {
+        success: false,
+        error:
+          res.status === 404 || res.status === 405
+            ? isKa
+              ? 'Cloudflare Pages-ზე Zoho SMTP პარამეტრები ინახება Environment Variables-ში (ZOHO_SMTP_HOST, ZOHO_SMTP_PORT, ZOHO_SMTP_USER, ZOHO_SMTP_PASS). გამოიყენეთ ქვემოთ/ზემოთ მოცემული „Test Zoho SMTP Connection“ ღილაკი /api/admin/zoho-test-ით შესამოწმებლად.'
+              : 'On Cloudflare Pages, Zoho SMTP credentials are managed via Environment Variables (ZOHO_SMTP_HOST, ZOHO_SMTP_PORT, ZOHO_SMTP_USER, ZOHO_SMTP_PASS). Use "Test Zoho SMTP Connection" to verify live delivery via /api/admin/zoho-test.'
+            : `Unexpected server response (HTTP ${res.status}): ${rawText.substring(0, 200) || 'Empty response'}`,
+      };
       if (data.success) {
         setHasServerPass(data.smtp?.hasPass ?? true);
         addToast(isKa ? 'Zoho SMTP პარამეტრები წარმატებით შენახულია!' : 'Zoho SMTP settings saved successfully!', 'success');
@@ -603,61 +657,93 @@ export const AdminDashboard: React.FC = () => {
     setTestingSmtp(true);
     setSmtpTestResult(null);
     try {
-      const res = await smartApiFetch('/api/admin/smtp/test', {
+      const res = await smartApiFetch('/api/admin/zoho-test', {
         method: 'POST',
+        credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(smtpForm),
+        body: JSON.stringify({}),
       });
-      let data: any = {};
-      const contentType = res.headers.get('content-type');
-      if (contentType && contentType.includes('application/json')) {
-        data = await res.json();
-      } else {
-        const text = await res.text();
-        data = { 
-          success: false, 
-          error: res.status === 405 
-            ? (isKa ? 'სტატიკური ჰოსტინგის შეცდომა (405): რეალურ ჰოსტინგზე გაშვებულია მხოლოდ ფრონტენდი backend სერვერის (server.cjs) გარეშე. გააშვით Full-Stack Node.js სერვერი (npm start) ან მიუთითეთ /api რედაირექტი.' : 'Static Hosting Error (405): Your production host is serving static files without running the Node.js backend (server.cjs). Please run as Full-Stack Node.js app (npm start) or configure /api rewrite.')
-            : `Server response error (${res.status}): ${text.substring(0, 200) || 'Empty response'}` 
+      const rawText = await res.text();
+      const parsed = parseJsonTextSafely(rawText);
+
+      if (!parsed) {
+        const snippet = rawText.trim().slice(0, 240);
+        const fallbackError =
+          res.status === 401
+            ? isKa
+              ? 'ადმინის სესია ვერ დადასტურდა (401). ხელახლა შედით ადმინის Google ანგარიშით.'
+              : 'Admin session missing or expired (HTTP 401). Please sign in again with your admin Google account.'
+            : res.status === 403
+            ? isKa
+              ? 'წვდომა აკრძალულია (403). მიმდინარე ანგარიშს არ აქვს ადმინის უფლებები.'
+              : 'Access denied (HTTP 403). Your signed-in account does not have admin permissions.'
+            : res.status === 503
+            ? isKa
+              ? 'Zoho SMTP environment ცვლადები არ არის კონფიგურირებული Cloudflare Pages-ზე (503).'
+              : 'Zoho SMTP environment variables are not configured on Cloudflare Pages (HTTP 503).'
+            : snippet
+            ? `Non-JSON response from /api/admin/zoho-test (HTTP ${res.status}): ${snippet}`
+            : `Empty response body from /api/admin/zoho-test (HTTP ${res.status}).`;
+
+        const diagResult = {
+          success: false,
+          status: res.status,
+          code: res.status === 401 || res.status === 403 || res.status === 503 ? `HTTP_${res.status}` : 'INVALID_RESPONSE',
+          error: fallbackError,
+          hint:
+            res.status === 503
+              ? 'Add ZOHO_SMTP_USER and ZOHO_SMTP_PASS in Cloudflare Pages → Settings → Environment variables and redeploy.'
+              : res.status === 401 || res.status === 403
+              ? 'Verify you are logged in with your admin Google account on www.dbuystore.com.'
+              : 'Verify the Cloudflare Pages Function functions/api/admin/zoho-test.ts is deployed and returning JSON.',
         };
+        setSmtpTestResult(diagResult);
+        addToast(fallbackError, 'error');
+        return;
       }
-      setSmtpTestResult(data);
-      if (data.success) {
+
+      const result = {
+        ...parsed,
+        status: typeof parsed.status === 'number' ? parsed.status : res.status,
+      };
+      setSmtpTestResult(result);
+
+      if (res.ok && result.success) {
         setHasServerPass(true);
-        addToast(isKa ? 'Zoho Mail SMTP დაკავშირდა წარმატებით! ტესტი გაიგზავნა.' : 'Zoho Mail SMTP connected successfully! Test email sent.', 'success');
+        addToast(
+          isKa
+            ? 'Zoho Mail SMTP დაკავშირდა Cloudflare Pages-დან! ტესტ-იმეილი გაიგზავნა.'
+            : 'Zoho Mail SMTP connected via Cloudflare Pages! Test email sent.',
+          'success'
+        );
       } else {
-        addToast(data.error || 'SMTP Connection Test Failed', 'error');
+        if (result.status === 503 || result.code === 'MISSING_SMTP_ENV') {
+          setHasServerPass(false);
+        }
+        const shortErr =
+          result.status === 401
+            ? isKa ? '401: ადმინის სესია საჭიროა' : '401: Admin session required'
+            : result.status === 403
+            ? isKa ? '403: წვდომა აკრძალულია' : '403: Admin access denied'
+            : result.status === 503
+            ? isKa ? '503: Zoho SMTP ცვლადები აკლია' : '503: Zoho SMTP env vars missing'
+            : result.error || `SMTP test failed (HTTP ${result.status})`;
+        addToast(shortErr, 'error');
       }
     } catch (err: any) {
-      // Verify if the server completed the SMTP verification and auto-saved
-      try {
-        const checkRes = await smartApiFetch('/api/admin/smtp');
-        if (checkRes.ok) {
-          const checkData: any = await checkRes.json();
-          if (checkData.hasPass) {
-            setHasServerPass(true);
-            setSmtpTestResult({
-              success: true,
-              message: isKa
-                ? 'Zoho Mail SMTP ტესტი წარმატებით დასრულდა! ტესტ-იმეილი გაიგზავნა support@dbuystore.com-ზე.'
-                : 'Zoho Mail SMTP test completed successfully! Test email was dispatched to support@dbuystore.com.',
-            });
-            addToast(isKa ? 'Zoho Mail SMTP წარმატებით დაკავშირდა!' : 'Zoho Mail SMTP connected successfully!', 'success');
-            return;
-          }
-        }
-      } catch {
-        // Ignore fallback check failure
-      }
+      const errMsg =
+        err?.message === 'Failed to fetch'
+          ? isKa
+            ? 'ქსელის შეცდომა /api/admin/zoho-test მოთხოვნისას. შეამოწმეთ ინტერნეტ კავშირი და Cloudflare Pages სტატუსი.'
+            : 'Network error calling /api/admin/zoho-test. Check your connection and Cloudflare Pages deployment status.'
+          : err?.message || 'Network error during Zoho Mail test';
 
-      const errMsg = err?.message === 'Failed to fetch'
-        ? (isKa 
-            ? 'მოთხოვნის გაგზავნისას დაფიქსირდა ქსელის ტაიმაუტი. თუ თქვენს Inbox-ში ტესტ-იმეილი მოვიდა, Zoho Mail SMTP წარმატებით ჩაერთო!' 
-            : 'Network timeout during test request. If you received the test email in your Inbox, Zoho Mail SMTP is active and working!')
-        : (err?.message || 'Network error during test');
-
-      setSmtpTestResult({ success: false, error: errMsg });
-      addToast(isKa ? 'შეტყობინება SMTP ტესტის შესახებ' : 'SMTP Test Note', 'error');
+      setSmtpTestResult({
+        success: false,
+        code: 'NETWORK_ERROR',
+        error: errMsg,
+      });
+      addToast(isKa ? 'SMTP ტესტის შეცდომა' : 'SMTP Test Error', 'error');
     } finally {
       setTestingSmtp(false);
     }
@@ -3571,7 +3657,6 @@ export const AdminDashboard: React.FC = () => {
         {/* TAB: HOMEPAGE (HERO SLIDER & FEATURED CATEGORIES) */}
         {activeTab === 'homepage' && <AdminHomepageManager />}
         {activeTab === 'collage' && <AdminCollageGenerator />}
-        {activeTab === 'supplier_vault' && <SupplierVaultTab />}
 
         {/* TAB 0: TRAFFIC & COUNTRY ANALYTICS */}
         {activeTab === 'analytics' && <AdminAnalytics />}
@@ -5993,25 +6078,91 @@ export const AdminDashboard: React.FC = () => {
               {/* SMTP Connection Result Banner */}
               {smtpTestResult && (
                 <div className={`p-4 rounded-2xl border text-xs leading-relaxed transition-all ${
-                  smtpTestResult.success 
-                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900' 
-                    : 'bg-red-50 border-red-200 text-red-900'
+                  smtpTestResult.success
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900 dark:bg-emerald-950/40 dark:border-emerald-800/70 dark:text-emerald-100'
+                    : smtpTestResult.status === 401 || smtpTestResult.status === 403
+                    ? 'bg-amber-50 border-amber-200 text-amber-950 dark:bg-amber-950/40 dark:border-amber-800/70 dark:text-amber-100'
+                    : smtpTestResult.status === 503
+                    ? 'bg-sky-50 border-sky-200 text-sky-950 dark:bg-sky-950/40 dark:border-sky-800/70 dark:text-sky-100'
+                    : 'bg-red-50 border-red-200 text-red-900 dark:bg-red-950/40 dark:border-red-800/70 dark:text-red-100'
                 }`}>
                   <div className="flex items-start space-x-2.5">
                     {smtpTestResult.success ? (
-                      <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                      <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                     ) : (
-                      <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                      <AlertTriangle className={`w-5 h-5 shrink-0 mt-0.5 ${
+                        smtpTestResult.status === 401 || smtpTestResult.status === 403
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : smtpTestResult.status === 503
+                          ? 'text-sky-600 dark:text-sky-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`} />
                     )}
-                    <div className="space-y-1">
-                      <p className="font-bold text-sm">
-                        {smtpTestResult.success 
-                          ? (isKa ? '✅ Zoho Mail SMTP წარმატებით დაკავშირდა!' : '✅ Zoho Mail SMTP Connected Successfully!')
-                          : (isKa ? '❌ Zoho Mail-თან დაკავშირება ვერ მოხერხდა' : '❌ Zoho Mail Connection Failed')}
-                      </p>
-                      <p className="text-xs opacity-90">{smtpTestResult.message || smtpTestResult.error}</p>
+                    <div className="space-y-1.5 min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-bold text-sm">
+                          {smtpTestResult.success
+                            ? (isKa ? '✅ Zoho Mail SMTP წარმატებით დაკავშირდა!' : '✅ Zoho Mail SMTP Connected Successfully!')
+                            : smtpTestResult.status === 401
+                            ? (isKa ? '🔒 401 — ადმინის ავტორიზაცია საჭიროა' : '🔒 401 — Admin Sign-In Required')
+                            : smtpTestResult.status === 403
+                            ? (isKa ? '⛔ 403 — ადმინის წვდომა აკრძალულია' : '⛔ 403 — Admin Privileges Required')
+                            : smtpTestResult.status === 503
+                            ? (isKa ? '⚙️ 503 — Cloudflare SMTP ცვლადები არ არის დაყენებული' : '⚙️ 503 — Cloudflare SMTP Secrets Not Configured')
+                            : (isKa ? '❌ Zoho Mail SMTP შეცდომა' : '❌ Zoho Mail SMTP Diagnostic Failure')}
+                        </p>
+                        {smtpTestResult.status && (
+                          <span className="px-2 py-0.5 rounded-md font-mono text-[10px] font-bold bg-white/75 dark:bg-slate-900/60 border border-current/15">
+                            HTTP {smtpTestResult.status}
+                          </span>
+                        )}
+                        {smtpTestResult.code && (
+                          <span className="px-2 py-0.5 rounded-md font-mono text-[10px] font-semibold bg-white/75 dark:bg-slate-900/60 border border-current/15">
+                            {smtpTestResult.code}
+                          </span>
+                        )}
+                      </div>
+
+                      <p className="text-xs opacity-95">{smtpTestResult.message || smtpTestResult.error}</p>
+
+                      {(smtpTestResult.host || smtpTestResult.method || typeof smtpTestResult.durationMs === 'number' || smtpTestResult.to?.length) && (
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] font-mono opacity-85 pt-0.5">
+                          {smtpTestResult.host && (
+                            <span>Host: {smtpTestResult.host}:{smtpTestResult.port || 465}</span>
+                          )}
+                          {smtpTestResult.method && (
+                            <span>Transport: {smtpTestResult.method}</span>
+                          )}
+                          {typeof smtpTestResult.durationMs === 'number' && (
+                            <span>Latency: {smtpTestResult.durationMs}ms</span>
+                          )}
+                          {smtpTestResult.to && smtpTestResult.to.length > 0 && (
+                            <span>To: {smtpTestResult.to.join(', ')}</span>
+                          )}
+                        </div>
+                      )}
+
+                      {smtpTestResult.missing && smtpTestResult.missing.length > 0 && (
+                        <div className="bg-white/70 dark:bg-slate-900/50 p-2.5 rounded-lg border border-current/15 space-y-1">
+                          <p className="text-[11px] font-bold">
+                            {isKa ? 'აკლია Cloudflare Pages ცვლადები:' : 'Missing Cloudflare Pages environment variables:'}
+                          </p>
+                          <ul className="list-disc list-inside font-mono text-[11px] space-y-0.5">
+                            {smtpTestResult.missing.map((item) => (
+                              <li key={item}>{item}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+
+                      {smtpTestResult.hint && (
+                        <p className="text-[11px] bg-white/65 dark:bg-slate-900/50 p-2 rounded-lg border border-current/15">
+                          <strong>{isKa ? 'რჩევა:' : 'Next step:'}</strong> {smtpTestResult.hint}
+                        </p>
+                      )}
+
                       {smtpTestResult.error && (
-                        <p className="text-[11px] font-mono bg-white/60 p-2 rounded-lg mt-2 border border-red-200/60">
+                        <p className="text-[11px] font-mono bg-white/60 dark:bg-slate-900/50 p-2 rounded-lg border border-current/15 break-words">
                           {smtpTestResult.error}
                         </p>
                       )}
@@ -6413,6 +6564,8 @@ export const AdminDashboard: React.FC = () => {
             lastSavedAt={vaultLastSavedAt}
             rowStatuses={vaultRowStatuses}
             rowErrors={vaultRowErrors}
+            d1CatalogCount={vaultCatalogCount}
+            d1Warning={vaultWarning}
             onRetryHydrate={() => hydrateSupplierVaultFromD1()}
           />
         )}

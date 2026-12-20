@@ -55,6 +55,8 @@ interface SupplierVaultTabProps {
   lastSavedAt?: string | null;
   rowStatuses?: Record<string, VaultRowSaveState>;
   rowErrors?: Record<string, string>;
+  d1CatalogCount?: number | null;
+  d1Warning?: string | null;
   onRetryHydrate?: () => Promise<boolean> | void;
 }
 
@@ -103,12 +105,12 @@ function parseOptionalNumber(raw: string, max?: number): number | null {
 }
 
 export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
-  products,
-  vault,
-  globalTaxFeePercent,
+  products = [],
+  vault = {},
+  globalTaxFeePercent = 10,
   onGlobalTaxFeePercentChange,
   onUpdateEntry,
-  highlightedProductId,
+  highlightedProductId = null,
   onClearHighlight,
   onJumpToCatalogProduct,
   isKa = false,
@@ -120,6 +122,8 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
   lastSavedAt = null,
   rowStatuses = {},
   rowErrors = {},
+  d1CatalogCount = null,
+  d1Warning = null,
   onRetryHydrate,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
@@ -436,11 +440,11 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
     if (status === 'error') {
       return (
         <span
-          className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-600 dark:text-rose-400"
+          className="inline-flex items-center gap-1 text-[10px] font-bold text-rose-600 dark:text-rose-400 text-right max-w-[170px] truncate"
           title={errText || 'Failed to save to D1'}
         >
-          <AlertTriangle className="w-3 h-3" />
-          <span>{isKa ? 'შეცდომა' : 'Save failed'}</span>
+          <AlertTriangle className="w-3 h-3 shrink-0" />
+          <span className="truncate">{errText || (isKa ? 'შეცდომა' : 'Save failed')}</span>
         </span>
       );
     }
@@ -511,6 +515,16 @@ export const SupplierVaultTab: React.FC<SupplierVaultTabProps> = ({
             {lastSavedAt && !loadError && saveStatus !== 'error' && (
               <span className="ml-2 text-[10px] opacity-75 font-mono">
                 {new Date(lastSavedAt).toLocaleTimeString()}
+              </span>
+            )}
+            {d1CatalogCount !== null && !loadError && saveStatus !== 'error' && (
+              <span className="ml-2 text-[10px] opacity-80 font-mono">
+                ({isKa ? `D1 კატალოგი: ${d1CatalogCount}` : `D1 catalog: ${d1CatalogCount}`})
+              </span>
+            )}
+            {d1Warning && !loadError && (
+              <span className="block text-[10px] font-semibold text-amber-700 dark:text-amber-300 mt-0.5">
+                {d1Warning}
               </span>
             )}
           </div>
