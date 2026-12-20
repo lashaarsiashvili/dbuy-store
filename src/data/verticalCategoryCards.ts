@@ -747,13 +747,83 @@ export function loadVerticalCardMediaOverrides(): VerticalCardMediaOverrideMap {
   }
 }
 
-export function saveVerticalCardMediaOverrides(map: VerticalCardMediaOverrideMap): void {
-  if (typeof window === 'undefined') return;
+export function saveVerticalCardMediaOverrides(map: VerticalCardMediaOverrideMap): boolean {
+  if (typeof window === 'undefined') return false;
   try {
     window.localStorage.setItem(VERTICAL_CARD_MEDIA_STORAGE_KEY, JSON.stringify(map));
+    return true;
   } catch {
-    // Ignore storage quota errors in restricted preview sessions
+    return false;
   }
+}
+
+export function isLocalSandboxHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = String(window.location.hostname || '').toLowerCase();
+  if (!host) return false;
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host.endsWith('.run.app') ||
+    host.includes('ais-dev-') ||
+    host.includes('ais-pre-')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function loadVerticalCardSandboxState(): HomepageCollage[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(VERTICAL_CARD_STATE_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as HomepageCollage[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveVerticalCardSandboxState(campaigns: HomepageCollage[]): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    window.localStorage.setItem(
+      VERTICAL_CARD_STATE_STORAGE_KEY,
+      JSON.stringify(campaigns)
+    );
+    window.dispatchEvent(new CustomEvent('dbuy-collages-updated'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function mergeCampaignLists(
+  remote: HomepageCollage[],
+  localSandbox: HomepageCollage[]
+): HomepageCollage[] {
+  const byId = new Map<string, HomepageCollage>();
+  for (const item of remote) {
+    if (item && item.id) byId.set(item.id, item);
+  }
+  for (const item of localSandbox) {
+    if (!item || !item.id) continue;
+    const existing = byId.get(item.id);
+    if (!existing) {
+      byId.set(item.id, item);
+      continue;
+    }
+    const existingTs = Date.parse(existing.updatedAt || '') || 0;
+    const localTs = Date.parse(item.updatedAt || '') || 0;
+    if (localTs >= existingTs) {
+      byId.set(item.id, item);
+    }
+  }
+  return Array.from(byId.values()).sort(
+    (a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0)
+  );
 }
 
 export interface ResolvedVerticalCardView {

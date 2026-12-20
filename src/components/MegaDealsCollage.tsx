@@ -9,7 +9,10 @@ import {
 import {
   ResolvedVerticalCardView,
   campaignToVerticalCardView,
+  isLocalSandboxHost,
   loadVerticalCardMediaOverrides,
+  loadVerticalCardSandboxState,
+  mergeCampaignLists,
 } from '../data/verticalCategoryCards';
 import { CategoryCampaignStrip } from './CategoryCampaignStrip';
 
@@ -24,36 +27,63 @@ export const MegaDealsCollage: React.FC = () => {
   } = useStore();
   const [activeCampaigns, setActiveCampaigns] = useState<HomepageCollage[]>([]);
 
-  // Safely fetch ALL active vertical category campaigns ordered by display_order
+  // Safely fetch active vertical category campaigns ordered by display_order.
+  // On local/AI Studio preview hosts, merge local sandbox edits without touching live D1/R2.
   useEffect(() => {
     let cancelled = false;
-    safeFetchJson<{ success: boolean; collages?: HomepageCollage[] }>(
-      '/api/collages?status=active',
-      {
-        method: 'GET',
-        credentials: 'include',
+    const isSandbox = isLocalSandboxHost();
+
+    const syncCampaigns = () => {
+      const localSandbox = isSandbox
+        ? loadVerticalCardSandboxState().map(normalizeCampaignRecord)
+        : [];
+
+      if (localSandbox.length > 0 && !cancelled) {
+        const localActives = localSandbox
+          .filter((c) => c.status === 'active' || c.isActive || c.is_active)
+          .sort((a, b) => {
+            const orderDiff = (a.displayOrder ?? 0) - (b.displayOrder ?? 0);
+            if (orderDiff !== 0) return orderDiff;
+            return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+          });
+        setActiveCampaigns(localActives);
       }
-    ).then((result) => {
-      if (
-        cancelled ||
-        !result.ok ||
-        !result.data?.success ||
-        !Array.isArray(result.data.collages)
-      ) {
-        return;
-      }
-      const actives = result.data.collages
-        .map(normalizeCampaignRecord)
-        .filter((c) => c.status === 'active' || c.isActive || c.is_active)
-        .sort((a, b) => {
-          const orderDiff = (a.displayOrder ?? 0) - (b.displayOrder ?? 0);
-          if (orderDiff !== 0) return orderDiff;
-          return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
-        });
-      setActiveCampaigns(actives);
-    });
+
+      safeFetchJson<{ success: boolean; collages?: HomepageCollage[] }>(
+        '/api/collages?status=active',
+        {
+          method: 'GET',
+          credentials: 'include',
+        }
+      ).then((result) => {
+        if (cancelled) return;
+        const remote =
+          result.ok && result.data?.success && Array.isArray(result.data.collages)
+            ? result.data.collages.map(normalizeCampaignRecord)
+            : [];
+        const combined = isSandbox ? mergeCampaignLists(remote, localSandbox) : remote;
+        if (combined.length === 0) return;
+
+        const actives = combined
+          .filter((c) => c.status === 'active' || c.isActive || c.is_active)
+          .sort((a, b) => {
+            const orderDiff = (a.displayOrder ?? 0) - (b.displayOrder ?? 0);
+            if (orderDiff !== 0) return orderDiff;
+            return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+          });
+        setActiveCampaigns(actives);
+      });
+    };
+
+    syncCampaigns();
+    if (isSandbox) {
+      window.addEventListener('dbuy-collages-updated', syncCampaigns);
+    }
     return () => {
       cancelled = true;
+      if (isSandbox) {
+        window.removeEventListener('dbuy-collages-updated', syncCampaigns);
+      }
     };
   }, []);
 
