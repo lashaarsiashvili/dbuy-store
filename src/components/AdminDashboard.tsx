@@ -17,6 +17,7 @@ import { ThemeCustomizer } from './ThemeCustomizer';
 import { ProductUrlImporter } from './ProductUrlImporter';
 import { AdminHomepageManager } from './AdminHomepageManager';
 import { AdminCollageGenerator } from './AdminCollageGenerator';
+import { ExternalCampaignsStudio } from './ExternalCampaignsStudio';
 import { SupplierVaultTab, type VaultRowSaveState } from './SupplierVaultTab';
 import { AdminPromotionsTab } from './AdminPromotionsTab';
 import { AdminDescriptionsTab } from './AdminDescriptionsTab';
@@ -283,7 +284,7 @@ export const AdminDashboard: React.FC = () => {
   }, [inspectingUser?.email]);
 
   // Tabs
-  const [activeTab, setActiveTab] = useState<'homepage' | 'analytics' | 'products' | 'descriptions' | 'promotions' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault' | 'collage'>('homepage');
+  const [activeTab, setActiveTab] = useState<'homepage' | 'analytics' | 'products' | 'descriptions' | 'promotions' | 'theme' | 'orders' | 'users' | 'security' | 'messages' | 'reviews' | 'supplier_vault' | 'collage' | 'external_campaigns'>('homepage');
 
   // Supplier Vault & Net Profit Calculator State (Authoritative D1 persistence)
   const [supplierVault, setSupplierVault] = useState<Record<string, SupplierVaultEntry>>(() => loadSupplierVault());
@@ -3654,6 +3655,18 @@ export const AdminDashboard: React.FC = () => {
           </button>
 
           <button
+            onClick={() => setActiveTab('external_campaigns')}
+            className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
+              activeTab === 'external_campaigns'
+                ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-400 shadow-sm border border-blue-200/80 dark:border-blue-700'
+                : 'text-slate-600 dark:text-slate-400 hover:text-blue-700 dark:hover:text-blue-300 hover:bg-white/50 dark:hover:bg-slate-800/50'
+            }`}
+          >
+            <Megaphone className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <span>{isKa ? 'გარე კამპანიები' : 'External Campaigns'}</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('supplier_vault')}
             className={`px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center space-x-2 shrink-0 ${
               activeTab === 'supplier_vault'
@@ -3677,6 +3690,7 @@ export const AdminDashboard: React.FC = () => {
         {/* TAB: HOMEPAGE (HERO SLIDER & FEATURED CATEGORIES) */}
         {activeTab === 'homepage' && <AdminHomepageManager />}
         {activeTab === 'collage' && <AdminCollageGenerator />}
+        {activeTab === 'external_campaigns' && <ExternalCampaignsStudio isKa={isKa} />}
 
         {/* TAB 0: TRAFFIC & COUNTRY ANALYTICS */}
         {activeTab === 'analytics' && <AdminAnalytics />}
