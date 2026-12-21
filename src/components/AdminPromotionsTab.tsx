@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../context/StoreContext';
 import { CachedImage } from './CachedImage';
 import { ADMIN_PRODUCT_CATEGORIES, normalizeProductCategory } from '../data/categoryNavigationData';
@@ -153,8 +153,11 @@ export const AdminPromotionsTab: React.FC<AdminPromotionsTabProps> = ({ isKa }) 
     products,
     formatPrice,
     promotionConfig,
+    promotionHydrated,
+    promotionSaving,
+    promotionError,
+    refreshPromotionConfig,
     toggleGlobalPromotion,
-    setActivePromotionCampaign,
     applyPromotionToProducts,
     setSingleProductBadge,
     clearAllPromotionOverrides,
@@ -164,10 +167,35 @@ export const AdminPromotionsTab: React.FC<AdminPromotionsTabProps> = ({ isKa }) 
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'hidden'>('all');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [bulkCampaignTarget, setBulkCampaignTarget] = useState<string>(promotionConfig.activeCampaign);
+  // Local UI-only preset picker — NEVER auto-enables or applies globally on mount/hydration.
+  const [selectedPresetId, setSelectedPresetId] = useState<PromotionCampaignId>(
+    promotionConfig.active_preset_id || PROMOTION_CAMPAIGNS[0].id
+  );
+  const [bulkCampaignTarget, setBulkCampaignTarget] = useState<string>(
+    promotionConfig.active_preset_id || PROMOTION_CAMPAIGNS[0].id
+  );
 
-  const activePreset =
-    PROMOTION_CAMPAIGNS.find((c) => c.id === promotionConfig.activeCampaign) || PROMOTION_CAMPAIGNS[0];
+  // Sync latest persisted server state when opening this tab (read-only GET with cache: 'no-store')
+  useEffect(() => {
+    refreshPromotionConfig();
+  }, [refreshPromotionConfig]);
+
+  // Keep picker aligned when server returns a live preset, without writing back to the server
+  useEffect(() => {
+    if (promotionConfig.global_promo_enabled && promotionConfig.active_preset_id) {
+      setSelectedPresetId(promotionConfig.active_preset_id);
+      setBulkCampaignTarget(promotionConfig.active_preset_id);
+    }
+  }, [promotionConfig.global_promo_enabled, promotionConfig.active_preset_id]);
+
+  const isGlobalEnabled = Boolean(
+    promotionConfig.global_promo_enabled && promotionConfig.active_preset_id
+  );
+  const livePreset = promotionConfig.active_preset_id
+    ? PROMOTION_CAMPAIGNS.find((c) => c.id === promotionConfig.active_preset_id) || null
+    : null;
+  const previewPreset =
+    PROMOTION_CAMPAIGNS.find((c) => c.id === selectedPresetId) || PROMOTION_CAMPAIGNS[0];
 
   const overrideCount = Object.keys(promotionConfig.productOverrides || {}).length;
 
@@ -247,13 +275,14 @@ export const AdminPromotionsTab: React.FC<AdminPromotionsTabProps> = ({ isKa }) 
   };
 
   const handleSelectCampaignPreset = (campaignId: PromotionCampaignId) => {
+    // Only selects the preset for preview & bulk/global buttons; never auto-applies or turns global promo ON.
+    setSelectedPresetId(campaignId);
     setBulkCampaignTarget(campaignId);
-    setActivePromotionCampaign(campaignId);
   };
 
   const handleApplyToSelected = (badgeLabel: string) => {
-    if (selectedIds.size === 0) return;
-    applyPromotionToProducts(Array.from(selectedIds), badgeLabel);
+    if (selectedIds.size === 0 || promotionSaving) return;
+    void applyPromotionToProducts(Array.from(selectedIds), badgeLabel);
   };
 
   return (
@@ -263,7 +292,7 @@ export const AdminPromotionsTab: React.FC<AdminPromotionsTabProps> = ({ isKa }) 
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
           <div className="flex items-start gap-4">
             <div className="shrink-0 hidden sm:block">
-              <PromoBadgePreview preset={activePreset} discountPercent={45} />
+              <PromoBadgePreview preset={livePreset || previewPreset} discountPercent={45} />
             </div>
             <div className="space-y-1.5">
               <div className="flex items-center gap-2.5 flex-wrap">
@@ -272,25 +301,39 @@ export const AdminPromotionsTab: React.FC<AdminPromotionsTabProps> = ({ isKa }) 
                 </h2>
                 <span
                   className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-                    promotionConfig.globalEnabled
+                    isGlobalEnabled
                       ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                       : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700'
                   }`}
                 >
-                  {promotionConfig.globalEnabled
+                  {!promotionHydrated
                     ? isKa
-                      ? 'გლობალური ჩართვა: ON'
-                      : 'Global Switch: ON'
+                      ? 'სერვერთან სინქრონიზაცია...'
+                      : 'Syncing with server...'
+                    : isGlobalEnabled && livePreset
+                    ? isKa
+                      ? `გლობალური ჩართვა: ON (${livePreset.name})`
+                      : `Global Switch: ON (${livePreset.name})`
                     : isKa
                     ? 'გლობალური ჩართვა: OFF'
                     : 'Global Switch: OFF'}
                 </span>
+                {promotionSaving && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                    {isKa ? 'ინახება...' : 'Saving...'}
+                  </span>
+                )}
               </div>
               <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 max-w-2xl leading-relaxed">
                 {isKa
                   ? 'აირჩიეთ სეილ კამპანიის დიზაინი და ჩართეთ ან გამორთეთ ყველა პროდუქტზე ერთი დაწკაპუნებით, ან მონიშნეთ კონკრეტული პროდუქტები ქვემოთ.'
-                  : 'Choose a campaign preset below and toggle promotional badges ON or OFF across all products at once, or apply specific labels to selected products only.'}
+                  : 'Choose a campaign preset below and explicitly click Apply to All or Turn All Off. State is persisted on the server so normal and incognito tabs always match.'}
               </p>
+              {promotionError && (
+                <p className="text-xs font-semibold text-red-600 dark:text-red-400">
+                  {promotionError}
+                </p>
+              )}
               <div className="flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 pt-1 tabular-nums flex-wrap">
                 <span>
                   <strong className="text-slate-900 dark:text-white">{productStats.activeCount}</strong> /{' '}
@@ -306,8 +349,9 @@ export const AdminPromotionsTab: React.FC<AdminPromotionsTabProps> = ({ isKa }) 
                     <span aria-hidden="true">·</span>
                     <button
                       type="button"
-                      onClick={clearAllPromotionOverrides}
-                      className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 font-semibold hover:underline cursor-pointer"
+                      disabled={promotionSaving}
+                      onClick={() => void clearAllPromotionOverrides()}
+                      className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400 font-semibold hover:underline cursor-pointer disabled:opacity-50"
                     >
                       <RotateCcw className="w-3 h-3" />
                       <span>
@@ -329,16 +373,16 @@ export const AdminPromotionsTab: React.FC<AdminPromotionsTabProps> = ({ isKa }) 
                 <div className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
                   <Power
                     className={`w-3.5 h-3.5 ${
-                      promotionConfig.globalEnabled ? 'text-emerald-600' : 'text-slate-400'
+                      isGlobalEnabled ? 'text-emerald-600' : 'text-slate-400'
                     }`}
                   />
                   <span>{isKa ? 'ყველა პროდუქტზე ჩართვა' : 'Master Global Switch'}</span>
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {promotionConfig.globalEnabled
+                  {isGlobalEnabled && livePreset
                     ? isKa
-                      ? `აქტიურია: ${activePreset.name}`
-                      : `Showing "${activePreset.name}" on all items`
+                      ? `აქტიურია: ${livePreset.name}`
+                      : `Live: "${livePreset.name}" on all items`
                     : isKa
                     ? 'ბეიჯები დამალულია'
                     : 'All global badges hidden'}
@@ -348,20 +392,21 @@ export const AdminPromotionsTab: React.FC<AdminPromotionsTabProps> = ({ isKa }) 
               <button
                 type="button"
                 role="switch"
-                aria-checked={promotionConfig.globalEnabled}
+                aria-checked={isGlobalEnabled}
                 aria-label="Master Global Promotional Switch"
+                disabled={promotionSaving || !promotionHydrated}
                 onClick={() =>
-                  toggleGlobalPromotion(!promotionConfig.globalEnabled, promotionConfig.activeCampaign)
+                  void toggleGlobalPromotion(!isGlobalEnabled, isGlobalEnabled ? null : selectedPresetId)
                 }
-                className={`relative inline-flex h-8 w-14 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 ${
-                  promotionConfig.globalEnabled
+                className={`relative inline-flex h-8 w-14 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed ${
+                  isGlobalEnabled
                     ? 'bg-emerald-600'
                     : 'bg-slate-300 dark:bg-slate-600'
                 }`}
               >
                 <span
                   className={`pointer-events-none inline-block h-7 w-7 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ${
-                    promotionConfig.globalEnabled ? 'translate-x-6' : 'translate-x-0'
+                    isGlobalEnabled ? 'translate-x-6' : 'translate-x-0'
                   }`}
                 />
               </button>
@@ -370,15 +415,17 @@ export const AdminPromotionsTab: React.FC<AdminPromotionsTabProps> = ({ isKa }) 
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => toggleGlobalPromotion(true, promotionConfig.activeCampaign)}
-                className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                disabled={promotionSaving || !promotionHydrated}
+                onClick={() => void toggleGlobalPromotion(true, selectedPresetId)}
+                className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-blue-600 hover:bg-slate-800 dark:hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
               >
-                {isKa ? 'ყველაზე ჩართვა' : `Apply "${activePreset.name}" to All`}
+                {isKa ? 'ყველაზე ჩართვა' : `Apply "${previewPreset.name}" to All`}
               </button>
               <button
                 type="button"
-                onClick={() => toggleGlobalPromotion(false)}
-                className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
+                disabled={promotionSaving || !promotionHydrated}
+                onClick={() => void toggleGlobalPromotion(false, null)}
+                className="flex-1 sm:flex-none px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap"
               >
                 {isKa ? 'ყველაზე გამორთვა' : 'Turn All Off'}
               </button>
@@ -401,14 +448,22 @@ export const AdminPromotionsTab: React.FC<AdminPromotionsTabProps> = ({ isKa }) 
             </p>
           </div>
           <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-            {isKa ? 'არჩეული:' : 'Selected:'}{' '}
-            <strong className="text-slate-900 dark:text-white">{activePreset.name}</strong>
+            {isKa ? 'არჩეული:' : 'Selected for apply:'}{' '}
+            <strong className="text-slate-900 dark:text-white">{previewPreset.name}</strong>
+            {isGlobalEnabled && livePreset && (
+              <>
+                {' · '}
+                {isKa ? 'ლაივში:' : 'Live:'}{' '}
+                <strong className="text-emerald-600 dark:text-emerald-400">{livePreset.name}</strong>
+              </>
+            )}
           </span>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
           {PROMOTION_CAMPAIGNS.map((preset) => {
-            const isSelected = promotionConfig.activeCampaign === preset.id;
+            const isSelected = selectedPresetId === preset.id;
+            const isLive = isGlobalEnabled && promotionConfig.active_preset_id === preset.id;
             return (
               <button
                 key={preset.id}
@@ -428,12 +483,17 @@ export const AdminPromotionsTab: React.FC<AdminPromotionsTabProps> = ({ isKa }) 
                     <span className="text-sm font-extrabold text-slate-900 dark:text-white truncate">
                       {preset.name}
                     </span>
-                    {isSelected && (
+                    {isLive ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-600 text-white shrink-0">
+                        <Check className="w-3 h-3" />
+                        <span>{isKa ? 'აქტიური' : 'Live'}</span>
+                      </span>
+                    ) : isSelected ? (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-600 text-white shrink-0">
                         <Check className="w-3 h-3" />
-                        <span>{isKa ? 'არჩეული' : 'Active'}</span>
+                        <span>{isKa ? 'არჩეული' : 'Selected'}</span>
                       </span>
-                    )}
+                    ) : null}
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400 leading-snug line-clamp-2">
                     {isKa ? preset.descriptionKa : preset.description}
@@ -553,7 +613,7 @@ export const AdminPromotionsTab: React.FC<AdminPromotionsTabProps> = ({ isKa }) 
 
               <button
                 type="button"
-                disabled={selectedIds.size === 0}
+                disabled={selectedIds.size === 0 || promotionSaving}
                 onClick={() => handleApplyToSelected(bulkCampaignTarget)}
                 className="px-3.5 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:bg-slate-200 dark:disabled:bg-slate-800 disabled:text-slate-400 text-white text-xs font-bold transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
               >
@@ -564,7 +624,7 @@ export const AdminPromotionsTab: React.FC<AdminPromotionsTabProps> = ({ isKa }) 
 
               <button
                 type="button"
-                disabled={selectedIds.size === 0}
+                disabled={selectedIds.size === 0 || promotionSaving}
                 onClick={() => handleApplyToSelected('')}
                 className="px-3.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:bg-red-50 dark:hover:bg-red-950/40 hover:text-red-600 hover:border-red-200 disabled:opacity-40 text-slate-700 dark:text-slate-200 text-xs font-bold transition-colors cursor-pointer disabled:cursor-not-allowed whitespace-nowrap"
               >
@@ -697,8 +757,9 @@ export const AdminPromotionsTab: React.FC<AdminPromotionsTabProps> = ({ isKa }) 
                       <td className="p-3.5">
                         <select
                           value={effectiveBadge}
-                          onChange={(e) => setSingleProductBadge(prod.id, e.target.value)}
-                          className="px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 font-semibold cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          disabled={promotionSaving}
+                          onChange={(e) => void setSingleProductBadge(prod.id, e.target.value)}
+                          className="px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-800 dark:text-slate-100 font-semibold cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed"
                           aria-label={`Badge label for ${prod.title}`}
                         >
                           {EDIT_PRODUCT_BADGE_OPTIONS.map((opt) => (
@@ -712,13 +773,14 @@ export const AdminPromotionsTab: React.FC<AdminPromotionsTabProps> = ({ isKa }) 
                       <td className="p-3.5 text-right whitespace-nowrap">
                         <button
                           type="button"
+                          disabled={promotionSaving}
                           onClick={() =>
-                            setSingleProductBadge(
+                            void setSingleProductBadge(
                               prod.id,
-                              isVisible ? '' : promotionConfig.activeCampaign
+                              isVisible ? '' : (promotionConfig.active_preset_id || selectedPresetId)
                             )
                           }
-                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                             isVisible
                               ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100'
                               : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-700'

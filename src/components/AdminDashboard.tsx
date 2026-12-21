@@ -7108,7 +7108,7 @@ export const AdminDashboard: React.FC = () => {
         isDetectingModalColors={isDetectingModalColors}
         isSavingProduct={isSavingProduct}
         isAutoFetchingProductReviews={isAutoFetchingProductReviews}
-        activeCampaignBadge={promotionConfig.activeCampaign || 'Black Friday'}
+        activeCampaignBadge={promotionConfig.active_preset_id || promotionConfig.activeCampaign || 'Black Friday'}
         copySourceMode={copySourceMode}
         htmlImportSnapshot={htmlImportSnapshot}
         generatedCopyCache={generatedCopyCache}

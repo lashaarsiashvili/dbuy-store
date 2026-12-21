@@ -153,23 +153,32 @@ export const EDIT_PRODUCT_BADGE_OPTIONS: { value: string; labelEn: string; label
 ];
 
 export interface PromotionConfig {
+  global_promo_enabled: boolean;
+  active_preset_id: PromotionCampaignId | null;
   globalEnabled: boolean;
-  activeCampaign: PromotionCampaignId;
+  activeCampaign: PromotionCampaignId | null;
   productOverrides: Record<string, string>;
   updatedAt: string;
 }
 
 export const PROMOTION_STORAGE_KEY = 'dbuy_promotions_config';
 
+// Safe neutral initial state: NEVER defaults to an active campaign preset on mount.
+// Storefront badges are strictly gated by the persisted server flag fetched from /api/promotions.
 export const DEFAULT_PROMOTION_CONFIG: PromotionConfig = {
-  globalEnabled: true,
-  activeCampaign: 'Black Friday',
+  global_promo_enabled: false,
+  active_preset_id: null,
+  globalEnabled: false,
+  activeCampaign: null,
   productOverrides: {},
-  updatedAt: new Date().toISOString(),
+  updatedAt: '',
 };
 
+const FORBIDDEN_OVERRIDE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const ALLOWED_OVERRIDE_LABELS = new Set(EDIT_PRODUCT_BADGE_OPTIONS.map((o) => o.value));
+
 export const isValidCampaignId = (val: unknown): val is PromotionCampaignId => {
-  return PROMOTION_CAMPAIGNS.some((c) => c.id === val);
+  return typeof val === 'string' && PROMOTION_CAMPAIGNS.some((c) => c.id === val);
 };
 
 export const getCampaignPreset = (badgeLabel?: string | null): PromotionCampaignPreset | null => {
@@ -199,40 +208,73 @@ export const isPromotionalSaleBadge = (badgeLabel?: string | null): boolean => {
   );
 };
 
-export const loadPromotionConfig = (): PromotionConfig => {
-  if (typeof window === 'undefined') return { ...DEFAULT_PROMOTION_CONFIG };
-  try {
-    const raw = localStorage.getItem(PROMOTION_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_PROMOTION_CONFIG };
-    const parsed = JSON.parse(raw);
-    return {
-      globalEnabled:
-        typeof parsed?.globalEnabled === 'boolean'
-          ? parsed.globalEnabled
-          : DEFAULT_PROMOTION_CONFIG.globalEnabled,
-      activeCampaign: isValidCampaignId(parsed?.activeCampaign)
-        ? parsed.activeCampaign
-        : DEFAULT_PROMOTION_CONFIG.activeCampaign,
-      productOverrides:
-        parsed?.productOverrides && typeof parsed.productOverrides === 'object'
-          ? parsed.productOverrides
-          : {},
-      updatedAt:
-        typeof parsed?.updatedAt === 'string'
-          ? parsed.updatedAt
-          : new Date().toISOString(),
-    };
-  } catch {
-    return { ...DEFAULT_PROMOTION_CONFIG };
+export const sanitizeProductOverrides = (raw: unknown): Record<string, string> => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const clean: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = String(k || '').trim();
+    if (!key || FORBIDDEN_OVERRIDE_KEYS.has(key)) continue;
+    if (typeof v !== 'string') continue;
+    const val = v.trim();
+    if (!ALLOWED_OVERRIDE_LABELS.has(val)) continue;
+    clean[key] = val;
   }
+  return clean;
 };
 
-export const savePromotionConfigToStorage = (config: PromotionConfig): void => {
+export const normalizePromotionConfig = (raw: any): PromotionConfig => {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_PROMOTION_CONFIG, productOverrides: {} };
+  }
+  const source = raw.promotions && typeof raw.promotions === 'object' ? raw.promotions : raw;
+  const rawPreset =
+    source.active_preset_id !== undefined ? source.active_preset_id : source.activeCampaign;
+  const activePresetId: PromotionCampaignId | null = isValidCampaignId(rawPreset)
+    ? rawPreset
+    : null;
+  const rawEnabled =
+    typeof source.global_promo_enabled === 'boolean'
+      ? source.global_promo_enabled
+      : typeof source.globalEnabled === 'boolean'
+      ? source.globalEnabled
+      : false;
+  const globalEnabled = Boolean(rawEnabled && activePresetId);
+  const updatedAt =
+    typeof source.updated_at === 'string'
+      ? source.updated_at
+      : typeof source.updatedAt === 'string'
+      ? source.updatedAt
+      : '';
+
+  return {
+    global_promo_enabled: globalEnabled,
+    active_preset_id: globalEnabled ? activePresetId : null,
+    globalEnabled,
+    activeCampaign: globalEnabled ? activePresetId : null,
+    productOverrides: sanitizeProductOverrides(
+      source.product_overrides ?? source.productOverrides
+    ),
+    updatedAt,
+  };
+};
+
+export const toPromotionApiPayload = (config: {
+  global_promo_enabled: boolean;
+  active_preset_id: PromotionCampaignId | null;
+  productOverrides: Record<string, string>;
+}) => ({
+  global_promo_enabled: Boolean(config.global_promo_enabled && config.active_preset_id),
+  active_preset_id:
+    config.global_promo_enabled && config.active_preset_id ? config.active_preset_id : null,
+  product_overrides: sanitizeProductOverrides(config.productOverrides),
+});
+
+export const clearLegacyPromotionStorage = (): void => {
   if (typeof window === 'undefined') return;
   try {
-    localStorage.setItem(PROMOTION_STORAGE_KEY, JSON.stringify(config));
+    localStorage.removeItem(PROMOTION_STORAGE_KEY);
   } catch {
-    // Ignore storage quota errors
+    // Ignore storage errors
   }
 };
 
@@ -251,24 +293,30 @@ export const getProductDiscountPercent = (product: {
 };
 
 /**
- * Resolves the active badge label for a product, respecting:
+ * Resolves the active badge label for a product, strictly gated by the persisted server config:
  * 1. Explicit per-product override in `promotionConfig.productOverrides` (including '' = None/Off)
- * 2. Global Master Toggle (`promotionConfig.globalEnabled` -> `promotionConfig.activeCampaign`)
- * 3. Clean hidden state (`''`) when Master Toggle is OFF and no individual override is set
+ * 2. Global Master Toggle (`promotionConfig.global_promo_enabled === true` AND non-null `active_preset_id`)
+ * 3. Clean hidden state (`''`) when Master Toggle is OFF or no preset is persisted
  */
 export const resolveEffectiveProductBadge = (
   product: Pick<Product, 'id' | 'badge'>,
   promotionConfig?: PromotionConfig | null
 ): string => {
-  const config = promotionConfig || DEFAULT_PROMOTION_CONFIG;
+  if (!promotionConfig) return '';
   const prodId = String(product?.id || '');
 
-  if (prodId && Object.prototype.hasOwnProperty.call(config.productOverrides || {}, prodId)) {
-    return config.productOverrides[prodId] || '';
+  if (prodId && Object.prototype.hasOwnProperty.call(promotionConfig.productOverrides || {}, prodId)) {
+    return promotionConfig.productOverrides[prodId] || '';
   }
 
-  if (config.globalEnabled) {
-    return config.activeCampaign;
+  const isEnabled =
+    typeof promotionConfig.global_promo_enabled === 'boolean'
+      ? promotionConfig.global_promo_enabled
+      : promotionConfig.globalEnabled;
+  const activePreset = promotionConfig.active_preset_id ?? promotionConfig.activeCampaign;
+
+  if (isEnabled && isValidCampaignId(activePreset)) {
+    return activePreset;
   }
 
   return '';
@@ -373,4 +421,3 @@ export const calculateCartTotals = (
     promoNotice,
   };
 };
-

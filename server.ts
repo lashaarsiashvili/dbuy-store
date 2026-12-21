@@ -11976,10 +11976,184 @@ function normalizeExpressCampaignRow(raw: any): any {
 }
 
 // =========================================================================
+// GLOBAL PROMOTIONS & BADGES (Local Sandbox Only — Isolated from Cloudflare D1/R2)
+// =========================================================================
+const EXPRESS_PROMO_PRESET_IDS = new Set([
+  'Black Friday',
+  'Cyber Monday',
+  'Grand Sale',
+  'Flash Sale',
+  'Hot Deal',
+  'Holiday Sale',
+]);
+
+const EXPRESS_PROMO_OVERRIDE_LABELS = new Set([
+  '',
+  'Black Friday',
+  'Cyber Monday',
+  'Grand Sale',
+  'Hot Deal',
+  'Flash Sale',
+  'Holiday Sale',
+  'New Arrival',
+  'Best Seller',
+  'Trending',
+  'Sale',
+]);
+
+const EXPRESS_PROMO_FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function setNoStoreHeaders(res: express.Response): void {
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+}
+
+function sanitizeExpressPromoOverrides(raw: unknown): Record<string, string> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const clean: Record<string, string> = {};
+  let count = 0;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= 2000) break;
+    const key = String(k || '').trim();
+    if (!key || key.length > 160 || EXPRESS_PROMO_FORBIDDEN_KEYS.has(key)) continue;
+    if (typeof v !== 'string') continue;
+    const val = v.trim();
+    if (!EXPRESS_PROMO_OVERRIDE_LABELS.has(val)) continue;
+    clean[key] = val;
+    count += 1;
+  }
+  return clean;
+}
+
+function getExpressPromotionsState() {
+  const stored = (storeDb as any).promotionsConfig;
+  if (!stored || typeof stored !== 'object') {
+    return {
+      global_promo_enabled: false,
+      active_preset_id: null as string | null,
+      product_overrides: {} as Record<string, string>,
+      updated_at: null as string | null,
+    };
+  }
+  const rawPreset =
+    stored.active_preset_id !== undefined ? stored.active_preset_id : stored.activeCampaign;
+  const activePresetId =
+    typeof rawPreset === 'string' && EXPRESS_PROMO_PRESET_IDS.has(rawPreset.trim())
+      ? rawPreset.trim()
+      : null;
+  const rawEnabled =
+    typeof stored.global_promo_enabled === 'boolean'
+      ? stored.global_promo_enabled
+      : typeof stored.globalEnabled === 'boolean'
+      ? stored.globalEnabled
+      : false;
+  const enabled = Boolean(rawEnabled && activePresetId);
+  return {
+    global_promo_enabled: enabled,
+    active_preset_id: enabled ? activePresetId : null,
+    product_overrides: sanitizeExpressPromoOverrides(
+      stored.product_overrides ?? stored.productOverrides
+    ),
+    updated_at:
+      typeof stored.updated_at === 'string'
+        ? stored.updated_at
+        : typeof stored.updatedAt === 'string'
+        ? stored.updatedAt
+        : null,
+  };
+}
+
+app.get('/api/promotions', (_req, res) => {
+  setNoStoreHeaders(res);
+  const state = getExpressPromotionsState();
+  res.json({
+    success: true,
+    promotions: state,
+    ...state,
+    source: 'local-sandbox',
+  });
+});
+
+const handleExpressPromotionsSave = (req: express.Request, res: express.Response) => {
+  setNoStoreHeaders(res);
+  try {
+    if (!verifyExpressAdmin(req)) {
+      return res.status(401).json({ success: false, error: 'Unauthorized: Admin access required.' });
+    }
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return res.status(400).json({ success: false, error: 'Invalid payload.' });
+    }
+    const rawEnabled =
+      typeof body.global_promo_enabled === 'boolean'
+        ? body.global_promo_enabled
+        : typeof body.globalEnabled === 'boolean'
+        ? body.globalEnabled
+        : null;
+    if (rawEnabled === null) {
+      return res.status(400).json({
+        success: false,
+        error: 'Payload must include boolean "global_promo_enabled".',
+      });
+    }
+    const rawPreset =
+      body.active_preset_id !== undefined ? body.active_preset_id : body.activeCampaign;
+    let activePresetId: string | null = null;
+    if (rawPreset === null || rawPreset === undefined || rawPreset === '') {
+      activePresetId = null;
+    } else if (typeof rawPreset === 'string' && EXPRESS_PROMO_PRESET_IDS.has(rawPreset.trim())) {
+      activePresetId = rawPreset.trim();
+    } else {
+      return res.status(400).json({ success: false, error: 'Invalid "active_preset_id" value.' });
+    }
+    if (rawEnabled && !activePresetId) {
+      return res.status(400).json({
+        success: false,
+        error: 'A valid "active_preset_id" is required when enabling global promotions.',
+      });
+    }
+    const hasOverridesInput =
+      Object.prototype.hasOwnProperty.call(body, 'product_overrides') ||
+      Object.prototype.hasOwnProperty.call(body, 'productOverrides');
+    if (hasOverridesInput) {
+      const candidate = body.product_overrides ?? body.productOverrides;
+      if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
+        return res.status(400).json({
+          success: false,
+          error: '"product_overrides" must be a plain object.',
+        });
+      }
+    }
+    const record = {
+      global_promo_enabled: rawEnabled,
+      active_preset_id: rawEnabled ? activePresetId : null,
+      product_overrides: hasOverridesInput
+        ? sanitizeExpressPromoOverrides(body.product_overrides ?? body.productOverrides)
+        : {},
+      updated_at: new Date().toISOString(),
+    };
+    (storeDb as any).promotionsConfig = record;
+    saveStoreDatabase();
+    res.json({
+      success: true,
+      promotions: record,
+      ...record,
+      source: 'local-sandbox',
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to save promotions configuration.' });
+  }
+};
+
+app.post('/api/promotions', handleExpressPromotionsSave);
+app.put('/api/promotions', handleExpressPromotionsSave);
+
+// =========================================================================
 // FEATURED PROMO CARDS (Local Sandbox Only — Isolated from Cloudflare D1/R2)
 // =========================================================================
 app.get('/api/featured-promo-cards', (_req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
+  setNoStoreHeaders(res);
   const stored = (storeDb as any).featuredPromoCards || null;
   res.json({
     success: true,
@@ -11990,7 +12164,7 @@ app.get('/api/featured-promo-cards', (_req, res) => {
 });
 
 app.post('/api/featured-promo-cards', (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
+  setNoStoreHeaders(res);
   try {
     if (!verifyExpressAdmin(req)) {
       return res.status(401).json({ success: false, error: 'Unauthorized: Admin access required.' });

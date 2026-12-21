@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useMemo, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { 
   Product, 
   CartItem, 
@@ -65,8 +65,11 @@ import { buildReviewSummariesMap, type ProductReviewSummary } from '../utils/pro
 import {
   PromotionCampaignId,
   PromotionConfig,
-  loadPromotionConfig,
-  savePromotionConfigToStorage,
+  DEFAULT_PROMOTION_CONFIG,
+  normalizePromotionConfig,
+  toPromotionApiPayload,
+  clearLegacyPromotionStorage,
+  isValidCampaignId,
   isPromotionalSaleBadge,
   calculateCartTotals,
 } from '../utils/promotions';
@@ -366,13 +369,17 @@ interface StoreContextType {
   updateHomepageSections: (sections: HomepageSectionConfig[]) => void;
   updateHomepageSettings: (settings: Partial<HomepageSettingsConfig>) => void;
 
-  // Promotions & Sale Label Management (Presentation Layer)
+  // Promotions & Sale Label Management (Server-Persisted Authoritative State)
   promotionConfig: PromotionConfig;
-  toggleGlobalPromotion: (enabled: boolean, campaign?: PromotionCampaignId) => void;
-  setActivePromotionCampaign: (campaign: PromotionCampaignId) => void;
-  applyPromotionToProducts: (productIds: string[], badgeLabel: string) => void;
-  setSingleProductBadge: (productId: string, badgeLabel: string) => void;
-  clearAllPromotionOverrides: () => void;
+  promotionHydrated: boolean;
+  promotionSaving: boolean;
+  promotionError: string | null;
+  refreshPromotionConfig: () => Promise<void>;
+  toggleGlobalPromotion: (enabled: boolean, campaign?: PromotionCampaignId | null) => Promise<boolean>;
+  setActivePromotionCampaign: (campaign: PromotionCampaignId) => Promise<boolean>;
+  applyPromotionToProducts: (productIds: string[], badgeLabel: string) => Promise<boolean>;
+  setSingleProductBadge: (productId: string, badgeLabel: string) => Promise<boolean>;
+  clearAllPromotionOverrides: () => Promise<boolean>;
 }
 
 const defaultTheme: ThemeSettings = {
@@ -3191,109 +3198,257 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   // =========================================================================
-  // PROMOTIONS & SALE LABEL MANAGEMENT (PERSISTED LOCALLY)
+  // PROMOTIONS & SALE LABEL MANAGEMENT (SERVER-PERSISTED — NO LOCAL DEFAULT)
   // =========================================================================
-  const [promotionConfig, setPromotionConfig] = useState<PromotionConfig>(() => loadPromotionConfig());
+  const [promotionConfig, setPromotionConfig] = useState<PromotionConfig>(() => ({
+    ...DEFAULT_PROMOTION_CONFIG,
+    productOverrides: {},
+  }));
+  const [promotionHydrated, setPromotionHydrated] = useState<boolean>(false);
+  const [promotionSaving, setPromotionSaving] = useState<boolean>(false);
+  const [promotionError, setPromotionError] = useState<string | null>(null);
 
-  const persistPromotionConfig = (next: PromotionConfig) => {
-    setPromotionConfig(next);
-    savePromotionConfigToStorage(next);
-  };
-
-  const toggleGlobalPromotion = (enabled: boolean, campaign?: PromotionCampaignId) => {
-    const nextCampaign = campaign || promotionConfig.activeCampaign;
-    const next: PromotionConfig = {
-      globalEnabled: enabled,
-      activeCampaign: nextCampaign,
-      productOverrides: {},
-      updatedAt: new Date().toISOString(),
+  const buildPromotionAdminHeaders = useCallback((): Record<string, string> => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+      Accept: 'application/json',
     };
-    persistPromotionConfig(next);
-    addToast(
-      enabled
-        ? (language === 'ka'
-            ? `აქცია „${nextCampaign}“ ჩაირთო ყველა პროდუქტზე!`
-            : `"${nextCampaign}" promotional label enabled across all products!`)
-        : (language === 'ka'
-            ? 'პრომო ბეიჯები გამორთულია ყველა პროდუქტზე'
-            : 'Promotional labels turned OFF across all products'),
-      enabled ? 'success' : 'info'
+    const slug = adminSecretSlug || getStoredSecretSlug();
+    if (slug) headers['X-Admin-Slug'] = slug;
+    const token =
+      user?.sessionToken ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') : '');
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    return headers;
+  }, [adminSecretSlug, user?.sessionToken]);
+
+  const refreshPromotionConfig = useCallback(async (): Promise<void> => {
+    try {
+      const res = await fetch('/api/promotions', {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        throw new Error(`Failed to fetch promotions (HTTP ${res.status})`);
+      }
+      const data = await res.json().catch(() => null);
+      if (data?.success) {
+        const normalized = normalizePromotionConfig(data);
+        setPromotionConfig(normalized);
+        setPromotionError(null);
+        // Clear any legacy localStorage entry so stale browser cache never interferes
+        if (data.source === 'd1' || data.source === 'local-sandbox') {
+          clearLegacyPromotionStorage();
+        }
+      }
+    } catch (err: any) {
+      setPromotionError(err?.message || 'Unable to sync promotion settings from server.');
+    } finally {
+      setPromotionHydrated(true);
+    }
+  }, []);
+
+  // Hydrate strictly from server on mount & when returning to the tab (read-only GET, never writes/applies presets)
+  useEffect(() => {
+    refreshPromotionConfig();
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        refreshPromotionConfig();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [refreshPromotionConfig]);
+
+  const savePromotionConfigToServer = useCallback(
+    async (
+      nextDraft: {
+        global_promo_enabled: boolean;
+        active_preset_id: PromotionCampaignId | null;
+        productOverrides: Record<string, string>;
+      },
+      successToast?: { message: string; type: 'success' | 'info' }
+    ): Promise<boolean> => {
+      setPromotionSaving(true);
+      setPromotionError(null);
+      try {
+        const payload = toPromotionApiPayload(nextDraft);
+        const res = await fetch('/api/promotions', {
+          method: 'POST',
+          headers: buildPromotionAdminHeaders(),
+          credentials: 'include',
+          cache: 'no-store',
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.success) {
+          throw new Error(data?.error || `Failed to save promotions (HTTP ${res.status}).`);
+        }
+        const confirmed = normalizePromotionConfig(data);
+        setPromotionConfig(confirmed);
+        clearLegacyPromotionStorage();
+        if (successToast) {
+          addToast(successToast.message, successToast.type);
+        }
+        return true;
+      } catch (err: any) {
+        const message = err?.message || 'Failed to save promotion settings to server.';
+        setPromotionError(message);
+        addToast(message, 'error');
+        return false;
+      } finally {
+        setPromotionSaving(false);
+      }
+    },
+    [buildPromotionAdminHeaders]
+  );
+
+  const toggleGlobalPromotion = async (
+    enabled: boolean,
+    campaign?: PromotionCampaignId | null
+  ): Promise<boolean> => {
+    if (enabled) {
+      const targetPreset =
+        campaign && isValidCampaignId(campaign)
+          ? campaign
+          : promotionConfig.active_preset_id;
+      if (!targetPreset) {
+        addToast(
+          language === 'ka'
+            ? 'გთხოვთ აირჩიოთ კამპანიის შაბლონი ჩართვამდე'
+            : 'Please select a campaign preset before applying to all products.',
+          'info'
+        );
+        return false;
+      }
+      return savePromotionConfigToServer(
+        {
+          global_promo_enabled: true,
+          active_preset_id: targetPreset,
+          productOverrides: {},
+        },
+        {
+          message:
+            language === 'ka'
+              ? `აქცია „${targetPreset}“ ჩაირთო ყველა პროდუქტზე და შეინახა სერვერზე!`
+              : `"${targetPreset}" enabled across all products and saved to server.`,
+          type: 'success',
+        }
+      );
+    }
+
+    // "Turn All Off": explicitly persists global_promo_enabled = false and clears active_preset_id
+    return savePromotionConfigToServer(
+      {
+        global_promo_enabled: false,
+        active_preset_id: null,
+        productOverrides: {},
+      },
+      {
+        message:
+          language === 'ka'
+            ? 'ყველა პრომო ბეიჯი გამორთულია და შეინახა სერვერზე'
+            : 'All promotional badges turned OFF and saved to server.',
+        type: 'info',
+      }
     );
   };
 
-  const setActivePromotionCampaign = (campaign: PromotionCampaignId) => {
+  const setActivePromotionCampaign = async (campaign: PromotionCampaignId): Promise<boolean> => {
+    // Only switch active preset when global promo is already explicitly ON.
+    // Never auto-enable global promotions when selecting a preset while OFF.
+    if (!promotionConfig.global_promo_enabled) {
+      return false;
+    }
     const nextOverrides: Record<string, string> = { ...promotionConfig.productOverrides };
-    if (promotionConfig.globalEnabled) {
-      Object.keys(nextOverrides).forEach((pid) => {
-        if (nextOverrides[pid] && isPromotionalSaleBadge(nextOverrides[pid])) {
-          nextOverrides[pid] = campaign;
-        }
-      });
-    }
-    const next: PromotionConfig = {
-      ...promotionConfig,
-      activeCampaign: campaign,
-      productOverrides: nextOverrides,
-      updatedAt: new Date().toISOString(),
-    };
-    persistPromotionConfig(next);
-    if (promotionConfig.globalEnabled) {
-      addToast(
-        language === 'ka'
-          ? `გლობალური კამპანია შეიცვალა: „${campaign}“`
-          : `Active global campaign switched to "${campaign}"`,
-        'success'
-      );
-    }
+    Object.keys(nextOverrides).forEach((pid) => {
+      if (nextOverrides[pid] && isPromotionalSaleBadge(nextOverrides[pid])) {
+        nextOverrides[pid] = campaign;
+      }
+    });
+    return savePromotionConfigToServer(
+      {
+        global_promo_enabled: true,
+        active_preset_id: campaign,
+        productOverrides: nextOverrides,
+      },
+      {
+        message:
+          language === 'ka'
+            ? `გლობალური კამპანია შეიცვალა: „${campaign}“`
+            : `Active global campaign switched to "${campaign}"`,
+        type: 'success',
+      }
+    );
   };
 
-  const applyPromotionToProducts = (productIds: string[], badgeLabel: string) => {
-    if (!Array.isArray(productIds) || productIds.length === 0) return;
+  const applyPromotionToProducts = async (
+    productIds: string[],
+    badgeLabel: string
+  ): Promise<boolean> => {
+    if (!Array.isArray(productIds) || productIds.length === 0) return false;
     const nextOverrides: Record<string, string> = { ...promotionConfig.productOverrides };
     productIds.forEach((id) => {
       nextOverrides[String(id)] = badgeLabel;
     });
-    const next: PromotionConfig = {
-      ...promotionConfig,
-      productOverrides: nextOverrides,
-      updatedAt: new Date().toISOString(),
-    };
-    persistPromotionConfig(next);
-    addToast(
-      badgeLabel
-        ? (language === 'ka'
+    return savePromotionConfigToServer(
+      {
+        global_promo_enabled: promotionConfig.global_promo_enabled,
+        active_preset_id: promotionConfig.global_promo_enabled
+          ? promotionConfig.active_preset_id
+          : null,
+        productOverrides: nextOverrides,
+      },
+      {
+        message: badgeLabel
+          ? language === 'ka'
             ? `„${badgeLabel}“ მიენიჭა ${productIds.length} პროდუქტს`
-            : `Applied "${badgeLabel}" to ${productIds.length} product${productIds.length === 1 ? '' : 's'}`)
-        : (language === 'ka'
-            ? `პრომო ბეიჯი მოიხსნა ${productIds.length} პროდუქტიდან`
-            : `Removed label from ${productIds.length} product${productIds.length === 1 ? '' : 's'}`),
-      badgeLabel ? 'success' : 'info'
+            : `Applied "${badgeLabel}" to ${productIds.length} product${productIds.length === 1 ? '' : 's'}`
+          : language === 'ka'
+          ? `პრომო ბეიჯი მოიხსნა ${productIds.length} პროდუქტიდან`
+          : `Removed label from ${productIds.length} product${productIds.length === 1 ? '' : 's'}`,
+        type: badgeLabel ? 'success' : 'info',
+      }
     );
   };
 
-  const setSingleProductBadge = (productId: string, badgeLabel: string) => {
-    if (!productId) return;
-    const next: PromotionConfig = {
-      ...promotionConfig,
+  const setSingleProductBadge = async (
+    productId: string,
+    badgeLabel: string
+  ): Promise<boolean> => {
+    if (!productId) return false;
+    return savePromotionConfigToServer({
+      global_promo_enabled: promotionConfig.global_promo_enabled,
+      active_preset_id: promotionConfig.global_promo_enabled
+        ? promotionConfig.active_preset_id
+        : null,
       productOverrides: {
         ...promotionConfig.productOverrides,
         [String(productId)]: badgeLabel,
       },
-      updatedAt: new Date().toISOString(),
-    };
-    persistPromotionConfig(next);
+    });
   };
 
-  const clearAllPromotionOverrides = () => {
-    const next: PromotionConfig = {
-      ...promotionConfig,
-      productOverrides: {},
-      updatedAt: new Date().toISOString(),
-    };
-    persistPromotionConfig(next);
-    addToast(
-      language === 'ka' ? 'ინდივიდუალური გამონაკლისები გასუფთავდა' : 'Individual product overrides cleared',
-      'info'
+  const clearAllPromotionOverrides = async (): Promise<boolean> => {
+    return savePromotionConfigToServer(
+      {
+        global_promo_enabled: promotionConfig.global_promo_enabled,
+        active_preset_id: promotionConfig.global_promo_enabled
+          ? promotionConfig.active_preset_id
+          : null,
+        productOverrides: {},
+      },
+      {
+        message:
+          language === 'ka'
+            ? 'ინდივიდუალური გამონაკლისები გასუფთავდა'
+            : 'Individual product overrides cleared',
+        type: 'info',
+      }
     );
   };
 
@@ -3363,6 +3518,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updateHomepageSections,
         updateHomepageSettings,
         promotionConfig,
+        promotionHydrated,
+        promotionSaving,
+        promotionError,
+        refreshPromotionConfig,
         toggleGlobalPromotion,
         setActivePromotionCampaign,
         applyPromotionToProducts,

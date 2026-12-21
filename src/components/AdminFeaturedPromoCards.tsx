@@ -383,6 +383,7 @@ export const AdminFeaturedPromoCards: React.FC<AdminFeaturedPromoCardsProps> = (
         method: 'POST',
         headers: adminHeaders,
         credentials: 'include',
+        cache: 'no-store',
         body: JSON.stringify(payload),
       });
 
