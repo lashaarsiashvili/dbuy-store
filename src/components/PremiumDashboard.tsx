@@ -37,6 +37,7 @@ import {
 import { useStore } from '../context/StoreContext';
 
 const DAY_MS = 86400000;
+const STORE_TZ_OFFSET_MINUTES = 240; // Asia/Tbilisi (+04:00)
 
 const PAID_ORDER_STATUSES = new Set([
   'paid',
@@ -44,6 +45,9 @@ const PAID_ORDER_STATUSES = new Set([
   'processing',
   'shipped',
   'delivered',
+  'captured',
+  'confirmed',
+  'succeeded',
 ]);
 
 const COUNTRY_NAME_MAP: Record<string, string> = {
@@ -112,10 +116,26 @@ function normalizeSourceName(raw: string | null | undefined): string {
   return 'Direct';
 }
 
-function parseUtcDayMs(dateStr: string): number | null {
+function parseLocalDayMs(dateStr: string): number | null {
   const clean = String(dateStr || '').trim().slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return null;
   const ms = Date.parse(`${clean}T00:00:00.000Z`);
+  return Number.isFinite(ms) ? ms - STORE_TZ_OFFSET_MINUTES * 60_000 : null;
+}
+
+function parseTimestampMs(rawDate: unknown): number | null {
+  if (!rawDate) return null;
+  const trimmed = String(rawDate).trim();
+  if (!trimmed) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const ms = Date.parse(`${trimmed}T12:00:00.000Z`);
+    return Number.isFinite(ms) ? ms - STORE_TZ_OFFSET_MINUTES * 60_000 : null;
+  }
+  const normalized =
+    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(trimmed)
+      ? trimmed.replace(' ', 'T') + 'Z'
+      : trimmed;
+  const ms = Date.parse(normalized);
   return Number.isFinite(ms) ? ms : null;
 }
 
@@ -123,10 +143,15 @@ function isConfirmedPaidOrder(o: any): boolean {
   if (!o || o.is_test === true || o.is_test === 1) return false;
   const idUpper = String(o.id || '').toUpperCase();
   if (idUpper.startsWith('TEST-') || idUpper.startsWith('TEST_')) return false;
-  const status = String(o.status || '').trim().toLowerCase();
-  if (!PAID_ORDER_STATUSES.has(status)) return false;
+  const statuses = [o.status, o.fulfillment_status, o.payment_status]
+    .map((s) => String(s || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (statuses.some((s) => s === 'abandoned' || s === 'cancelled' || s === 'canceled' || s === 'failed' || s === 'refunded')) {
+    return false;
+  }
   const amount = Number(o.total_amount ?? o.total ?? o.subtotal ?? 0) || 0;
-  return amount > 0;
+  if (amount <= 0) return false;
+  return statuses.some((s) => PAID_ORDER_STATUSES.has(s)) || statuses.length === 0;
 }
 
 function extractProductIdFromPath(path?: string | null): string {
@@ -284,6 +309,8 @@ export default function PremiumDashboard() {
 
   const [hasApiData, setHasApiData] = useState(false);
   const [telemetrySource, setTelemetrySource] = useState<'posthog' | 'd1' | 'none'>('none');
+  const [posthogStatus, setPosthogStatus] = useState<string>('');
+  const [apiError, setApiError] = useState<string | null>(null);
   const [realStats, setRealStats] = useState<any>(null);
   const [apiChartData, setApiChartData] = useState<any[]>([]);
   const [apiProducts, setApiProducts] = useState<any[]>([]);
@@ -292,7 +319,7 @@ export default function PremiumDashboard() {
   const [localPhEvents, setLocalPhEvents] = useState<any[]>(() => loadLocalPostHogEvents());
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [pingSent, setPingSent] = useState(false);
+  const [pingState, setPingState] = useState<'idle' | 'sent' | 'error'>('idle');
   const [lastSyncedAt, setLastSyncedAt] = useState<string>(() => new Date().toLocaleTimeString());
 
   const storeContext = useStore();
@@ -309,27 +336,36 @@ export default function PremiumDashboard() {
     { id: 'last30d', label: 'Last 30 Days' },
     { id: 'last60d', label: 'Last 60 Days' },
     { id: 'last90d', label: 'Last 90 Days' },
+    { id: 'all_time', label: 'All Time' },
     { id: 'custom', label: 'Custom Range' },
   ];
 
-  // Unified UTC time bounds & bucket keys matching backend 1:1
+  // Unified Asia/Tbilisi (+04:00) time bounds & bucket keys matching backend 1:1
   const timeBounds = useMemo(() => {
-    const now = new Date();
-    const startOfToday = Date.UTC(
-      now.getUTCFullYear(),
-      now.getUTCMonth(),
-      now.getUTCDate(),
-      0,
-      0,
-      0,
-      0
-    );
+    const offsetMs = STORE_TZ_OFFSET_MINUTES * 60_000;
+    const nowLocal = new Date(Date.now() + offsetMs);
+    const startOfToday =
+      Date.UTC(
+        nowLocal.getUTCFullYear(),
+        nowLocal.getUTCMonth(),
+        nowLocal.getUTCDate(),
+        0,
+        0,
+        0,
+        0
+      ) - offsetMs;
 
     let minTime = startOfToday - 6 * DAY_MS;
     let maxTime = startOfToday + DAY_MS;
     let isSingleDay = false;
+    let isAllTime = false;
 
     switch (dateFilter) {
+      case 'all_time':
+        minTime = Date.UTC(2020, 0, 1, 0, 0, 0, 0);
+        maxTime = startOfToday + DAY_MS;
+        isAllTime = true;
+        break;
       case 'today':
         minTime = startOfToday;
         maxTime = startOfToday + DAY_MS;
@@ -367,8 +403,8 @@ export default function PremiumDashboard() {
         maxTime = startOfToday + DAY_MS;
         break;
       case 'custom': {
-        const parsedStart = parseUtcDayMs(customStartDate);
-        const parsedEnd = parseUtcDayMs(customEndDate);
+        const parsedStart = parseLocalDayMs(customStartDate);
+        const parsedEnd = parseLocalDayMs(customEndDate);
         if (parsedStart !== null && parsedEnd !== null) {
           minTime = Math.min(parsedStart, parsedEnd);
           const maxBoundary = Math.max(parsedStart, parsedEnd);
@@ -383,7 +419,9 @@ export default function PremiumDashboard() {
     }
 
     const bucketKeys: string[] = [];
-    if (isSingleDay) {
+    if (isAllTime) {
+      // Dynamic daily buckets populated from response/events
+    } else if (isSingleDay) {
       for (let h = 0; h < 24; h++) {
         bucketKeys.push(`${String(h).padStart(2, '0')}:00`);
       }
@@ -391,25 +429,29 @@ export default function PremiumDashboard() {
       let cur = minTime;
       let guard = 0;
       while (cur < maxTime && guard < 120) {
-        bucketKeys.push(new Date(cur).toISOString().slice(0, 10));
+        bucketKeys.push(new Date(cur + offsetMs).toISOString().slice(0, 10));
         cur += DAY_MS;
         guard += 1;
       }
     }
 
-    return { minTime, maxTime, isSingleDay, bucketKeys };
+    return { minTime, maxTime, isSingleDay, isAllTime, bucketKeys };
   }, [dateFilter, customStartDate, customEndDate]);
 
   const fetchDashboardStats = useCallback(
     async (silent = false, forceRefresh = false) => {
-      const cacheKey = `${dateFilter}|${customStartDate}|${customEndDate}`;
+      const cacheKey = `${dateFilter}|${customStartDate}|${customEndDate}|${STORE_TZ_OFFSET_MINUTES}`;
 
-      if (!forceRefresh) {
+      if (forceRefresh) {
+        clientAnalyticsCache.clear();
+      } else {
         const cached = clientAnalyticsCache.get(cacheKey);
         if (cached && Date.now() < cached.expiresAt) {
           const data = cached.data;
           setHasApiData(true);
+          setApiError(null);
           setTelemetrySource(data.telemetrySource || 'd1');
+          setPosthogStatus(data.posthog?.status || '');
           setRealStats(data.stats || null);
           setApiChartData(Array.isArray(data.chartData) ? data.chartData : []);
           setApiProducts(Array.isArray(data.topProducts) ? data.topProducts : []);
@@ -430,7 +472,7 @@ export default function PremiumDashboard() {
       try {
         const slugToSend = adminSecretSlug || 'lasha-admin-x98';
         const refreshQuery = forceRefresh ? `&refresh=true&_t=${Date.now()}` : '';
-        const queryUrl = `/api/admin/dashboard-stats?dateRange=${encodeURIComponent(dateFilter)}&startDate=${encodeURIComponent(customStartDate)}&endDate=${encodeURIComponent(customEndDate)}&adminSlug=${encodeURIComponent(slugToSend)}${refreshQuery}`;
+        const queryUrl = `/api/admin/dashboard-stats?dateRange=${encodeURIComponent(dateFilter)}&startDate=${encodeURIComponent(customStartDate)}&endDate=${encodeURIComponent(customEndDate)}&tzOffset=${STORE_TZ_OFFSET_MINUTES}&adminSlug=${encodeURIComponent(slugToSend)}${refreshQuery}`;
         const response = await fetch(queryUrl, {
           headers: {
             'X-Admin-Slug': slugToSend,
@@ -447,17 +489,23 @@ export default function PremiumDashboard() {
               data,
             });
             setHasApiData(true);
+            setApiError(null);
             setTelemetrySource(data.telemetrySource || 'd1');
+            setPosthogStatus(data.posthog?.status || '');
             setRealStats(data.stats || null);
             setApiChartData(Array.isArray(data.chartData) ? data.chartData : []);
             setApiProducts(Array.isArray(data.topProducts) ? data.topProducts : []);
             setApiCountries(Array.isArray(data.topCountries) ? data.topCountries : []);
             setApiSources(Array.isArray(data.topSources) ? data.topSources : []);
             setLastSyncedAt(new Date().toLocaleTimeString());
+          } else {
+            setApiError(data.error || 'Analytics sync returned an error');
           }
+        } else {
+          setApiError(`Analytics API HTTP ${response.status}`);
         }
-      } catch (err) {
-        console.warn('Live dashboard fetch notice:', err);
+      } catch (err: any) {
+        setApiError(err?.message || 'Network error while syncing analytics');
       } finally {
         setIsLoading(false);
         setIsRefreshing(false);
@@ -506,8 +554,9 @@ export default function PremiumDashboard() {
       environment: 'test',
     });
 
+    let ok = false;
     try {
-      await fetch('/api/event', {
+      const res = await fetch('/api/event', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -521,10 +570,13 @@ export default function PremiumDashboard() {
           environment: 'test',
         }),
       });
-    } catch {}
+      ok = res.ok;
+    } catch {
+      ok = false;
+    }
 
-    setPingSent(true);
-    setTimeout(() => setPingSent(false), 2500);
+    setPingState(ok ? 'sent' : 'error');
+    setTimeout(() => setPingState('idle'), 3000);
   };
 
   // Canonical in-memory catalog lookup for matching product_id / sku / slug / title + primary thumbnail
@@ -569,25 +621,25 @@ export default function PremiumDashboard() {
     [catalogLookup]
   );
 
-  // Offline-only filtered local events (non-test, non-admin, strictly within UTC bounds)
+  // Offline-only filtered local events (non-test, non-admin, strictly within active timezone bounds)
   const filteredLocalEvents = useMemo(() => {
     return localPhEvents.filter((ev) => {
       if (isTestLedgerEvent(ev)) return false;
-      if (!ev.timestamp) return false;
-      const t = new Date(ev.timestamp).getTime();
-      if (isNaN(t)) return false;
+      if (timeBounds.isAllTime) return true;
+      const t = parseTimestampMs(ev.timestamp);
+      if (t === null) return false;
       return t >= timeBounds.minTime && t < timeBounds.maxTime;
     });
   }, [localPhEvents, timeBounds]);
 
-  // Offline-only confirmed paid non-test orders within active UTC bounds
+  // Offline-only confirmed paid non-test orders within active timezone bounds
   const filteredPaidOrders = useMemo(() => {
     return storeOrders.filter((o: any) => {
       if (!isConfirmedPaidOrder(o)) return false;
+      if (timeBounds.isAllTime) return true;
       const rawDate = o.created_at || o.createdAt || o.date;
-      if (!rawDate) return false;
-      const t = new Date(rawDate).getTime();
-      if (isNaN(t)) return false;
+      const t = parseTimestampMs(rawDate);
+      if (t === null) return false;
       return t >= timeBounds.minTime && t < timeBounds.maxTime;
     });
   }, [storeOrders, timeBounds]);
@@ -644,9 +696,11 @@ export default function PremiumDashboard() {
         bucketMap[key].purchases += Number(row.purchases) || 0;
       });
     } else {
+      const offsetMs = STORE_TZ_OFFSET_MINUTES * 60_000;
       filteredLocalEvents.forEach((ev) => {
-        const d = new Date(ev.timestamp);
-        if (isNaN(d.getTime())) return;
+        const ms = parseTimestampMs(ev.timestamp);
+        if (ms === null) return;
+        const d = new Date(ms + offsetMs);
         const key = timeBounds.isSingleDay
           ? `${String(d.getUTCHours()).padStart(2, '0')}:00`
           : d.toISOString().slice(0, 10);
@@ -662,8 +716,9 @@ export default function PremiumDashboard() {
 
       filteredPaidOrders.forEach((o: any) => {
         const rawDate = o.created_at || o.createdAt || o.date;
-        const d = new Date(rawDate);
-        if (isNaN(d.getTime())) return;
+        const ms = parseTimestampMs(rawDate);
+        if (ms === null) return;
+        const d = new Date(ms + offsetMs);
         const key = timeBounds.isSingleDay
           ? `${String(d.getUTCHours()).padStart(2, '0')}:00`
           : d.toISOString().slice(0, 10);
@@ -898,7 +953,10 @@ export default function PremiumDashboard() {
               </span>
             </div>
             <p className="text-slate-400 text-sm mt-1">
-              Verified paid orders from D1 & unified traffic analytics ({POSTHOG_CONFIG.projectToken.slice(0, 12)}...) • Last synced: {lastSyncedAt}
+              Verified paid orders from D1 & unified traffic analytics ({POSTHOG_CONFIG.projectToken.slice(0, 12)}...) • UTC+4 • Last synced: {lastSyncedAt}
+              {telemetrySource !== 'posthog' && posthogStatus === 'missing_personal_api_key' ? ' • PostHog read key not set' : ''}
+              {telemetrySource !== 'posthog' && posthogStatus === 'query_failed' ? ' • PostHog query failed (D1 fallback)' : ''}
+              {apiError ? ` • ${apiError}` : ''}
             </p>
           </div>
 
@@ -919,10 +977,15 @@ export default function PremiumDashboard() {
               className="flex items-center gap-2 px-3.5 py-2.5 bg-blue-600/15 hover:bg-blue-600/25 border border-blue-500/30 rounded-xl text-xs font-semibold text-blue-400 transition-all cursor-pointer"
               title="Sends a tagged test event (excluded from production metrics)"
             >
-              {pingSent ? (
+              {pingState === 'sent' ? (
                 <>
                   <CheckCircle2 className="w-4 h-4 text-emerald-400" />
                   <span className="text-emerald-400">Test Ping Sent (Excluded)</span>
+                </>
+              ) : pingState === 'error' ? (
+                <>
+                  <Zap className="w-4 h-4 text-amber-400" />
+                  <span className="text-amber-400">Test Ping Failed</span>
                 </>
               ) : (
                 <>

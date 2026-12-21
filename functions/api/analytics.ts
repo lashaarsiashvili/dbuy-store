@@ -9,8 +9,6 @@ export async function onRequestOptions() {
   return new Response(null, { headers: CORS_HEADERS });
 }
 
-let analyticsVisitsIndexed = false;
-
 export async function onRequestGet(context: any) {
   try {
     const db = context.env?.DB;
@@ -18,27 +16,26 @@ export async function onRequestGet(context: any) {
     const bypassCache = url.searchParams.get('refresh') === 'true' || url.searchParams.get('nocache') === '1';
 
     if (db) {
-      if (!analyticsVisitsIndexed) {
-        analyticsVisitsIndexed = true;
-        try {
-          await db.exec(`
-            CREATE INDEX IF NOT EXISTS idx_analytics_visits_timestamp ON analytics_visits(timestamp);
-          `);
-        } catch {}
-      }
+      // Strictly read-only: no DDL mutations on GET /api/analytics.
 
       // 1. Total Page Views
-      const totalViewsRes = await db.prepare('SELECT COUNT(*) as count FROM analytics_visits').first();
+      const totalViewsRes = await db.prepare('SELECT COUNT(*) as count FROM analytics_visits').first().catch(() => null);
       const totalPageViews = Number(totalViewsRes?.count) || 0;
 
       // 2. Unique Visitors (distinct IP addresses)
-      const uniqueVisitorsRes = await db.prepare('SELECT COUNT(DISTINCT ip_address) as count FROM analytics_visits').first();
+      const uniqueVisitorsRes = await db.prepare('SELECT COUNT(DISTINCT ip_address) as count FROM analytics_visits').first().catch(() => null);
       const uniqueVisitors = Number(uniqueVisitorsRes?.count) || 0;
 
-      // 3. Active Visitors (visits in last 5 minutes)
-      const activeVisitorsRes = await db.prepare("SELECT COUNT(DISTINCT ip_address) as count FROM analytics_visits WHERE timestamp >= datetime('now', '-5 minutes')").first();
-      const rawActive = Number(activeVisitorsRes?.count) || 0;
-      const activeVisitors = rawActive;
+      // 3. Active Visitors (visits in last 5 minutes; read-only fallback to store_events if analytics_visits is empty)
+      const activeVisitorsRes = await db.prepare("SELECT COUNT(DISTINCT ip_address) as count FROM analytics_visits WHERE timestamp >= datetime('now', '-5 minutes')").first().catch(() => null);
+      let activeVisitors = Number(activeVisitorsRes?.count) || 0;
+      if (activeVisitors === 0) {
+        const recentEventsRes = await db
+          .prepare("SELECT COUNT(DISTINCT session_id) as count FROM store_events WHERE created_at >= datetime('now', '-5 minutes') AND LOWER(TRIM(COALESCE(event_type, ''))) != 'heartbeat' AND COALESCE(LOWER(page_path), '') NOT LIKE '%/admin%'")
+          .first()
+          .catch(() => null);
+        activeVisitors = Number(recentEventsRes?.count) || 0;
+      }
 
       // 4. Most Viewed Products & Complete Views Map
       // Aggregate real views from store_events

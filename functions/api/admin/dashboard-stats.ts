@@ -14,18 +14,21 @@ const PAID_ORDER_STATUSES = new Set([
   'processing',
   'shipped',
   'delivered',
+  'captured',
+  'confirmed',
+  'succeeded',
 ]);
 const ABANDONED_ORDER_STATUSES = new Set([
   'abandoned',
   'cancelled',
   'canceled',
   'failed',
+  'refunded',
 ]);
 
-// Isolate-level short-lived response cache & schema/index memoization
+// Isolate-level short-lived response cache & schema memoization
 const statsResponseCache = new Map<string, { expiresAt: number; payload: any }>();
 const tableColumnsCache = new Map<string, Set<string>>();
-let analyticsIndexesEnsured = false;
 
 interface DateWindow {
   range: string;
@@ -36,6 +39,8 @@ interface DateWindow {
   startSql: string;
   endSql: string;
   isSingleDay: boolean;
+  isAllTime: boolean;
+  tzOffsetMinutes: number;
   bucketKeys: string[];
 }
 
@@ -49,15 +54,62 @@ function toSqlUtc(ms: number): string {
   return new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 }
 
-function parseUtcDateString(dateStr: string | null): number | null {
+function formatDateInOffset(ms: number, tzOffsetMinutes: number): string {
+  return new Date(ms + tzOffsetMinutes * 60_000).toISOString().slice(0, 10);
+}
+
+function parseLocalDateString(dateStr: string | null, tzOffsetMinutes: number): number | null {
   if (!dateStr) return null;
   const clean = dateStr.trim().slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return null;
   const ms = Date.parse(`${clean}T00:00:00.000Z`);
+  return Number.isFinite(ms) ? ms - tzOffsetMinutes * 60_000 : null;
+}
+
+function parseRawTimestampMs(rawDate: unknown, tzOffsetMinutes: number): number | null {
+  if (rawDate === null || rawDate === undefined) return null;
+  if (typeof rawDate === 'number' && Number.isFinite(rawDate)) {
+    return rawDate > 1e12 ? rawDate : rawDate * 1000;
+  }
+  const trimmed = String(rawDate).trim();
+  if (!trimmed) return null;
+  if (/^\d{10,13}$/.test(trimmed)) {
+    const num = Number(trimmed);
+    return num > 1e12 ? num : num * 1000;
+  }
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    // Anchor date-only strings to noon in the active timezone so they stay inside their calendar day
+    const dayStartUtc = Date.parse(`${trimmed}T12:00:00.000Z`);
+    return Number.isFinite(dayStartUtc) ? dayStartUtc - tzOffsetMinutes * 60_000 : null;
+  }
+  const normalized =
+    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(trimmed)
+      ? trimmed.replace(' ', 'T') + 'Z'
+      : trimmed;
+  const ms = Date.parse(normalized);
   return Number.isFinite(ms) ? ms : null;
 }
 
-function buildBucketKeys(startMs: number, endMs: number, isSingleDay: boolean): string[] {
+function parseOrderAmount(value: unknown): number {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  if (typeof value === 'string') {
+    const cleaned = value.replace(/[^0-9.-]/g, '');
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+  return 0;
+}
+
+function buildBucketKeys(
+  startMs: number,
+  endMs: number,
+  isSingleDay: boolean,
+  isAllTime: boolean,
+  tzOffsetMinutes: number
+): string[] {
+  if (isAllTime) {
+    return [];
+  }
   if (isSingleDay) {
     return Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, '0')}:00`);
   }
@@ -65,33 +117,56 @@ function buildBucketKeys(startMs: number, endMs: number, isSingleDay: boolean): 
   const maxDays = 120;
   let cursor = startMs;
   while (cursor < endMs && keys.length < maxDays) {
-    keys.push(new Date(cursor).toISOString().slice(0, 10));
+    keys.push(formatDateInOffset(cursor, tzOffsetMinutes));
     cursor += DAY_MS;
   }
   return keys;
 }
 
+function parseTzOffsetMinutes(raw: string | null): number {
+  if (!raw) return 0;
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'asia/tbilisi' || lower === 'tbilisi' || lower === '+04:00' || lower === 'utc+4') {
+    return 240;
+  }
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return 0;
+  return Math.max(-720, Math.min(840, Math.round(num)));
+}
+
 function resolveDateWindow(
   range: string,
   startDateParam: string | null,
-  endDateParam: string | null
+  endDateParam: string | null,
+  tzOffsetMinutes = 0
 ): DateWindow {
-  const now = new Date();
-  const startOfTodayMs = Date.UTC(
-    now.getUTCFullYear(),
-    now.getUTCMonth(),
-    now.getUTCDate(),
-    0,
-    0,
-    0,
-    0
-  );
+  const offsetMs = tzOffsetMinutes * 60_000;
+  const nowLocal = new Date(Date.now() + offsetMs);
+  const startOfTodayMs =
+    Date.UTC(
+      nowLocal.getUTCFullYear(),
+      nowLocal.getUTCMonth(),
+      nowLocal.getUTCDate(),
+      0,
+      0,
+      0,
+      0
+    ) - offsetMs;
 
   let startMs = startOfTodayMs - 6 * DAY_MS;
   let endMs = startOfTodayMs + DAY_MS;
   let isSingleDay = false;
+  let isAllTime = false;
+  const normalizedRange = String(range || 'last7d').trim().toLowerCase();
 
-  switch (range) {
+  switch (normalizedRange) {
+    case 'all':
+    case 'all_time':
+    case 'alltime':
+      startMs = Date.UTC(2020, 0, 1, 0, 0, 0, 0);
+      endMs = startOfTodayMs + DAY_MS;
+      isAllTime = true;
+      break;
     case 'today':
       startMs = startOfTodayMs;
       endMs = startOfTodayMs + DAY_MS;
@@ -129,8 +204,8 @@ function resolveDateWindow(
       endMs = startOfTodayMs + DAY_MS;
       break;
     case 'custom': {
-      const parsedStart = parseUtcDateString(startDateParam);
-      const parsedEnd = parseUtcDateString(endDateParam);
+      const parsedStart = parseLocalDateString(startDateParam, tzOffsetMinutes);
+      const parsedEnd = parseLocalDateString(endDateParam, tzOffsetMinutes);
       if (parsedStart !== null && parsedEnd !== null) {
         const minBoundary = Math.min(parsedStart, parsedEnd);
         const maxBoundary = Math.max(parsedStart, parsedEnd);
@@ -145,32 +220,43 @@ function resolveDateWindow(
       endMs = startOfTodayMs + DAY_MS;
   }
 
+  // Use YYYY-MM-DD bounds at UTC midnight so date-only strings ('YYYY-MM-DD') match SQL range predicates cleanly
+  const startSql =
+    tzOffsetMinutes === 0
+      ? new Date(startMs).toISOString().slice(0, 10)
+      : toSqlUtc(startMs);
+  const endSql =
+    tzOffsetMinutes === 0
+      ? new Date(endMs).toISOString().slice(0, 10)
+      : toSqlUtc(endMs);
+
   return {
-    range,
+    range: isAllTime ? 'all_time' : normalizedRange,
     startMs,
     endMs,
     startIso: new Date(startMs).toISOString(),
     endIso: new Date(endMs).toISOString(),
-    startSql: toSqlUtc(startMs),
-    endSql: toSqlUtc(endMs),
+    startSql,
+    endSql,
     isSingleDay,
-    bucketKeys: buildBucketKeys(startMs, endMs, isSingleDay),
+    isAllTime,
+    tzOffsetMinutes,
+    bucketKeys: buildBucketKeys(startMs, endMs, isSingleDay, isAllTime, tzOffsetMinutes),
   };
 }
 
-function getBucketKeyFromDate(rawDate: string, isSingleDay: boolean): string | null {
-  if (!rawDate) return null;
-  const trimmed = String(rawDate).trim();
-  const normalized =
-    /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed)
-      ? trimmed.replace(' ', 'T') + 'Z'
-      : trimmed;
-  const d = new Date(normalized);
-  if (isNaN(d.getTime())) return null;
+function getBucketKeyFromDate(
+  rawDate: string,
+  isSingleDay: boolean,
+  tzOffsetMinutes = 0
+): string | null {
+  const ms = parseRawTimestampMs(rawDate, tzOffsetMinutes);
+  if (ms === null) return null;
+  const shifted = new Date(ms + tzOffsetMinutes * 60_000);
   if (isSingleDay) {
-    return `${String(d.getUTCHours()).padStart(2, '0')}:00`;
+    return `${String(shifted.getUTCHours()).padStart(2, '0')}:00`;
   }
-  return d.toISOString().slice(0, 10);
+  return shifted.toISOString().slice(0, 10);
 }
 
 function normalizeTrafficSource(raw: string | null | undefined): string {
@@ -280,25 +366,7 @@ async function getTableColumns(db: any, tableName: string): Promise<Set<string>>
   return cols;
 }
 
-/**
- * Safely ensures non-destructive performance indexes on analytics/order timestamp columns
- * once per Worker isolate. Never modifies, alters, or deletes any existing rows.
- */
-async function ensureAnalyticsIndexes(db: any): Promise<void> {
-  if (!db || analyticsIndexesEnsured) return;
-  analyticsIndexesEnsured = true;
-  try {
-    await db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_store_events_created_at ON store_events(created_at);
-      CREATE INDEX IF NOT EXISTS idx_store_events_created_event_session ON store_events(created_at, event_type, session_id);
-      CREATE INDEX IF NOT EXISTS idx_store_events_event_created ON store_events(event_type, created_at);
-      CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at);
-      CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);
-    `);
-  } catch {
-    // Non-blocking: ignore if a table does not exist yet
-  }
-}
+// Strictly read-only: no CREATE INDEX / DDL mutations in dashboard analytics queries.
 
 /**
  * Fetches title & primary image ONLY for the specific displayed Top Trending product keys
@@ -385,7 +453,13 @@ async function fetchTrendingProductMetadata(
   return byKey;
 }
 
-async function runHogQLQuery(personalApiKey: string, query: string): Promise<any[] | null> {
+interface HogQLResponse {
+  results: any[] | null;
+  httpStatus?: number;
+  error?: string;
+}
+
+async function runHogQLQuery(personalApiKey: string, query: string): Promise<HogQLResponse> {
   try {
     const res = await fetch(`${POSTHOG_API_HOST}/api/projects/${POSTHOG_PROJECT_ID}/query/`, {
       method: 'POST',
@@ -400,11 +474,16 @@ async function runHogQLQuery(personalApiKey: string, query: string): Promise<any
         },
       }),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      return { results: null, httpStatus: res.status, error: `PostHog HTTP ${res.status}` };
+    }
     const data: any = await res.json();
-    return Array.isArray(data?.results) ? data.results : null;
-  } catch {
-    return null;
+    if (!Array.isArray(data?.results)) {
+      return { results: null, httpStatus: res.status, error: 'Invalid HogQL response shape' };
+    }
+    return { results: data.results, httpStatus: res.status };
+  } catch (err: any) {
+    return { results: null, error: err?.message || 'PostHog request failed' };
   }
 }
 
@@ -421,10 +500,13 @@ interface PostHogUnifiedResult {
 async function fetchPostHogUnifiedAnalytics(
   personalApiKey: string,
   window: DateWindow
-): Promise<PostHogUnifiedResult | null> {
+): Promise<{ result: PostHogUnifiedResult | null; error?: string; httpStatus?: number }> {
+  const timeClause = window.isAllTime
+    ? '1 = 1'
+    : `timestamp >= parseDateTimeBestEffort('${window.startIso}') AND timestamp < parseDateTimeBestEffort('${window.endIso}')`;
+
   const baseWhere = `
-    timestamp >= parseDateTimeBestEffort('${window.startIso}')
-    AND timestamp < parseDateTimeBestEffort('${window.endIso}')
+    ${timeClause}
     AND coalesce(toString(properties.is_test), 'false') != 'true'
     AND lower(coalesce(toString(properties.environment), '')) != 'test'
     AND coalesce(toString(properties.dashboard_view), 'false') != 'true'
@@ -440,9 +522,16 @@ async function fetchPostHogUnifiedAnalytics(
     AND lower(coalesce(toString(properties.$raw_user_agent), '')) NOT LIKE '%headless%'
   `;
 
+  const hogTz =
+    window.tzOffsetMinutes === 240
+      ? 'Asia/Tbilisi'
+      : window.tzOffsetMinutes === 0
+        ? 'UTC'
+        : `UTC`;
+
   const bucketExpr = window.isSingleDay
-    ? "formatDateTime(timestamp, '%H:00', 'UTC')"
-    : "formatDateTime(timestamp, '%Y-%m-%d', 'UTC')";
+    ? `formatDateTime(timestamp, '%H:00', '${hogTz}')`
+    : `formatDateTime(timestamp, '%Y-%m-%d', '${hogTz}')`;
 
   const summaryQuery = `
     SELECT
@@ -585,7 +674,7 @@ async function fetchPostHogUnifiedAnalytics(
     ORDER BY visits DESC
   `;
 
-  let [summaryRows, chartRowsRaw, productRowsRaw, countryRowsRaw, sourceRowsRaw] =
+  const [summaryResp, chartResp, productResp, countryResp, sourceResp] =
     await Promise.all([
       runHogQLQuery(personalApiKey, summaryQuery),
       runHogQLQuery(personalApiKey, chartQuery),
@@ -594,26 +683,32 @@ async function fetchPostHogUnifiedAnalytics(
       runHogQLQuery(personalApiKey, sourcesQuery),
     ]);
 
-  if (!summaryRows || !Array.isArray(summaryRows[0])) {
-    return null;
+  if (!summaryResp.results || !Array.isArray(summaryResp.results[0])) {
+    return {
+      result: null,
+      httpStatus: summaryResp.httpStatus,
+      error: summaryResp.error || 'Summary HogQL query returned no data',
+    };
   }
 
+  let countryRowsRaw = countryResp.results;
+  let sourceRowsRaw = sourceResp.results;
   if (countryRowsRaw === null) {
-    countryRowsRaw = await runHogQLQuery(personalApiKey, countriesFallbackQuery);
+    countryRowsRaw = (await runHogQLQuery(personalApiKey, countriesFallbackQuery)).results;
   }
   if (sourceRowsRaw === null) {
-    sourceRowsRaw = await runHogQLQuery(personalApiKey, sourcesFallbackQuery);
+    sourceRowsRaw = (await runHogQLQuery(personalApiKey, sourcesFallbackQuery)).results;
   }
 
-  const summary = summaryRows[0];
+  const summary = summaryResp.results[0];
 
-  const chartRows = (chartRowsRaw || []).map((r: any) => ({
+  const chartRows = (chartResp.results || []).map((r: any) => ({
     time: String(r[0] || ''),
     views: Number(r[1]) || 0,
     carts: Number(r[2]) || 0,
   }));
 
-  const productRows = (productRowsRaw || []).map((r: any) => ({
+  const productRows = (productResp.results || []).map((r: any) => ({
     rawId: String(r[0] || '').trim(),
     views: Number(r[1]) || 0,
     carts: Number(r[2]) || 0,
@@ -630,13 +725,15 @@ async function fetchPostHogUnifiedAnalytics(
   }));
 
   return {
-    total_views: Number(summary[0]) || 0,
-    total_visitors: Number(summary[1]) || 0,
-    total_add_to_cart: Number(summary[2]) || 0,
-    chartRows,
-    productRows,
-    countryRows,
-    sourceRows,
+    result: {
+      total_views: Number(summary[0]) || 0,
+      total_visitors: Number(summary[1]) || 0,
+      total_add_to_cart: Number(summary[2]) || 0,
+      chartRows,
+      productRows,
+      countryRows,
+      sourceRows,
+    },
   };
 }
 
@@ -677,13 +774,16 @@ export const onRequest: PagesFunction<any> = async (context) => {
   const range = url.searchParams.get('dateRange') || 'last7d';
   const startDate = url.searchParams.get('startDate');
   const endDate = url.searchParams.get('endDate');
+  const tzOffsetMinutes = parseTzOffsetMinutes(
+    url.searchParams.get('tzOffset') || url.searchParams.get('tz')
+  );
   const bypassCache =
     url.searchParams.get('refresh') === 'true' ||
     url.searchParams.get('nocache') === '1' ||
     url.searchParams.get('force') === 'true';
 
-  const window = resolveDateWindow(range, startDate, endDate);
-  const cacheKey = `${window.range}|${window.startSql}|${window.endSql}`;
+  const window = resolveDateWindow(range, startDate, endDate, tzOffsetMinutes);
+  const cacheKey = `${window.range}|${window.startSql}|${window.endSql}|${window.tzOffsetMinutes}`;
 
   // Serve short 60s in-memory cached summary unless user explicitly clicked "Sync Now"
   if (!bypassCache) {
@@ -702,11 +802,23 @@ export const onRequest: PagesFunction<any> = async (context) => {
 
   try {
     const db = env?.DB;
-    if (db) {
-      await ensureAnalyticsIndexes(db);
-    }
+    const diagnostics: {
+      ordersTableCount: number | null;
+      storeKvOrdersCount: number | null;
+      storeEventsTableCount: number | null;
+      posthogStatus: 'connected' | 'missing_personal_api_key' | 'query_failed';
+      posthogError?: string;
+      posthogHttpStatus?: number;
+      warnings: string[];
+    } = {
+      ordersTableCount: null,
+      storeKvOrdersCount: null,
+      storeEventsTableCount: null,
+      posthogStatus: env?.POSTHOG_PERSONAL_API_KEY ? 'query_failed' : 'missing_personal_api_key',
+      warnings: [],
+    };
 
-    // 1. Confirmed/Paid Orders & Revenue (STRICTLY from D1 `orders` & `order_items`, indexed date filter)
+    // 1. Confirmed/Paid Orders & Revenue (STRICTLY read-only from D1 `orders`, `order_items`, and `store_kv['orders']` fallback)
     let total_initiated_checkouts = 0;
     let total_revenue = 0;
     let total_abandoned = 0;
@@ -714,17 +826,77 @@ export const onRequest: PagesFunction<any> = async (context) => {
     const paidOrdersByBucket: Record<string, number> = {};
     const purchasedByRawKey: Record<string, { rawKey: string; fallbackName: string; purchases: number }> = {};
 
+    const processOrderList = (orders: any[]): string[] => {
+      const paidOrderIds: string[] = [];
+      for (const o of orders) {
+        if (!o || typeof o !== 'object') continue;
+        const orderIdStr = String(o.id || '').trim();
+        const statusCandidates = [o.status, o.fulfillment_status, o.payment_status]
+          .map((s) => String(s || '').trim().toLowerCase())
+          .filter(Boolean);
+        const primaryStatus = statusCandidates[0] || '';
+        const isTestOrder =
+          o.is_test === 1 ||
+          o.is_test === true ||
+          statusCandidates.includes('test') ||
+          orderIdStr.toUpperCase().startsWith('TEST-') ||
+          orderIdStr.toUpperCase().startsWith('TEST_');
+
+        if (isTestOrder) continue;
+
+        const rawOrderDate = o.order_date ?? o.created_at ?? o.createdAt ?? o.date;
+        if (!window.isAllTime) {
+          const orderMs = parseRawTimestampMs(rawOrderDate, window.tzOffsetMinutes);
+          if (orderMs === null || orderMs < window.startMs || orderMs >= window.endMs) {
+            continue;
+          }
+        }
+
+        total_initiated_checkouts += 1;
+
+        if (statusCandidates.some((s) => ABANDONED_ORDER_STATUSES.has(s))) {
+          total_abandoned += 1;
+          continue;
+        }
+
+        const amount = parseOrderAmount(o.order_amount ?? o.total_amount ?? o.total ?? o.subtotal);
+        const isPaidStatus =
+          statusCandidates.some((s) => PAID_ORDER_STATUSES.has(s)) ||
+          (primaryStatus === '' && amount > 0);
+        if (isPaidStatus && amount > 0) {
+          total_sales += 1;
+          total_revenue += amount;
+          if (orderIdStr) paidOrderIds.push(orderIdStr);
+
+          const bucket = getBucketKeyFromDate(
+            String(rawOrderDate || ''),
+            window.isSingleDay,
+            window.tzOffsetMinutes
+          );
+          if (bucket) {
+            paidOrdersByBucket[bucket] = (paidOrdersByBucket[bucket] || 0) + 1;
+          }
+        }
+      }
+      return paidOrderIds;
+    };
+
     if (db) {
+      let matchedOrdersFromTable = false;
       try {
         const orderCols = await getTableColumns(db, 'orders');
         if (orderCols.size > 0) {
-          const amountExpr = orderCols.has('total_amount')
-            ? 'COALESCE(total_amount, 0)'
-            : orderCols.has('total')
-              ? 'COALESCE(total, 0)'
-              : orderCols.has('subtotal')
-                ? 'COALESCE(subtotal, 0)'
-                : '0';
+          const countRow = await db
+            .prepare('SELECT COUNT(*) AS cnt FROM orders')
+            .first()
+            .catch(() => null);
+          diagnostics.ordersTableCount = Number(countRow?.cnt ?? 0);
+
+          const amountCols = ['total_amount', 'total', 'subtotal'].filter((c) => orderCols.has(c));
+          const amountExpr =
+            amountCols.length > 0
+              ? `COALESCE(${amountCols.map((c) => `NULLIF(CAST(${c} AS REAL), 0)`).join(', ')}, 0)`
+              : '0';
 
           const dateCol = orderCols.has('created_at')
             ? 'created_at'
@@ -734,54 +906,34 @@ export const onRequest: PagesFunction<any> = async (context) => {
                 ? 'date'
                 : null;
 
-          const selectParts = ['id', 'status', `${amountExpr} AS order_amount`];
+          const selectParts = ['id', `${amountExpr} AS order_amount`];
+          if (orderCols.has('status')) selectParts.push('status');
+          if (orderCols.has('fulfillment_status')) selectParts.push('fulfillment_status');
+          if (orderCols.has('payment_status')) selectParts.push('payment_status');
           if (dateCol) selectParts.push(`${dateCol} AS order_date`);
           if (orderCols.has('is_test')) selectParts.push('is_test');
           if (orderCols.has('items')) selectParts.push('items');
 
-          // Sargable indexed range predicate (matches both 'YYYY-MM-DD HH:MM:SS' and ISO-8601 UTC strings)
-          const ordersSql = dateCol
-            ? `SELECT ${selectParts.join(', ')} FROM orders WHERE ${dateCol} >= ? AND ${dateCol} < ?`
-            : `SELECT ${selectParts.join(', ')} FROM orders WHERE 1=0`;
-
-          const ordersRes = dateCol
-            ? await db.prepare(ordersSql).bind(window.startSql, window.endSql).all()
-            : { results: [] };
+          // Use safe date window with 1-day SQL buffer when non-all_time; JS enforces exact timezone boundary
+          let ordersRes: any;
+          if (!dateCol || window.isAllTime) {
+            ordersRes = await db.prepare(`SELECT ${selectParts.join(', ')} FROM orders`).all();
+          } else {
+            const bufStart = toSqlUtc(window.startMs - DAY_MS).slice(0, 10);
+            const bufEnd = toSqlUtc(window.endMs + DAY_MS).slice(0, 10);
+            ordersRes = await db
+              .prepare(
+                `SELECT ${selectParts.join(', ')} FROM orders WHERE ${dateCol} >= ? AND ${dateCol} < ?`
+              )
+              .bind(bufStart, bufEnd)
+              .all();
+          }
 
           const orders = Array.isArray(ordersRes?.results) ? ordersRes.results : [];
-          const paidOrderIds: string[] = [];
-
-          for (const o of orders) {
-            const orderIdStr = String(o.id || '').trim();
-            const statusLower = String(o.status || '').trim().toLowerCase();
-            const isTestOrder =
-              o.is_test === 1 ||
-              o.is_test === true ||
-              statusLower === 'test' ||
-              orderIdStr.toUpperCase().startsWith('TEST-') ||
-              orderIdStr.toUpperCase().startsWith('TEST_');
-
-            if (isTestOrder) continue;
-
-            total_initiated_checkouts += 1;
-
-            if (ABANDONED_ORDER_STATUSES.has(statusLower)) {
-              total_abandoned += 1;
-              continue;
-            }
-
-            const amount = Number(o.order_amount) || 0;
-            if (PAID_ORDER_STATUSES.has(statusLower) && amount > 0) {
-              total_sales += 1;
-              total_revenue += amount;
-              if (orderIdStr) paidOrderIds.push(orderIdStr);
-
-              const bucket = getBucketKeyFromDate(String(o.order_date || ''), window.isSingleDay);
-              if (bucket) {
-                paidOrdersByBucket[bucket] = (paidOrdersByBucket[bucket] || 0) + 1;
-              }
-            }
+          if (orders.length > 0 || (diagnostics.ordersTableCount || 0) > 0) {
+            matchedOrdersFromTable = true;
           }
+          const paidOrderIds = processOrderList(orders);
 
           // Load paid order items ONLY for matched paid order IDs using indexed WHERE order_id IN (...)
           const paidOrderIdSet = new Set(paidOrderIds);
@@ -851,7 +1003,47 @@ export const onRequest: PagesFunction<any> = async (context) => {
             }
           }
         }
-      } catch {}
+      } catch (err: any) {
+        diagnostics.warnings.push(`orders query error: ${err?.message || 'unknown'}`);
+      }
+
+      // Read-only fallback to store_kv['orders'] matching /api/orders when relational `orders` table is empty
+      if (!matchedOrdersFromTable) {
+        try {
+          const kvRow: any = await db
+            .prepare("SELECT value FROM store_kv WHERE key = 'orders'")
+            .first()
+            .catch(() => null);
+          if (kvRow?.value) {
+            const parsed = JSON.parse(kvRow.value);
+            if (Array.isArray(parsed)) {
+              diagnostics.storeKvOrdersCount = parsed.length;
+              const kvPaidIds = processOrderList(parsed);
+              const kvPaidSet = new Set(kvPaidIds);
+              for (const o of parsed) {
+                const oid = String(o?.id || '').trim();
+                if (!kvPaidSet.has(oid) || !Array.isArray(o?.items)) continue;
+                for (const item of o.items) {
+                  const rawKey = String(
+                    item.productId || item.product_id || item.id || item.sku || item.slug || item.title || ''
+                  ).trim();
+                  if (!rawKey) continue;
+                  const fallbackName = String(item.title || item.name || rawKey).trim();
+                  const qty = Math.max(1, Number(item.quantity) || 1);
+                  if (!purchasedByRawKey[rawKey]) {
+                    purchasedByRawKey[rawKey] = { rawKey, fallbackName, purchases: 0 };
+                  }
+                  purchasedByRawKey[rawKey].purchases += qty;
+                }
+              }
+            }
+          } else {
+            diagnostics.storeKvOrdersCount = 0;
+          }
+        } catch (err: any) {
+          diagnostics.warnings.push(`store_kv orders fallback warning: ${err?.message || 'unknown'}`);
+        }
+      }
     }
 
     const conversion_rate =
@@ -904,7 +1096,16 @@ export const onRequest: PagesFunction<any> = async (context) => {
 
     let phUnified: PostHogUnifiedResult | null = null;
     if (env?.POSTHOG_PERSONAL_API_KEY) {
-      phUnified = await fetchPostHogUnifiedAnalytics(env.POSTHOG_PERSONAL_API_KEY, window);
+      const phResp = await fetchPostHogUnifiedAnalytics(env.POSTHOG_PERSONAL_API_KEY, window);
+      phUnified = phResp.result;
+      if (phUnified) {
+        diagnostics.posthogStatus = 'connected';
+      } else {
+        diagnostics.posthogStatus = 'query_failed';
+        diagnostics.posthogError = phResp.error;
+        diagnostics.posthogHttpStatus = phResp.httpStatus;
+        if (phResp.error) diagnostics.warnings.push(`PostHog: ${phResp.error}`);
+      }
     }
 
     if (phUnified) {
@@ -953,82 +1154,113 @@ export const onRequest: PagesFunction<any> = async (context) => {
         .map(([code, users]) => ({ code, users }))
         .sort((a, b) => b.users - a.users);
     } else if (db) {
-      // Optimized SQL Aggregation on D1 store_events (uses indexed created_at >= ? AND created_at < ?)
-      // Zero raw event rows transferred to JS; D1 computes COUNT / COUNT(DISTINCT) / GROUP BY directly.
+      // Strictly read-only SQL Aggregation on D1 store_events with schema-aware column guards
       try {
         const eventCols = await getTableColumns(db, 'store_events');
         if (eventCols.size > 0) {
           telemetrySource = 'd1';
+          const countRow = await db
+            .prepare('SELECT COUNT(*) AS cnt FROM store_events')
+            .first()
+            .catch(() => null);
+          diagnostics.storeEventsTableCount = Number(countRow?.cnt ?? 0);
+
           const hasIsTestCol = eventCols.has('is_test');
           const hasIdCol = eventCols.has('id');
+          const hasReferrerCol = eventCols.has('referrer');
+          const hasPagePathCol = eventCols.has('page_path');
+          const hasItemIdCol = eventCols.has('item_id');
+          const hasCountryCol = eventCols.has('country');
+          const hasSessionCol = eventCols.has('session_id');
+          const hasEventTypeCol = eventCols.has('event_type');
+          const hasCreatedAtCol = eventCols.has('created_at');
 
-          const sessionKeyExpr = hasIdCol
-            ? `CASE
-                 WHEN NULLIF(TRIM(COALESCE(session_id, '')), '') IS NOT NULL
-                   AND LOWER(TRIM(session_id)) != 'anonymous'
-                 THEN TRIM(session_id)
-                 ELSE 'anon_' || CAST(id AS TEXT)
-               END`
-            : `COALESCE(NULLIF(TRIM(session_id), ''), 'anonymous')`;
+          const eventTypeExpr = hasEventTypeCol ? `LOWER(TRIM(COALESCE(event_type, '')))` : `'page_view'`;
+          const referrerExpr = hasReferrerCol ? `COALESCE(referrer, '')` : `''`;
+          const pagePathExpr = hasPagePathCol ? `COALESCE(page_path, '')` : `''`;
+          const itemIdExpr = hasItemIdCol ? `COALESCE(item_id, '')` : `''`;
+          const countryExpr = hasCountryCol ? `COALESCE(country, '')` : `''`;
 
-          const baseFilter = `
-            created_at >= ?
-            AND created_at < ?
-            AND LOWER(TRIM(COALESCE(event_type, ''))) != 'heartbeat'
-            AND LOWER(TRIM(COALESCE(referrer, ''))) != 'test'
-            AND COALESCE(LOWER(page_path), '') NOT LIKE '%/admin%'
-            AND COALESCE(LOWER(page_path), '') NOT LIKE '%/portal-sec%'
-            AND COALESCE(LOWER(page_path), '') NOT LIKE '%/lasha-admin%'
-            ${hasIsTestCol ? 'AND COALESCE(is_test, 0) = 0' : ''}
-          `;
+          const sessionKeyExpr =
+            hasSessionCol && hasIdCol
+              ? `CASE
+                   WHEN NULLIF(TRIM(COALESCE(session_id, '')), '') IS NOT NULL
+                     AND LOWER(TRIM(session_id)) != 'anonymous'
+                   THEN TRIM(session_id)
+                   ELSE 'anon_' || CAST(id AS TEXT)
+                 END`
+              : hasSessionCol
+                ? `COALESCE(NULLIF(TRIM(session_id), ''), 'anonymous')`
+                : hasIdCol
+                  ? `'anon_' || CAST(id AS TEXT)`
+                  : `'anonymous'`;
 
-          const bucketSqlExpr = window.isSingleDay
-            ? `substr(created_at, 12, 2) || ':00'`
-            : `substr(created_at, 1, 10)`;
+          const bindParams: string[] = [];
+          const filterParts: string[] = [
+            `${eventTypeExpr} != 'heartbeat'`,
+            `LOWER(TRIM(${referrerExpr})) != 'test'`,
+            `LOWER(${pagePathExpr}) NOT LIKE '%/admin%'`,
+            `LOWER(${pagePathExpr}) NOT LIKE '%/portal-sec%'`,
+            `LOWER(${pagePathExpr}) NOT LIKE '%/lasha-admin%'`,
+          ];
+          if (hasCreatedAtCol && !window.isAllTime) {
+            filterParts.unshift(`created_at >= ? AND created_at < ?`);
+            bindParams.push(window.startSql, window.endSql);
+          }
+          if (hasIsTestCol) {
+            filterParts.push(`COALESCE(is_test, 0) = 0`);
+          }
+          const baseFilter = filterParts.join('\n            AND ');
+
+          const rawBucketSqlExpr = !hasCreatedAtCol
+            ? `'unknown'`
+            : window.isSingleDay
+              ? `substr(created_at, 1, 13)`
+              : `substr(created_at, 1, 10)`;
 
           const summaryStmt = db
             .prepare(
               `SELECT
-                 COUNT(CASE WHEN LOWER(TRIM(COALESCE(event_type, ''))) IN ('page_view', '$pageview') THEN 1 END) AS total_views,
+                 COUNT(CASE WHEN ${eventTypeExpr} IN ('page_view', '$pageview') THEN 1 END) AS total_views,
                  COUNT(DISTINCT ${sessionKeyExpr}) AS total_visitors,
-                 COUNT(CASE WHEN LOWER(TRIM(COALESCE(event_type, ''))) = 'add_to_cart' THEN 1 END) AS total_add_to_cart
+                 COUNT(CASE WHEN ${eventTypeExpr} = 'add_to_cart' THEN 1 END) AS total_add_to_cart
                FROM store_events
                WHERE ${baseFilter}`
             )
-            .bind(window.startSql, window.endSql);
+            .bind(...bindParams);
 
           const chartStmt = db
             .prepare(
               `SELECT
-                 ${bucketSqlExpr} AS bucket,
-                 COUNT(CASE WHEN LOWER(TRIM(COALESCE(event_type, ''))) IN ('page_view', '$pageview') THEN 1 END) AS views,
-                 COUNT(CASE WHEN LOWER(TRIM(COALESCE(event_type, ''))) = 'add_to_cart' THEN 1 END) AS carts
+                 ${rawBucketSqlExpr} AS bucket,
+                 COUNT(CASE WHEN ${eventTypeExpr} IN ('page_view', '$pageview') THEN 1 END) AS views,
+                 COUNT(CASE WHEN ${eventTypeExpr} = 'add_to_cart' THEN 1 END) AS carts
                FROM store_events
                WHERE ${baseFilter}
-                 AND LOWER(TRIM(COALESCE(event_type, ''))) IN ('page_view', '$pageview', 'add_to_cart')
+                 AND ${eventTypeExpr} IN ('page_view', '$pageview', 'add_to_cart')
                GROUP BY bucket
                ORDER BY bucket ASC`
             )
-            .bind(window.startSql, window.endSql);
+            .bind(...bindParams);
 
           const productsStmt = db
             .prepare(
               `SELECT
                  raw_item_key,
-                 COUNT(CASE WHEN LOWER(TRIM(COALESCE(event_type, ''))) IN ('page_view', '$pageview') THEN 1 END) AS views,
-                 COUNT(CASE WHEN LOWER(TRIM(COALESCE(event_type, ''))) = 'add_to_cart' THEN 1 END) AS carts
+                 COUNT(CASE WHEN ev_type IN ('page_view', '$pageview') THEN 1 END) AS views,
+                 COUNT(CASE WHEN ev_type = 'add_to_cart' THEN 1 END) AS carts
                FROM (
                  SELECT
-                   event_type,
+                   ${eventTypeExpr} AS ev_type,
                    COALESCE(
-                     NULLIF(TRIM(COALESCE(item_id, '')), ''),
+                     NULLIF(TRIM(${itemIdExpr}), ''),
                      CASE
-                       WHEN LOWER(COALESCE(page_path, '')) LIKE '/product/%' THEN
+                       WHEN LOWER(${pagePathExpr}) LIKE '/product/%' THEN
                          TRIM(
                            CASE
-                             WHEN instr(substr(page_path, 10), '?') > 0
-                               THEN substr(substr(page_path, 10), 1, instr(substr(page_path, 10), '?') - 1)
-                             ELSE substr(page_path, 10)
+                             WHEN instr(substr(${pagePathExpr}, 10), '?') > 0
+                               THEN substr(substr(${pagePathExpr}, 10), 1, instr(substr(${pagePathExpr}, 10), '?') - 1)
+                             ELSE substr(${pagePathExpr}, 10)
                            END,
                            '/'
                          )
@@ -1037,21 +1269,21 @@ export const onRequest: PagesFunction<any> = async (context) => {
                    ) AS raw_item_key
                  FROM store_events
                  WHERE ${baseFilter}
-                   AND LOWER(TRIM(COALESCE(event_type, ''))) IN ('page_view', '$pageview', 'add_to_cart')
+                   AND ${eventTypeExpr} IN ('page_view', '$pageview', 'add_to_cart')
                )
                WHERE raw_item_key != ''
                GROUP BY raw_item_key
                ORDER BY (carts * 2 + views) DESC
                LIMIT 25`
             )
-            .bind(window.startSql, window.endSql);
+            .bind(...bindParams);
 
           const countriesStmt = db
             .prepare(
               `SELECT
                  CASE
-                   WHEN UPPER(TRIM(COALESCE(country, ''))) IN ('', 'UNKNOWN', 'XX') THEN 'Unknown'
-                   ELSE UPPER(TRIM(country))
+                   WHEN UPPER(TRIM(${countryExpr})) IN ('', 'UNKNOWN', 'XX') THEN 'Unknown'
+                   ELSE UPPER(TRIM(${countryExpr}))
                  END AS country_code,
                  COUNT(DISTINCT ${sessionKeyExpr}) AS users
                FROM store_events
@@ -1060,17 +1292,17 @@ export const onRequest: PagesFunction<any> = async (context) => {
                ORDER BY users DESC
                LIMIT 20`
             )
-            .bind(window.startSql, window.endSql);
+            .bind(...bindParams);
 
           const sourcesStmt = db
             .prepare(
               `SELECT
                  CASE
-                   WHEN LOWER(COALESCE(referrer, '')) LIKE '%tiktok%' OR LOWER(COALESCE(referrer, '')) LIKE '%vm.tiktok.com%' OR LOWER(COALESCE(referrer, '')) LIKE '%ttclid%' THEN 'TikTok'
-                   WHEN LOWER(COALESCE(referrer, '')) LIKE '%youtube%' OR LOWER(COALESCE(referrer, '')) LIKE '%youtu.be%' THEN 'YouTube'
-                   WHEN LOWER(COALESCE(referrer, '')) LIKE '%google%' OR LOWER(COALESCE(referrer, '')) LIKE '%gclid%' THEN 'Google'
-                   WHEN LOWER(COALESCE(referrer, '')) LIKE '%facebook%' OR LOWER(COALESCE(referrer, '')) LIKE '%fbclid%' OR LOWER(TRIM(COALESCE(referrer, ''))) = 'fb' OR LOWER(COALESCE(referrer, '')) LIKE '%fb.com%' OR LOWER(COALESCE(referrer, '')) LIKE '%l.facebook.com%' OR LOWER(COALESCE(referrer, '')) LIKE '%m.facebook.com%' THEN 'Facebook'
-                   WHEN LOWER(COALESCE(referrer, '')) LIKE '%instagram%' OR LOWER(TRIM(COALESCE(referrer, ''))) = 'ig' OR LOWER(COALESCE(referrer, '')) LIKE '%l.instagram.com%' THEN 'Instagram'
+                   WHEN LOWER(${referrerExpr}) LIKE '%tiktok%' OR LOWER(${referrerExpr}) LIKE '%vm.tiktok.com%' OR LOWER(${referrerExpr}) LIKE '%ttclid%' THEN 'TikTok'
+                   WHEN LOWER(${referrerExpr}) LIKE '%youtube%' OR LOWER(${referrerExpr}) LIKE '%youtu.be%' THEN 'YouTube'
+                   WHEN LOWER(${referrerExpr}) LIKE '%google%' OR LOWER(${referrerExpr}) LIKE '%gclid%' THEN 'Google'
+                   WHEN LOWER(${referrerExpr}) LIKE '%facebook%' OR LOWER(${referrerExpr}) LIKE '%fbclid%' OR LOWER(TRIM(${referrerExpr})) = 'fb' OR LOWER(${referrerExpr}) LIKE '%fb.com%' OR LOWER(${referrerExpr}) LIKE '%l.facebook.com%' OR LOWER(${referrerExpr}) LIKE '%m.facebook.com%' THEN 'Facebook'
+                   WHEN LOWER(${referrerExpr}) LIKE '%instagram%' OR LOWER(TRIM(${referrerExpr})) = 'ig' OR LOWER(${referrerExpr}) LIKE '%l.instagram.com%' THEN 'Instagram'
                    ELSE 'Direct'
                  END AS source_name,
                  COUNT(DISTINCT ${sessionKeyExpr}) AS visits
@@ -1079,28 +1311,40 @@ export const onRequest: PagesFunction<any> = async (context) => {
                GROUP BY source_name
                ORDER BY visits DESC`
             )
-            .bind(window.startSql, window.endSql);
+            .bind(...bindParams);
 
-          const batchResults =
-            typeof db.batch === 'function'
-              ? await db.batch([summaryStmt, chartStmt, productsStmt, countriesStmt, sourcesStmt])
-              : await Promise.all([
-                  summaryStmt.all(),
-                  chartStmt.all(),
-                  productsStmt.all(),
-                  countriesStmt.all(),
-                  sourcesStmt.all(),
-                ]);
+          const [summarySettled, chartSettled, productsSettled, countriesSettled, sourcesSettled] =
+            await Promise.allSettled([
+              summaryStmt.all(),
+              chartStmt.all(),
+              productsStmt.all(),
+              countriesStmt.all(),
+              sourcesStmt.all(),
+            ]);
 
-          const summaryRow = batchResults?.[0]?.results?.[0] || {};
+          const safeRows = (settled: PromiseSettledResult<any>, label: string): any[] => {
+            if (settled.status === 'fulfilled') {
+              return Array.isArray(settled.value?.results) ? settled.value.results : [];
+            }
+            diagnostics.warnings.push(`store_events ${label} error: ${settled.reason?.message || 'unknown'}`);
+            return [];
+          };
+
+          const summaryRow = safeRows(summarySettled, 'summary')[0] || {};
           total_views = Number(summaryRow.total_views) || 0;
           total_visitors = Number(summaryRow.total_visitors) || 0;
           total_add_to_cart = Number(summaryRow.total_add_to_cart) || 0;
 
-          const chartRows = Array.isArray(batchResults?.[1]?.results) ? batchResults[1].results : [];
+          const chartRows = safeRows(chartSettled, 'chart');
           for (const row of chartRows) {
-            const bucket = String(row.bucket || '').trim();
-            if (!bucket) continue;
+            const rawBucket = String(row.bucket || '').trim();
+            if (!rawBucket || rawBucket === 'unknown') continue;
+            let bucket = rawBucket;
+            if (window.isSingleDay && rawBucket.length >= 13) {
+              const isoCandidate = `${rawBucket.replace(' ', 'T')}:00:00Z`;
+              const converted = getBucketKeyFromDate(isoCandidate, true, window.tzOffsetMinutes);
+              if (converted) bucket = converted;
+            }
             if (!bucketMap[bucket]) {
               bucketMap[bucket] = {
                 time: bucket,
@@ -1113,7 +1357,7 @@ export const onRequest: PagesFunction<any> = async (context) => {
             bucketMap[bucket].carts += Number(row.carts) || 0;
           }
 
-          const prodRows = Array.isArray(batchResults?.[2]?.results) ? batchResults[2].results : [];
+          const prodRows = safeRows(productsSettled, 'products');
           for (const row of prodRows) {
             let rawKey = String(row.raw_item_key || '').trim();
             if (!rawKey) continue;
@@ -1125,7 +1369,7 @@ export const onRequest: PagesFunction<any> = async (context) => {
             entry.carts += Number(row.carts) || 0;
           }
 
-          const countryRows = Array.isArray(batchResults?.[3]?.results) ? batchResults[3].results : [];
+          const countryRows = safeRows(countriesSettled, 'countries');
           topCountries = countryRows
             .map((r: any) => ({
               code: String(r.country_code || 'Unknown').trim() || 'Unknown',
@@ -1133,7 +1377,7 @@ export const onRequest: PagesFunction<any> = async (context) => {
             }))
             .filter((r: any) => r.users > 0);
 
-          const sourceRows = Array.isArray(batchResults?.[4]?.results) ? batchResults[4].results : [];
+          const sourceRows = safeRows(sourcesSettled, 'sources');
           topSources = sourceRows
             .map((r: any) => ({
               name: String(r.source_name || 'Direct').trim() || 'Direct',
@@ -1141,7 +1385,9 @@ export const onRequest: PagesFunction<any> = async (context) => {
             }))
             .filter((r: any) => r.visits > 0);
         }
-      } catch {}
+      } catch (err: any) {
+        diagnostics.warnings.push(`store_events query error: ${err?.message || 'unknown'}`);
+      }
     }
 
     // 3. Lightweight targeted product metadata + thumbnail fetch ONLY for Top Trending items
@@ -1211,6 +1457,8 @@ export const onRequest: PagesFunction<any> = async (context) => {
         start: window.startIso,
         end: window.endIso,
         isSingleDay: window.isSingleDay,
+        isAllTime: window.isAllTime,
+        tzOffsetMinutes: window.tzOffsetMinutes,
       },
       posthog: {
         projectId: POSTHOG_PROJECT_ID,
@@ -1218,7 +1466,11 @@ export const onRequest: PagesFunction<any> = async (context) => {
         region: 'US Cloud',
         ingestionHost: 'https://us.i.posthog.com',
         connected: telemetrySource === 'posthog',
+        status: diagnostics.posthogStatus,
+        ...(diagnostics.posthogError ? { error: diagnostics.posthogError } : {}),
+        ...(diagnostics.posthogHttpStatus ? { httpStatus: diagnostics.posthogHttpStatus } : {}),
       },
+      diagnostics,
       stats: {
         total_initiated_checkouts,
         total_revenue: Number(total_revenue.toFixed(2)),

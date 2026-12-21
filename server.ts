@@ -686,30 +686,47 @@ const devDashboardStatsCache = new Map<string, { expiresAt: number; payload: any
 
 app.get('/api/admin/dashboard-stats', (req, res) => {
   try {
-    const range = String(req.query.dateRange || 'last7d');
+    const range = String(req.query.dateRange || 'last7d').trim().toLowerCase();
     const startDate = req.query.startDate as string | undefined;
     const endDate = req.query.endDate as string | undefined;
+    const rawTz = String(req.query.tzOffset || req.query.tz || '').trim().toLowerCase();
+    const tzOffsetMinutes =
+      rawTz === 'asia/tbilisi' || rawTz === 'tbilisi' || rawTz === '+04:00' || rawTz === 'utc+4'
+        ? 240
+        : Number.isFinite(Number(rawTz)) && rawTz !== ''
+          ? Math.max(-720, Math.min(840, Math.round(Number(rawTz))))
+          : 0;
+    const offsetMs = tzOffsetMinutes * 60_000;
     const bypassCache =
       req.query.refresh === 'true' ||
       req.query.nocache === '1' ||
       req.query.force === 'true';
-    const now = new Date();
     const dayMs = 86400000;
-    const startOfTodayMs = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0);
+    const nowLocal = new Date(Date.now() + offsetMs);
+    const startOfTodayMs =
+      Date.UTC(nowLocal.getUTCFullYear(), nowLocal.getUTCMonth(), nowLocal.getUTCDate(), 0, 0, 0, 0) - offsetMs;
 
     let minTime = startOfTodayMs - 6 * dayMs;
     let maxTime = startOfTodayMs + dayMs;
     let isSingleDay = false;
+    let isAllTime = false;
 
-    const parseUtcDay = (val?: string) => {
+    const parseLocalDay = (val?: string) => {
       if (!val) return null;
       const clean = String(val).trim().slice(0, 10);
       if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return null;
       const ms = Date.parse(`${clean}T00:00:00.000Z`);
-      return Number.isFinite(ms) ? ms : null;
+      return Number.isFinite(ms) ? ms - offsetMs : null;
     };
 
     switch (range) {
+      case 'all':
+      case 'all_time':
+      case 'alltime':
+        minTime = Date.UTC(2020, 0, 1, 0, 0, 0, 0);
+        maxTime = startOfTodayMs + dayMs;
+        isAllTime = true;
+        break;
       case 'today':
         minTime = startOfTodayMs;
         maxTime = startOfTodayMs + dayMs;
@@ -747,13 +764,13 @@ app.get('/api/admin/dashboard-stats', (req, res) => {
         maxTime = startOfTodayMs + dayMs;
         break;
       case 'custom': {
-        const sMs = parseUtcDay(startDate);
-        const eMs = parseUtcDay(endDate);
+        const sMs = parseLocalDay(startDate);
+        const eMs = parseLocalDay(endDate);
         if (sMs !== null && eMs !== null) {
           minTime = Math.min(sMs, eMs);
           const endBoundary = Math.max(sMs, eMs);
           maxTime = endBoundary + dayMs;
-          isSingleDay = endBoundary - minTime === 0;
+          isSingleDay = maxBoundaryCheck(endBoundary, minTime);
         }
         break;
       }
@@ -762,7 +779,11 @@ app.get('/api/admin/dashboard-stats', (req, res) => {
         maxTime = startOfTodayMs + dayMs;
     }
 
-    const cacheKey = `${range}|${minTime}|${maxTime}`;
+    function maxBoundaryCheck(a: number, b: number) {
+      return a - b === 0;
+    }
+
+    const cacheKey = `${range}|${minTime}|${maxTime}|${tzOffsetMinutes}`;
     if (!bypassCache) {
       const cached = devDashboardStatsCache.get(cacheKey);
       if (cached && Date.now() < cached.expiresAt) {
@@ -773,8 +794,8 @@ app.get('/api/admin/dashboard-stats', (req, res) => {
       }
     }
 
-    const paidStatuses = new Set(['paid', 'completed', 'processing', 'shipped', 'delivered']);
-    const abandonedStatuses = new Set(['abandoned', 'cancelled', 'canceled', 'failed']);
+    const paidStatuses = new Set(['paid', 'completed', 'processing', 'shipped', 'delivered', 'captured', 'confirmed', 'succeeded']);
+    const abandonedStatuses = new Set(['abandoned', 'cancelled', 'canceled', 'failed', 'refunded']);
 
     const catalogProducts = Array.isArray(storeDb.products) ? storeDb.products : [];
     const productLookup = new Map<string, { id: string; name: string; image: string }>();
@@ -801,7 +822,9 @@ app.get('/api/admin/dashboard-stats', (req, res) => {
     };
 
     const groupedByBucket: Record<string, { time: string; views: number; carts: number; purchases: number }> = {};
-    if (isSingleDay) {
+    if (isAllTime) {
+      // Buckets populated dynamically from rows
+    } else if (isSingleDay) {
       for (let h = 0; h < 24; h++) {
         const k = `${String(h).padStart(2, '0')}:00`;
         groupedByBucket[k] = { time: k, views: 0, carts: 0, purchases: 0 };
@@ -810,16 +833,29 @@ app.get('/api/admin/dashboard-stats', (req, res) => {
       let cur = minTime;
       let guard = 0;
       while (cur < maxTime && guard < 120) {
-        const k = new Date(cur).toISOString().slice(0, 10);
+        const k = new Date(cur + offsetMs).toISOString().slice(0, 10);
         groupedByBucket[k] = { time: k, views: 0, carts: 0, purchases: 0 };
         cur += dayMs;
         guard += 1;
       }
     }
 
+    const parseRawTs = (raw: string): number | null => {
+      const trimmed = String(raw || '').trim();
+      if (!trimmed) return null;
+      if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+        const ms = Date.parse(`${trimmed}T12:00:00.000Z`);
+        return Number.isFinite(ms) ? ms - offsetMs : null;
+      }
+      const norm = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(trimmed) ? trimmed.replace(' ', 'T') + 'Z' : trimmed;
+      const ms = Date.parse(norm);
+      return Number.isFinite(ms) ? ms : null;
+    };
+
     const getBucketKey = (isoStr: string): string | null => {
-      const d = new Date(isoStr);
-      if (isNaN(d.getTime())) return null;
+      const ms = parseRawTs(isoStr);
+      if (ms === null) return null;
+      const d = new Date(ms + offsetMs);
       if (isSingleDay) return `${String(d.getUTCHours()).padStart(2, '0')}:00`;
       return d.toISOString().slice(0, 10);
     };
@@ -829,18 +865,19 @@ app.get('/api/admin/dashboard-stats', (req, res) => {
       if (!o || o.is_test === true || o.is_test === 1) return false;
       const idUpper = String(o.id || '').toUpperCase();
       if (idUpper.startsWith('TEST-') || idUpper.startsWith('TEST_')) return false;
+      if (isAllTime) return true;
       const rawDate = o.created_at || o.createdAt || o.date;
-      if (!rawDate) return false;
-      const t = new Date(rawDate).getTime();
-      if (isNaN(t)) return false;
+      const t = parseRawTs(String(rawDate || ''));
+      if (t === null) return false;
       return t >= minTime && t < maxTime;
     });
 
     const filteredEvents = liveStoreEvents.filter((ev) => {
       if (isTestOrInternalEvent(ev)) return false;
       if (ev.event_type === 'heartbeat') return false;
-      const t = new Date(ev.created_at).getTime();
-      if (isNaN(t)) return false;
+      if (isAllTime) return true;
+      const t = parseRawTs(ev.created_at);
+      if (t === null) return false;
       return t >= minTime && t < maxTime;
     });
 
@@ -870,9 +907,15 @@ app.get('/api/admin/dashboard-stats', (req, res) => {
     };
 
     for (const o of filteredOrders) {
-      const status = String(o.status || '').trim().toLowerCase();
+      const statusCandidates = [o.status, o.fulfillment_status, o.payment_status]
+        .map((s) => String(s || '').trim().toLowerCase())
+        .filter(Boolean);
       const amount = Number(o.total_amount ?? o.total ?? o.subtotal ?? 0) || 0;
-      const isPaid = paidStatuses.has(status) && amount > 0;
+      const isAbandoned = statusCandidates.some((s) => abandonedStatuses.has(s));
+      const isPaid =
+        !isAbandoned &&
+        amount > 0 &&
+        (statusCandidates.some((s) => paidStatuses.has(s)) || statusCandidates.length === 0);
 
       if (isPaid) {
         total_sales += 1;
@@ -889,7 +932,7 @@ app.get('/api/admin/dashboard-stats', (req, res) => {
             ensureProdStat(rawKey, item.title).purchases += Math.max(1, Number(item.quantity) || 1);
           }
         }
-      } else if (abandonedStatuses.has(status)) {
+      } else if (isAbandoned) {
         total_abandoned += 1;
       }
     }
@@ -963,16 +1006,26 @@ app.get('/api/admin/dashboard-stats', (req, res) => {
       timestamp: new Date().toISOString(),
       telemetrySource: 'd1',
       dateRange: {
-        range,
+        range: isAllTime ? 'all_time' : range,
         start: new Date(minTime).toISOString(),
         end: new Date(maxTime).toISOString(),
         isSingleDay,
+        isAllTime,
+        tzOffsetMinutes,
       },
       posthog: {
         projectId: '661027',
         projectToken: 'phc_xBZDpwYNkS5gaEPe5EAT3wcBSyeSryw9wYY3qnEsMErJ',
         region: 'US Cloud',
         connected: false,
+        status: process.env.POSTHOG_PERSONAL_API_KEY ? 'query_failed' : 'missing_personal_api_key',
+      },
+      diagnostics: {
+        ordersTableCount: orders.length,
+        storeKvOrdersCount: null,
+        storeEventsTableCount: liveStoreEvents.length,
+        posthogStatus: process.env.POSTHOG_PERSONAL_API_KEY ? 'query_failed' : 'missing_personal_api_key',
+        warnings: [],
       },
       stats: {
         total_initiated_checkouts,
