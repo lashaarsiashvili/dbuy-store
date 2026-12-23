@@ -3270,18 +3270,85 @@ function formatShortFormOfferPrice(priceRaw: any, origPriceRaw: any, customOffer
   return custom || base;
 }
 
+const UNIVERSAL_REELS_HASHTAGS = ['#ReelsDeals', '#ViralFinds', '#TrendingNow', '#FYP'];
+const SPAM_OR_GENERIC_HASHTAGS = new Set([
+  'fyp', 'foryou', 'foryoupage', 'viral', 'viralfinds', 'viralpost', 'viralvideos', 'viralreels',
+  'reels', 'reel', 'reelsdeals', 'reelsvideo', 'reelsinstagram', 'trending', 'trendingnow', 'trendingreels',
+  'shorts', 'ytshorts', 'youtubeshorts', 'tiktok', 'tiktokmademebuyit', 'instagood', 'explore', 'explorepage',
+  'follow', 'followme', 'followforfollow', 'f4f', 'like', 'likeforlike', 'like4like', 'l4l',
+  'sale', 'deal', 'deals', 'discount', 'promo', 'shopping', 'shop', 'shopnow', 'buynow', 'musthave',
+  'dbuystore', 'dbuy', 'store', 'online', 'onlineshopping', 'gadgets', 'techfinds',
+]);
+
+function normalizeShortFormCaptionOutput(
+  rawCaption: string,
+  platform: ShortFormPlatform,
+  productTitle: string
+): string {
+  const universalTags =
+    platform === 'yt_shorts'
+      ? ['#Shorts', ...UNIVERSAL_REELS_HASHTAGS]
+      : [...UNIVERSAL_REELS_HASHTAGS];
+  const maxTotal = 6;
+  const productTagSlots = Math.max(0, maxTotal - universalTags.length);
+  const tagRegex = /#[A-Za-z][A-Za-z0-9_]{1,30}/g;
+  const foundTags: string[] = [];
+  const bodyLines: string[] = [];
+
+  for (const rawLine of rawCaption.replace(/\r\n/g, '\n').split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const matches = line.match(tagRegex) || [];
+    if (matches.length > 0) {
+      foundTags.push(...matches);
+      const stripped = line.replace(tagRegex, '').replace(/\s{2,}/g, ' ').trim();
+      if (stripped && !/^[,;|•·\-–—]+$/.test(stripped)) {
+        bodyLines.push(stripped);
+      }
+    } else {
+      bodyLines.push(line);
+    }
+  }
+
+  const titleWords = productTitle
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 3);
+  const seen = new Set(universalTags.map((t) => t.replace(/^#+/, '').toLowerCase()));
+  const productTags: string[] = [];
+
+  for (const tag of foundTags) {
+    if (productTags.length >= productTagSlots) break;
+    const key = tag.replace(/^#+/, '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+    if (!key || key.length < 4 || seen.has(key) || SPAM_OR_GENERIC_HASHTAGS.has(key)) continue;
+    const relevant = titleWords.some((w) => key.includes(w) || (w.length >= 5 && key.includes(w.slice(0, 5))));
+    if (!relevant) continue;
+    seen.add(key);
+    productTags.push(tag);
+  }
+
+  const finalTags = [...productTags, ...universalTags].slice(0, maxTotal).join(' ');
+  const cleanBody = bodyLines.slice(0, 2).join('\n').trim();
+  return cleanBody ? `${cleanBody}\n${finalTags}` : finalTags;
+}
+
 function buildShortFormCaptionSystemInstruction(
   pageHandle: string,
-  includeDirectLinkOnTikTok: boolean
+  includeDirectLinkOnTikTok: boolean,
+  platform: ShortFormPlatform
 ): string {
   const safeHandle = (pageHandle || '@Dbuystore').trim().slice(0, 80) || '@Dbuystore';
+  const requiredTags =
+    platform === 'yt_shorts'
+      ? '#Shorts #ReelsDeals #ViralFinds #TrendingNow #FYP'
+      : '#ReelsDeals #ViralFinds #TrendingNow #FYP';
   return `You are a creative short-form ad copywriter for Facebook Reels, YouTube Shorts, and TikTok (${safeHandle}). Write a punchy, stylish, high-converting caption that keeps the video unobstructed and makes the link easy to spot.
 
 Rules:
 - Length: strictly 2 to 3 short lines (max 220 chars excluding URL).
 - Line 1: Bold hook + 1 visual anchor emoji + micro-spec/price separated by " • " (no catalog clichés like "Elevate your everyday routine", "Thoughtfully crafted", or spec lists).
 - Line 2: Clean CTA + exact product_url (for fb_reels & yt_shorts; for tiktok, ${includeDirectLinkOnTikTok ? 'include the exact product_url because direct link is explicitly requested' : 'use a short CTA + bio/comment cue without pasting a raw URL'}).
-- Line 3: 2-4 crisp hashtags.
+- Line 3: 1-2 relevant product-specific hashtags (if relevant) plus these universal discovery tags: ${requiredTags} (max 6 total hashtags, no duplicates, no spammy tags).
 - Match the requested vibe (bold | playful | luxury | tech-drop) and output_language.
 - Never output headings, labels, or explanations—return only the ready-to-post caption.`;
 }
@@ -3450,7 +3517,7 @@ app.post('/api/facebook/generate-caption', async (req, res) => {
 
     const isShortForm = Boolean(platform);
     const systemInstruction = isShortForm
-      ? buildShortFormCaptionSystemInstruction(pageHandle, includeDirectLink)
+      ? buildShortFormCaptionSystemInstruction(pageHandle, includeDirectLink, platform!)
       : buildFacebookFeedSystemInstruction(pageHandle);
 
     const promptLines = isShortForm
@@ -3494,18 +3561,22 @@ app.post('/api/facebook/generate-caption', async (req, res) => {
       store: false,
     });
 
-    const captionText = extractExpressInteractionText(interaction)
+    const rawCaptionText = extractExpressInteractionText(interaction)
       .replace(/^```(?:text|markdown)?\s*/i, '')
       .replace(/\s*```$/, '')
       .replace(/\n{3,}/g, '\n')
       .trim();
 
-    if (!captionText) {
+    if (!rawCaptionText) {
       return res.status(502).json({
         success: false,
         error: 'The caption generator returned an empty response. Please try again.',
       });
     }
+
+    const captionText = isShortForm && platform
+      ? normalizeShortFormCaptionOutput(rawCaptionText, platform, productTitle)
+      : rawCaptionText;
 
     return res.json({
       success: true,

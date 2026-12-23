@@ -48,6 +48,7 @@ import {
   CaptionVibe,
   generateFacebookAiCaption,
 } from '../utils/facebookApi';
+import { normalizeShortFormCaption } from '../utils/shortFormCaption';
 import { extractTopProductHighlights } from '../utils/instagramApi';
 import { PromoVideoGenerationResult } from '../utils/tiktokVideoGenerator';
 import {
@@ -1061,7 +1062,12 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
                           variation_index: nextIdx,
                         });
                         if (res.success && res.caption) {
-                          setYtDescription(res.caption.slice(0, MAX_YOUTUBE_DESCRIPTION_LENGTH));
+                          const normalized = normalizeShortFormCaption(res.caption, {
+                            platform: 'yt_shorts',
+                            productTitle: product.title,
+                            category: product.category,
+                          });
+                          setYtDescription(normalized.slice(0, MAX_YOUTUBE_DESCRIPTION_LENGTH));
                           addToast(
                             isKa ? '✨ YouTube Shorts AI ტექსტი მზადაა!' : '✨ Short-form AI caption generated!',
                             'success'

@@ -3,6 +3,7 @@ import {
   buildLuxurySocialPricingLine,
   extractTopProductHighlights,
 } from './instagramApi';
+import { buildShortFormHashtags } from './shortFormCaption';
 
 export type YouTubePrivacyStatus = 'public' | 'unlisted' | 'private';
 
@@ -101,8 +102,11 @@ export function buildYouTubeShortDescription(
   const f2 = highlights[1] ? ` • ${highlights[1].slice(0, 30)}` : '';
   const highlightLine = `⚡ Only ${priceNum}${f1}${f2}`;
 
-  const categoryTag = (product.category || 'tech').toLowerCase().replace(/[^a-z0-9]/g, '');
-  const tagsLine = `#${categoryTag} #gadgets #dbuystore #shorts #trending`;
+  const tagsLine = buildShortFormHashtags({
+    platform: 'yt_shorts',
+    productTitle: product.title,
+    category: product.category,
+  }).join(' ');
 
   // Exactly 5 clean lines, isolated URL on line 3 with no trailing punctuation for YouTube clickable blue link
   return `${hook}\n${ctaLine}\n${productUrl}\n${highlightLine}\n${tagsLine}`;

@@ -14,6 +14,10 @@ import {
   FacebookPublishMode,
 } from '../utils/facebookApi';
 import {
+  buildCompactReelsCaption,
+  normalizeShortFormCaption,
+} from '../utils/shortFormCaption';
+import {
   buildInstagramCarouselCaption,
   buildInstagramLinkInBioCta,
   buildLifestyleProductHook,
@@ -28,7 +32,6 @@ import {
 import { InstagramOriginalLogo } from './InstagramLogo';
 import { TikTokOriginalLogo } from './TikTokLogo';
 import {
-  buildTikTokProductCaption,
   checkTikTokConnectionStatus,
   disconnectTikTokAccount,
   fetchTikTokCreatorInfo,
@@ -181,6 +184,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
     step?: string;
   } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const captionSourceRef = useRef<'auto_feed' | 'auto_reel' | 'ai_feed' | 'ai_reel' | 'manual'>('auto_feed');
   const [images, setImages] = useState<string[]>([]);
   const [selectedImages, setSelectedImages] = useState<string[]>([]);
   const [isPublishing, setIsPublishing] = useState(false);
@@ -520,12 +524,56 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
 
   useEffect(() => {
     if (isOpen && product) {
-      setCaption(buildHighConvertingAdCopy(product, 0));
+      setVariant(0);
+      if (postMode === 'reel') {
+        captionSourceRef.current = 'auto_reel';
+        setCaption(
+          buildCompactReelsCaption(product, {
+            platform: 'fb_reels',
+            offerOrNotes: '',
+            vibe: fbVibe,
+            variantIndex: 0,
+            isKa: Boolean(isKa),
+          })
+        );
+      } else {
+        captionSourceRef.current = 'auto_feed';
+        setCaption(buildHighConvertingAdCopy(product, 0));
+      }
       setIgCaption(buildInstagramCarouselCaption(product, 0, Boolean(isKa)));
-      setTtCaption(buildTikTokProductCaption(product, 0, Boolean(isKa)));
+      setTtCaption(
+        buildCompactReelsCaption(product, {
+          platform: 'tiktok',
+          vibe: ttVibe,
+          variantIndex: 0,
+          isKa: Boolean(isKa),
+          includeDirectLink: ttIncludeDirectLink,
+        })
+      );
       setTtVariant(0);
     }
   }, [isOpen, product]);
+
+  // Auto-trigger compact short-form Reels caption when in Reels mode or when an MP4 is present
+  useEffect(() => {
+    if (!isOpen || !product) return;
+    if (postMode === 'reel') {
+      if (captionSourceRef.current === 'manual' || captionSourceRef.current === 'ai_reel') return;
+      captionSourceRef.current = 'auto_reel';
+      setCaption(
+        buildCompactReelsCaption(product, {
+          platform: 'fb_reels',
+          offerOrNotes: fbOfferNotes,
+          vibe: fbVibe,
+          variantIndex: 0,
+          isKa: Boolean(isKa),
+        })
+      );
+    } else if (captionSourceRef.current === 'auto_reel') {
+      captionSourceRef.current = 'auto_feed';
+      setCaption(buildHighConvertingAdCopy(product, 0));
+    }
+  }, [isOpen, product, postMode, fbOfferNotes, fbVibe, isKa, fbReelFile, fbReelVideoUrl]);
 
   useEffect(() => {
     if (igActiveSlide >= igSelectedImages.length && igSelectedImages.length > 0) {
@@ -584,11 +632,38 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
       });
 
       if (res.success && res.caption) {
-        setCaption(res.caption);
+        if (postMode === 'reel') {
+          captionSourceRef.current = 'ai_reel';
+          setCaption(
+            normalizeShortFormCaption(res.caption, {
+              platform: 'fb_reels',
+              productTitle: product.title,
+              category: product.category,
+            })
+          );
+        } else {
+          captionSourceRef.current = 'ai_feed';
+          setCaption(res.caption);
+        }
         addToast(
           postMode === 'reel'
             ? (isKa ? '✨ Reels AI ტექსტი განახლდა!' : '✨ Viral Reels caption generated!')
             : (isKa ? '✨ AI ტექსტი განახლდა!' : '✨ AI ad copy generated!'),
+          'success'
+        );
+      } else if (postMode === 'reel') {
+        captionSourceRef.current = 'auto_reel';
+        setCaption(
+          buildCompactReelsCaption(product, {
+            platform: 'fb_reels',
+            offerOrNotes: fbOfferNotes,
+            vibe: fbVibe,
+            variantIndex: nextVariant,
+            isKa: Boolean(isKa),
+          })
+        );
+        addToast(
+          isKa ? '✨ Reels ტექსტი განახლდა!' : '✨ Compact Reels caption refreshed!',
           'success'
         );
       } else {
@@ -597,9 +672,26 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
         addToast(`⚠️ ${errMsg}`, 'error');
       }
     } catch (err: any) {
-      const errMsg = err?.message || 'Network error generating caption.';
-      setStatusAlert({ type: 'error', message: errMsg, errorType: 'caption_error' });
-      addToast(`⚠️ ${errMsg}`, 'error');
+      if (postMode === 'reel') {
+        captionSourceRef.current = 'auto_reel';
+        setCaption(
+          buildCompactReelsCaption(product, {
+            platform: 'fb_reels',
+            offerOrNotes: fbOfferNotes,
+            vibe: fbVibe,
+            variantIndex: nextVariant,
+            isKa: Boolean(isKa),
+          })
+        );
+        addToast(
+          isKa ? '✨ Reels ტექსტი განახლდა!' : '✨ Compact Reels caption refreshed!',
+          'success'
+        );
+      } else {
+        const errMsg = err?.message || 'Network error generating caption.';
+        setStatusAlert({ type: 'error', message: errMsg, errorType: 'caption_error' });
+        addToast(`⚠️ ${errMsg}`, 'error');
+      }
     } finally {
       setIsGeneratingFbCopy(false);
     }
@@ -884,14 +976,36 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
         variation_index: nextIdx,
       });
       if (res.success && res.caption) {
-        setTtCaption(res.caption);
+        setTtCaption(
+          normalizeShortFormCaption(res.caption, {
+            platform: 'tiktok',
+            productTitle: product.title,
+            category: product.category,
+          })
+        );
         addToast(isKa ? '✨ TikTok AI ტექსტი განახლდა!' : '✨ Short-form TikTok caption generated!', 'success');
       } else {
-        setTtCaption(buildTikTokProductCaption(product, nextIdx, Boolean(isKa)));
-        addToast(`⚠️ ${res.error || 'AI unavailable, used template caption.'}`, 'warning');
+        setTtCaption(
+          buildCompactReelsCaption(product, {
+            platform: 'tiktok',
+            vibe: ttVibe,
+            variantIndex: nextIdx,
+            isKa: Boolean(isKa),
+            includeDirectLink: ttIncludeDirectLink,
+          })
+        );
+        addToast(`⚠️ ${res.error || 'AI unavailable, used compact Reels caption.'}`, 'warning');
       }
     } catch {
-      setTtCaption(buildTikTokProductCaption(product, nextIdx, Boolean(isKa)));
+      setTtCaption(
+        buildCompactReelsCaption(product, {
+          platform: 'tiktok',
+          vibe: ttVibe,
+          variantIndex: nextIdx,
+          isKa: Boolean(isKa),
+          includeDirectLink: ttIncludeDirectLink,
+        })
+      );
     } finally {
       setIsGeneratingTtCopy(false);
     }
@@ -2031,7 +2145,10 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
                 <textarea
                   ref={textareaRef}
                   value={caption}
-                  onChange={e => setCaption(e.target.value)}
+                  onChange={(e) => {
+                    captionSourceRef.current = 'manual';
+                    setCaption(e.target.value);
+                  }}
                   className="w-full p-3 h-32 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 text-xs sm:text-sm focus:ring-2 focus:ring-blue-500 focus:outline-hidden resize-none"
                 />
               </div>
