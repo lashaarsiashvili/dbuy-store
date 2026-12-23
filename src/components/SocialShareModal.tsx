@@ -5,8 +5,11 @@ import { parseVariants, parseImages } from '../utils/productParsing';
 import {
   publishFacebookPublish,
   publishFacebookFeedPost,
+  publishFacebookReel,
+  generateFacebookAiCaption,
   checkFacebookConnectionStatus,
   FacebookConnectionStatus,
+  FacebookPublishMode,
 } from '../utils/facebookApi';
 import {
   buildInstagramCarouselCaption,
@@ -158,17 +161,39 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
   const [isCheckingIgStatus, setIsCheckingIgStatus] = useState(false);
 
   // Facebook Publisher State
-  const [postMode, setPostMode] = useState<'feed' | 'gallery'>('feed');
+  const [postMode, setPostMode] = useState<'feed' | 'gallery' | 'reel'>('feed');
   const [caption, setCaption] = useState<string>('');
   const [buttonText, setButtonText] = useState<string>(isKa ? '🚀 გამოაქვეყნე Facebook-ზე' : '🚀 Publish Feed Post to Facebook');
   const [buttonColor, setButtonColor] = useState<string>('#1877F2');
   const [variant, setVariant] = useState(0);
   const [copied, setCopied] = useState(false);
-  const [statusAlert, setStatusAlert] = useState<{ type: 'success' | 'error'; message: string; postId?: string } | null>(null);
+  const [isGeneratingFbCopy, setIsGeneratingFbCopy] = useState(false);
+  const [fbOfferNotes, setFbOfferNotes] = useState<string>('');
+  const [statusAlert, setStatusAlert] = useState<{
+    type: 'success' | 'error';
+    message: string;
+    postId?: string;
+    reelUrl?: string;
+    errorType?: string;
+    step?: string;
+  } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [images, setImages] = useState<string[]>([]);
   const [selectedImages, setSelectedImages] = useState<string[]>([]);
   const [isPublishing, setIsPublishing] = useState(false);
+
+  // Facebook Reels (9:16) State
+  const [fbReelFile, setFbReelFile] = useState<File | null>(null);
+  const [fbReelPreviewUrl, setFbReelPreviewUrl] = useState<string>('');
+  const [fbReelVideoUrl, setFbReelVideoUrl] = useState<string>('');
+  const [fbShowVideoGenerator, setFbShowVideoGenerator] = useState<boolean>(false);
+  const [fbReelGeneratedByStudio, setFbReelGeneratedByStudio] = useState<boolean>(false);
+  const [fbReelMeta, setFbReelMeta] = useState<{
+    aspectRatio: '9:16' | '16:9';
+    hasVoiceover: boolean;
+    durationSec: number;
+  } | null>(null);
+  const fbReelFileInputRef = useRef<HTMLInputElement>(null);
 
   // Instagram Carousel Publisher State
   const [igSelectedImages, setIgSelectedImages] = useState<string[]>([]);
@@ -422,7 +447,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
     setButtonText(
       postMode === 'feed'
         ? (isKa ? '🚀 გამოაქვეყნე Facebook-ზე' : '🚀 Publish Feed Post to Facebook')
-        : (isKa ? '🚀 გამოაქვეყნე გალერეა Facebook-ზე' : '🚀 Publish Multi-Photo Gallery')
+        : postMode === 'gallery'
+        ? (isKa ? '🚀 გამოაქვეყნე გალერეა Facebook-ზე' : '🚀 Publish Multi-Photo Gallery')
+        : (isKa ? 'Publish Reel to Facebook' : 'Publish Reel to Facebook')
     );
 
     // Extract any product-uploaded MP4 videos for TikTok quick-pick
@@ -452,6 +479,13 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
 
     setTtGeneratedByStudio(false);
     setTtGeneratedMeta(null);
+
+    setFbReelFile(null);
+    setFbReelVideoUrl(uploadedMp4s[0]?.url || '');
+    setFbShowVideoGenerator(false);
+    setFbReelGeneratedByStudio(false);
+    setFbReelMeta(null);
+    setFbOfferNotes('');
   }, [product, isOpen]);
 
   useEffect(() => {
@@ -465,6 +499,18 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
       URL.revokeObjectURL(objectUrl);
     };
   }, [ttVideoFile]);
+
+  useEffect(() => {
+    if (!fbReelFile) {
+      setFbReelPreviewUrl('');
+      return;
+    }
+    const objectUrl = URL.createObjectURL(fbReelFile);
+    setFbReelPreviewUrl(objectUrl);
+    return () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+  }, [fbReelFile]);
 
   useEffect(() => {
     if (isOpen && product) {
@@ -499,10 +545,56 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
     setSelectedImages(images);
   };
 
-  const regenerate = () => {
-    if (!product) return;
-    setVariant(v => v + 1);
-    setCaption(buildHighConvertingAdCopy(product, variant + 1));
+  const regenerate = async () => {
+    if (!product || isGeneratingFbCopy) return;
+    const nextVariant = variant + 1;
+    setVariant(nextVariant);
+    setIsGeneratingFbCopy(true);
+    setStatusAlert(null);
+
+    const publishMode: FacebookPublishMode =
+      postMode === 'reel' ? 'fb_reel' : postMode === 'gallery' ? 'multi_photo' : 'feed_link';
+
+    try {
+      const highlights = extractTopProductHighlights(product, Boolean(isKa));
+      const res = await generateFacebookAiCaption({
+        publish_mode: publishMode,
+        page_handle: '@Dbuystore',
+        store_domain: 'dbuystore.com',
+        product_title: product.title || 'Featured Essential',
+        product_url: `https://www.dbuystore.com/b/${product.id}`,
+        offer_or_notes: fbOfferNotes.trim() || undefined,
+        product_price: typeof product.price === 'number' ? product.price : Number(product.price) || undefined,
+        product_orig_price:
+          typeof (product as any).origPrice === 'number'
+            ? (product as any).origPrice
+            : Number((product as any).origPrice) || undefined,
+        product_description: product.description || undefined,
+        product_features: highlights,
+        language: isKa ? 'ka' : 'en',
+        variation_index: nextVariant,
+      });
+
+      if (res.success && res.caption) {
+        setCaption(res.caption);
+        addToast(
+          postMode === 'reel'
+            ? (isKa ? '✨ Reels AI ტექსტი განახლდა!' : '✨ Viral Reels caption generated!')
+            : (isKa ? '✨ AI ტექსტი განახლდა!' : '✨ AI ad copy generated!'),
+          'success'
+        );
+      } else {
+        const errMsg = res.error || 'Could not generate AI caption. Please try again.';
+        setStatusAlert({ type: 'error', message: errMsg, errorType: 'caption_error' });
+        addToast(`⚠️ ${errMsg}`, 'error');
+      }
+    } catch (err: any) {
+      const errMsg = err?.message || 'Network error generating caption.';
+      setStatusAlert({ type: 'error', message: errMsg, errorType: 'caption_error' });
+      addToast(`⚠️ ${errMsg}`, 'error');
+    } finally {
+      setIsGeneratingFbCopy(false);
+    }
   };
 
   const handleCopyText = async () => {
@@ -1011,6 +1103,120 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
     }
   };
 
+  const handleSelectFbReelFile = (file?: File | null) => {
+    if (!file) return;
+    const lowerName = file.name.toLowerCase();
+    if (file.type && !file.type.startsWith('video/') && !lowerName.endsWith('.mp4')) {
+      const msg = isKa ? 'გთხოვთ აირჩიოთ MP4 ვიდეო ფაილი.' : 'Please select a valid 9:16 MP4 video file.';
+      addToast(`⚠️ ${msg}`, 'error');
+      setStatusAlert({ type: 'error', message: msg, errorType: 'validation' });
+      return;
+    }
+    setFbReelFile(file);
+    setFbReelGeneratedByStudio(false);
+    setFbReelMeta(null);
+    setStatusAlert(null);
+    setButtonColor('#1877F2');
+    setButtonText('Publish Reel to Facebook');
+  };
+
+  const handleFbReelStudioVideoGenerated = (result: PromoVideoGenerationResult) => {
+    setFbReelFile(result.file);
+    setFbReelGeneratedByStudio(true);
+    setFbReelMeta({
+      aspectRatio: result.aspectRatio,
+      hasVoiceover: result.hasVoiceover,
+      durationSec: result.durationSec,
+    });
+    setFbShowVideoGenerator(false);
+    setButtonColor('#1877F2');
+    setButtonText('Publish Reel to Facebook');
+    setStatusAlert({
+      type: 'success',
+      message: isKa
+        ? `${result.aspectRatio} Reel ვიდეო მზადაა (${(result.file.size / (1024 * 1024)).toFixed(2)} MB)! დააჭირეთ „Publish Reel to Facebook“.`
+        : `${result.aspectRatio} Reel MP4 ready (${(result.file.size / (1024 * 1024)).toFixed(2)} MB, ${result.durationSec}s). Click "Publish Reel to Facebook" below.`,
+    });
+    addToast(
+      isKa ? `🎬 ${result.aspectRatio} Reel ვიდეო შეიქმნა!` : `🎬 ${result.aspectRatio} Reel video generated!`,
+      'success'
+    );
+  };
+
+  const handlePublishReelToFacebook = async () => {
+    if (isPublishing) return;
+
+    const hasFile = Boolean(fbReelFile);
+    const trimmedUrl = fbReelVideoUrl.trim();
+    if (!hasFile && !trimmedUrl) {
+      const msg = isKa
+        ? 'ატვირთეთ 9:16 MP4 ვიდეო ან დააჭირეთ „Generate Reel Video“.'
+        : 'Please upload a 9:16 MP4 video, enter an HTTPS MP4 URL, or click "Generate Reel Video".';
+      addToast(`⚠️ ${msg}`, 'error');
+      setStatusAlert({ type: 'error', message: msg, errorType: 'validation' });
+      return;
+    }
+
+    setIsPublishing(true);
+    setStatusAlert(null);
+    setButtonColor('#1877F2');
+    setButtonText(isKa ? '⏳ იტვირთება Reel Facebook-ზე...' : 'Uploading Reel to Facebook...');
+
+    try {
+      const activePageId = (pageId && pageId !== 'me') ? pageId : FB_PAGE_ID;
+      const result = await publishFacebookReel({
+        file: hasFile ? fbReelFile : null,
+        videoUrl: !hasFile ? trimmedUrl : undefined,
+        description: caption,
+        accessToken: customToken || undefined,
+        pageId: activePageId,
+      });
+
+      if (result.success) {
+        const msg = isKa
+          ? 'Facebook Reel წარმატებით გამოქვეყნდა!'
+          : 'Facebook Reel published successfully to @Dbuystore!';
+        addToast(`✅ ${msg}`, 'success');
+        setStatusAlert({
+          type: 'success',
+          message: msg,
+          postId: result.postId || result.videoId,
+          reelUrl: result.reelUrl,
+        });
+        setButtonText(isKa ? '✅ Reel გამოქვეყნდა!' : 'Reel Published!');
+        setButtonColor('#10B981');
+      } else {
+        const errMsg = result.error || 'Failed to publish Facebook Reel.';
+        if (result.requiresReconnect || result.expired) {
+          setFbConnection({
+            connected: false,
+            expired: Boolean(result.expired),
+            requiresReconnect: true,
+            error: errMsg,
+          });
+          setShowTokenEditor(true);
+        }
+        addToast(`❌ ${errMsg}`, 'error');
+        setStatusAlert({
+          type: 'error',
+          message: errMsg,
+          errorType: result.errorType,
+          step: result.step,
+        });
+        setButtonText(isKa ? 'ხელახლა ცდა' : 'Retry Publish Reel to Facebook');
+        setButtonColor('#1877F2');
+      }
+    } catch (err: any) {
+      const errMsg = err?.message || 'Network error publishing Facebook Reel.';
+      addToast(`❌ ${errMsg}`, 'error');
+      setStatusAlert({ type: 'error', message: errMsg, errorType: 'upload', step: 'upload' });
+      setButtonText(isKa ? 'ხელახლა ცდა' : 'Retry Publish Reel to Facebook');
+      setButtonColor('#1877F2');
+    } finally {
+      setIsPublishing(false);
+    }
+  };
+
   // One-Click Instagram Carousel Publisher Handler
   const handlePublishToInstagram = async () => {
     if (isPublishingIg) return;
@@ -1377,8 +1583,8 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
                 )}
               </div>
 
-              {/* Mode Switcher: Link Feed Post vs Multi-Photo Gallery */}
-              <div className="flex p-1 bg-slate-100 dark:bg-slate-800 rounded-2xl gap-1">
+              {/* Mode Switcher: Link Feed Post vs Multi-Photo Gallery vs Reels Video (9:16) */}
+              <div className="flex flex-wrap sm:flex-nowrap p-1 bg-slate-100 dark:bg-slate-800 rounded-2xl gap-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -1387,14 +1593,14 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
                     setButtonColor('#1877F2');
                     setStatusAlert(null);
                   }}
-                  className={`flex-1 py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  className={`flex-1 min-w-[120px] py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer ${
                     postMode === 'feed'
                       ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-400 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  <LinkIcon className="w-4 h-4" />
-                  <span>{isKa ? '🔗 ლინკის პოსტი (Feed Card)' : '🔗 Link Post (Feed Card)'}</span>
+                  <LinkIcon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{isKa ? '🔗 ლინკის პოსტი (Feed Card)' : '🔗 Link Post (Feed Card)'}</span>
                 </button>
                 <button
                   type="button"
@@ -1404,14 +1610,31 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
                     setButtonColor('#1877F2');
                     setStatusAlert(null);
                   }}
-                  className={`flex-1 py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                  className={`flex-1 min-w-[120px] py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer ${
                     postMode === 'gallery'
                       ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-400 shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  <ImageIcon className="w-4 h-4" />
-                  <span>{isKa ? '📸 ფოტო ალბომი (Gallery)' : '📸 Multi-Photo Gallery'}</span>
+                  <ImageIcon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{isKa ? '📸 ფოტო ალბომი (Gallery)' : '📸 Multi-Photo Gallery'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPostMode('reel');
+                    setButtonText(isKa ? 'Publish Reel to Facebook' : 'Publish Reel to Facebook');
+                    setButtonColor('#1877F2');
+                    setStatusAlert(null);
+                  }}
+                  className={`flex-1 min-w-[120px] py-2.5 px-3 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                    postMode === 'reel'
+                      ? 'bg-white dark:bg-slate-700 text-blue-600 dark:text-blue-400 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  <Video className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{isKa ? 'Reels ვიდეო (9:16)' : 'Reels Video (9:16)'}</span>
                 </button>
               </div>
 
@@ -1508,6 +1731,210 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
                 </div>
               )}
 
+              {/* Reels Video (9:16) Uploader, Generator & Compact Preview */}
+              {postMode === 'reel' && (
+                <div className="space-y-3">
+                  <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                          {isKa ? 'ვერტიკალური Reels ვიდეო (MP4, 9:16)' : 'Vertical Reel Video (MP4, 9:16)'}
+                        </h4>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {isKa
+                            ? 'ატვირთეთ MP4 ფაილი, აირჩიეთ პროდუქტის ვიდეო ან დააგენერირეთ 9:16 Reel'
+                            : 'Upload an MP4 file, pick a product video, or generate a 9:16 Reel via the video studio'}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFbShowVideoGenerator((prev) => !prev)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer shrink-0 ${
+                          fbShowVideoGenerator
+                            ? 'bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-100'
+                            : 'bg-blue-600 hover:bg-blue-700 text-white shadow-xs'
+                        }`}
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>
+                          {fbShowVideoGenerator
+                            ? (isKa ? 'გენერატორის დამალვა' : 'Hide Video Generator')
+                            : (isKa ? 'Generate Reel Video' : 'Generate Reel Video')}
+                        </span>
+                      </button>
+                    </div>
+
+                    {fbShowVideoGenerator && (
+                      <div className="pt-2 border-t border-slate-200 dark:border-slate-700">
+                        <CommercialVideoStudio
+                          product={product}
+                          images={images}
+                          accentTheme="cyan"
+                          defaultAspectRatio="9:16"
+                          isKa={isKa}
+                          onVideoGenerated={handleFbReelStudioVideoGenerated}
+                          onError={(msg) => setStatusAlert({ type: 'error', message: msg, errorType: 'upload' })}
+                          onToast={addToast}
+                        />
+                      </div>
+                    )}
+
+                    <input
+                      ref={fbReelFileInputRef}
+                      type="file"
+                      accept="video/mp4,video/*"
+                      className="hidden"
+                      onChange={(e) => handleSelectFbReelFile(e.target.files?.[0] || null)}
+                    />
+
+                    {!fbReelFile && !fbReelVideoUrl.trim() ? (
+                      <button
+                        type="button"
+                        onClick={() => fbReelFileInputRef.current?.click()}
+                        className="w-full py-6 px-4 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-600 hover:border-blue-500 dark:hover:border-blue-400 bg-white/70 dark:bg-slate-900/50 flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer"
+                      >
+                        <div className="w-10 h-10 rounded-xl bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                          <Upload className="w-5 h-5" />
+                        </div>
+                        <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                          {isKa ? 'აირჩიეთ 9:16 MP4 ვიდეო ფაილი' : 'Click to upload a 9:16 MP4 video'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          MP4 (H.264) · 9:16 Vertical · up to 100 MB
+                        </div>
+                      </button>
+                    ) : (
+                      <div className="flex flex-col sm:flex-row gap-3 items-start sm:items-center">
+                        <div className="w-full sm:w-[136px] aspect-[9/16] max-h-[240px] rounded-xl overflow-hidden bg-black border border-slate-700 shrink-0 flex items-center justify-center">
+                          <video
+                            key={fbReelPreviewUrl || fbReelVideoUrl}
+                            src={fbReelPreviewUrl || fbReelVideoUrl}
+                            controls
+                            playsInline
+                            className="w-full h-full object-cover bg-black"
+                          />
+                        </div>
+                        <div className="flex-1 min-w-0 space-y-2">
+                          {fbReelGeneratedByStudio && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-700 dark:text-blue-300 border border-blue-500/30 text-[10px] font-bold">
+                              <Sparkles className="w-3 h-3" />
+                              <span>
+                                Generated {fbReelMeta?.aspectRatio || '9:16'}
+                                {fbReelMeta?.durationSec ? ` · ${fbReelMeta.durationSec}s` : ''}
+                                {fbReelMeta?.hasVoiceover ? ' · Voiceover' : ''}
+                              </span>
+                            </span>
+                          )}
+                          <div className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                            {fbReelFile ? fbReelFile.name : 'Selected MP4 URL'}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 break-all">
+                            {fbReelFile
+                              ? `${(fbReelFile.size / (1024 * 1024)).toFixed(2)} MB · ${fbReelFile.type || 'video/mp4'}`
+                              : fbReelVideoUrl}
+                          </div>
+                          <div className="flex flex-wrap gap-2 pt-0.5">
+                            <button
+                              type="button"
+                              onClick={() => fbReelFileInputRef.current?.click()}
+                              className="px-3 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              {isKa ? 'ვიდეოს შეცვლა' : 'Replace MP4'}
+                            </button>
+                            {fbReelFile && fbReelPreviewUrl && (
+                              <a
+                                href={fbReelPreviewUrl}
+                                download={fbReelFile.name}
+                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 text-white border border-slate-700 text-xs font-bold hover:bg-slate-800"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>{isKa ? 'ჩამოტვირთვა' : 'Download'}</span>
+                              </a>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFbReelFile(null);
+                                setFbReelVideoUrl('');
+                                setFbReelGeneratedByStudio(false);
+                                setFbReelMeta(null);
+                                if (fbReelFileInputRef.current) fbReelFileInputRef.current.value = '';
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-xs font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-100 cursor-pointer"
+                            >
+                              {isKa ? 'წაშლა' : 'Remove'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Optional quick-pick product MP4s & public URL input */}
+                    <div className="pt-2 border-t border-slate-200 dark:border-slate-700/80 space-y-2">
+                      {ttProductVideos.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                            {isKa ? 'პროდუქტის ვიდეოები:' : 'Product MP4s:'}
+                          </span>
+                          {ttProductVideos.map((vid, idx) => (
+                            <button
+                              key={`${vid.url}-fb-${idx}`}
+                              type="button"
+                              onClick={() => {
+                                setFbReelFile(null);
+                                setFbReelVideoUrl(vid.url);
+                                setFbReelGeneratedByStudio(false);
+                                setStatusAlert(null);
+                              }}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition-colors ${
+                                !fbReelFile && fbReelVideoUrl === vid.url
+                                  ? 'bg-blue-600 text-white border-blue-500'
+                                  : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-blue-500'
+                              }`}
+                            >
+                              {vid.title}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <input
+                        type="url"
+                        value={fbReelVideoUrl}
+                        onChange={(e) => {
+                          setFbReelFile(null);
+                          setFbReelVideoUrl(e.target.value);
+                          setFbReelGeneratedByStudio(false);
+                        }}
+                        placeholder={
+                          isKa
+                            ? 'ან ჩასვით საჯარო HTTPS MP4 ბმული (https://...)'
+                            : 'Or paste a public HTTPS MP4 video URL (https://...)'
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Optional offer / notes context for AI Reel copywriting */}
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                      {isKa ? 'შეთავაზება ან შენიშვნა AI ტექსტისთვის (არასავალდებულო)' : 'Offer or Notes for AI Caption (optional)'}
+                    </label>
+                    <input
+                      type="text"
+                      value={fbOfferNotes}
+                      onChange={(e) => setFbOfferNotes(e.target.value)}
+                      placeholder={
+                        isKa
+                          ? 'მაგ: 20% ფასდაკლება, კომენტარში დაწერეთ LINK'
+                          : 'e.g., Free shipping today, comment "LINK" for details'
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* Ad Copy Textarea */}
               <div className="space-y-1.5">
                 <div className="flex justify-between items-center">
@@ -1517,11 +1944,20 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
+                      disabled={isGeneratingFbCopy}
                       onClick={regenerate}
-                      className="inline-flex items-center gap-1 text-xs text-blue-600 dark:text-blue-400 hover:underline font-semibold cursor-pointer px-2 py-1 rounded-md hover:bg-blue-50 dark:hover:bg-blue-950/40"
+                      className="inline-flex items-center gap-1 text-xs text-blue-600 dark:text-blue-400 hover:underline font-semibold cursor-pointer px-2 py-1 rounded-md hover:bg-blue-50 dark:hover:bg-blue-950/40 disabled:opacity-50"
                     >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>{isKa ? 'ტექსტის განახლება' : 'Regenerate'}</span>
+                      {isGeneratingFbCopy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3 h-3" />
+                      )}
+                      <span>
+                        {isGeneratingFbCopy
+                          ? (isKa ? 'გენერირდება...' : 'Generating...')
+                          : (isKa ? 'ტექსტის განახლება' : 'Regenerate')}
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -1544,28 +1980,38 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
               {/* Status Alert Banner */}
               {statusAlert && (
                 <div
-                  className={`p-3.5 rounded-2xl border text-xs sm:text-sm font-semibold flex items-center justify-between gap-3 ${
+                  className={`p-3.5 rounded-2xl border text-xs sm:text-sm font-semibold flex flex-wrap items-center justify-between gap-3 ${
                     statusAlert.type === 'success'
                       ? 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
                       : 'bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 border-rose-200 dark:border-rose-800'
                   }`}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="shrink-0">{statusAlert.type === 'success' ? '✅' : '⚠️'}</span>
-                    <span className="break-words">{statusAlert.message}</span>
+                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                    <span className="shrink-0 mt-0.5">{statusAlert.type === 'success' ? '✅' : '⚠️'}</span>
+                    <div className="min-w-0 space-y-0.5">
+                      <span className="break-words">{statusAlert.message}</span>
+                      {statusAlert.type === 'error' && statusAlert.step && (
+                        <div className="text-[11px] font-normal opacity-80">
+                          Stage: {statusAlert.step}
+                          {statusAlert.errorType === 'permission'
+                            ? ' · Required scopes: pages_manage_posts, pages_read_engagement'
+                            : ''}
+                        </div>
+                      )}
+                    </div>
                   </div>
-                  {statusAlert.postId && (
+                  {(statusAlert.reelUrl || statusAlert.postId) && statusAlert.type === 'success' && (
                     <a
-                      href={`https://www.facebook.com/${statusAlert.postId}`}
+                      href={statusAlert.reelUrl || `https://www.facebook.com/${statusAlert.postId}`}
                       target="_blank"
                       rel="noopener noreferrer"
                       className="inline-flex items-center gap-1 px-3 py-1.5 bg-blue-600 text-white rounded-lg text-xs font-bold hover:bg-blue-700 transition shrink-0"
                     >
-                      <span>{isKa ? 'ნახვა FB-ზე' : 'View on Facebook'}</span>
+                      <span>{statusAlert.reelUrl ? 'View Reel' : (isKa ? 'ნახვა FB-ზე' : 'View on Facebook')}</span>
                       <ExternalLink className="w-3 h-3" />
                     </a>
                   )}
-                  {statusAlert.type === 'error' && (
+                  {statusAlert.type === 'error' && postMode !== 'reel' && (
                     <button
                       type="button"
                       onClick={() => {
@@ -1580,6 +2026,16 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
                     >
                       <span>{postMode === 'gallery' ? (isKa ? 'ფოტოების ჩამოტვირთვა & FB' : 'Download & Open FB') : (isKa ? 'გაზიარება FB-ზე' : 'Share via FB')}</span>
                       <ExternalLink className="w-3 h-3" />
+                    </button>
+                  )}
+                  {statusAlert.type === 'error' && postMode === 'reel' && (statusAlert.errorType === 'permission' || statusAlert.errorType === 'auth_expired') && (
+                    <button
+                      type="button"
+                      onClick={() => setShowTokenEditor(true)}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold transition shrink-0 cursor-pointer"
+                    >
+                      <KeyRound className="w-3 h-3" />
+                      <span>Update Token</span>
                     </button>
                   )}
                 </div>
@@ -2744,13 +3200,29 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
         <div className="p-5 border-t border-slate-100 dark:border-slate-800">
           {activePlatform === 'facebook' ? (
             <button
-              disabled={isPublishing || (postMode === 'gallery' && selectedImages.length === 0)}
-              onClick={postMode === 'feed' ? handlePublishToFacebook : publishGalleryToFacebook}
+              disabled={
+                isPublishing ||
+                (postMode === 'gallery' && selectedImages.length === 0) ||
+                (postMode === 'reel' && !fbReelFile && !fbReelVideoUrl.trim())
+              }
+              onClick={
+                postMode === 'feed'
+                  ? handlePublishToFacebook
+                  : postMode === 'gallery'
+                  ? publishGalleryToFacebook
+                  : handlePublishReelToFacebook
+              }
               style={{ backgroundColor: buttonColor }}
               className="w-full py-4 text-white font-bold rounded-2xl flex items-center justify-center gap-2 shadow-lg hover:brightness-105 active:scale-[0.99] transition-all cursor-pointer text-sm sm:text-base disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              <Megaphone className="w-5 h-5" />
-              {buttonText}
+              {isPublishing ? (
+                <Loader2 className="w-5 h-5 animate-spin" />
+              ) : postMode === 'reel' ? (
+                <Video className="w-5 h-5" />
+              ) : (
+                <Megaphone className="w-5 h-5" />
+              )}
+              <span>{buttonText}</span>
             </button>
           ) : activePlatform === 'instagram' ? (
             <button

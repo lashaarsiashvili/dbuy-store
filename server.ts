@@ -102,7 +102,7 @@ app.use('/api', (req, res, next) => {
   } else {
     res.header('Access-Control-Allow-Origin', 'https://www.dbuystore.com');
   }
-  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Admin-Slug, X-Admin-Key');
+  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization, X-Admin-Slug, X-Admin-Key, X-FB-Page-Id, X-FB-Access-Token, X-FB-Description, X-FB-Video-Url, X-FB-File-Name');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
   if (req.method === 'OPTIONS') {
     res.sendStatus(200);
@@ -3242,6 +3242,482 @@ app.post('/api/facebook/post-feed', async (req, res) => {
 });
 
 app.post('/api/facebook/publish', handleFacebookMultiPhotoPublish);
+
+// ==========================================
+// FACEBOOK REELS AI CAPTION & v20.0 PUBLISHER
+// ==========================================
+type FacebookPublishMode = 'fb_reel' | 'feed_link' | 'multi_photo';
+
+function buildFacebookCaptionSystemInstruction(pageHandle: string): string {
+  const safeHandle = (pageHandle || '@Dbuystore').trim().slice(0, 80) || '@Dbuystore';
+  return `You are a viral Facebook Reels copywriter for an e-commerce store (${safeHandle}, e.g., @Dbuystore). Generate a high-retention Facebook Reels caption for the product below that maximizes organic reach, stops the scroll, and drives clicks or DM inquiries without sounding like a generic catalog listing.
+Rules by publishing mode:
+- If publish_mode is 'fb_reel':
+  1. Line 1 (HOOK): 1 punchy, curiosity- or emotion-driven sentence (max 80 chars) visible before 'See more'. Never start with 'Elevate your everyday routine' or 'Thoughtfully crafted'.
+  2. BODY: 2 short paragraphs (1-2 sentences each) focusing on a real everyday pain point, contrast, or payoff.
+  3. OFFER & CTA: Natural mention of the product benefit + clear action (e.g., comment a keyword for details or tap the link/bio depending on placement).
+  4. ENGAGEMENT: 1 simple question that prompts fast comments.
+  5. HASHTAGS: 3-5 targeted hashtags at the end.
+- If publish_mode is 'feed_link' or 'multi_photo': keep it concise, scannable, and conversion-focused with the product link/CTA.
+Formatting constraints: use at most 3-5 relevant emojis, leave blank lines between short blocks, and output ONLY the final caption text—no labels, headings, or explanations.`;
+}
+
+function isFacebookPermissionError(err: any): boolean {
+  if (!err) return false;
+  const code = Number(err.code);
+  const msg = String(err.message || err.error_user_msg || '').toLowerCase();
+  return (
+    code === 10 ||
+    code === 200 ||
+    code === 294 ||
+    msg.includes('permission') ||
+    msg.includes('pages_manage_posts') ||
+    msg.includes('pages_read_engagement') ||
+    msg.includes('not authorized')
+  );
+}
+
+function isAllowedFacebookUploadUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    return (
+      host === 'facebook.com' ||
+      host.endsWith('.facebook.com') ||
+      host === 'meta.com' ||
+      host.endsWith('.meta.com') ||
+      host.endsWith('.fbcdn.net')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isPrivateOrBlockedHostname(hostname: string): boolean {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h === '0.0.0.0' || h === '::1' || h === '::' || h.endsWith('.local') || h.endsWith('.internal')) {
+    return true;
+  }
+  if (/^127\./.test(h) || /^10\./.test(h) || /^192\.168\./.test(h) || /^169\.254\./.test(h)) {
+    return true;
+  }
+  if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(h)) {
+    return true;
+  }
+  if (/^(fc|fd)[0-9a-f]{2}:/i.test(h) || /^fe80:/i.test(h)) {
+    return true;
+  }
+  return false;
+}
+
+function validatePublicReelVideoUrl(rawUrl: string): string | null {
+  const trimmed = (rawUrl || '').trim();
+  if (!trimmed) return null;
+  let resolved = trimmed;
+  if (trimmed.startsWith('/')) {
+    resolved = `https://www.dbuystore.com${trimmed}`;
+  } else if (trimmed.startsWith('https://dbuystore.com/')) {
+    resolved = trimmed.replace('https://dbuystore.com/', 'https://www.dbuystore.com/');
+  }
+  try {
+    const u = new URL(resolved);
+    if (u.protocol !== 'https:') return null;
+    if (isPrivateOrBlockedHostname(u.hostname)) return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+function resolveSafeLocalUploadVideo(rawUrl: string): { path: string; size: number; name: string } | null {
+  try {
+    let pathname = rawUrl.trim();
+    if (pathname.startsWith('http://') || pathname.startsWith('https://')) {
+      const u = new URL(pathname);
+      if (!u.hostname.includes('dbuystore.com')) return null;
+      pathname = u.pathname;
+    }
+    if (!pathname.includes('/uploads/')) return null;
+    const rawName = decodeURIComponent(path.basename(pathname.split('?')[0]));
+    if (!rawName || rawName === '.' || rawName === '..' || rawName.includes('/') || rawName.includes('\\')) {
+      return null;
+    }
+    const bases = [
+      path.resolve(process.cwd(), 'data', 'uploads'),
+      path.resolve(process.cwd(), 'public', 'uploads'),
+    ];
+    for (const baseDir of bases) {
+      const resolved = path.resolve(baseDir, rawName);
+      if (!resolved.startsWith(baseDir + path.sep)) continue;
+      if (fs.existsSync(resolved)) {
+        const stat = fs.statSync(resolved);
+        if (stat.isFile() && stat.size > 0) {
+          return { path: resolved, size: stat.size, name: rawName };
+        }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+app.post('/api/facebook/generate-caption', async (req, res) => {
+  try {
+    const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+      return res.status(503).json({
+        success: false,
+        error: 'GEMINI_API_KEY is not configured on the server.',
+      });
+    }
+
+    const body = req.body || {};
+    const rawMode = String(body.publish_mode || body.publishMode || 'fb_reel').trim();
+    const publishMode: FacebookPublishMode =
+      rawMode === 'feed_link' || rawMode === 'multi_photo' || rawMode === 'fb_reel'
+        ? rawMode
+        : 'fb_reel';
+
+    const pageHandle = String(body.page_handle || '@Dbuystore').trim().slice(0, 80) || '@Dbuystore';
+    const storeDomain = String(body.store_domain || 'dbuystore.com').trim().slice(0, 120) || 'dbuystore.com';
+    const productTitle = String(body.product_title || body.productTitle || '').trim().slice(0, 240);
+    const productUrl = String(body.product_url || body.productUrl || '').trim().slice(0, 400);
+    const offerOrNotes = String(body.offer_or_notes || body.offerOrNotes || '').trim().slice(0, 500);
+    const productPrice = body.product_price != null && Number(body.product_price) > 0
+      ? `$${Number(body.product_price).toFixed(2)}`
+      : '';
+    const productOrigPrice = body.product_orig_price != null && Number(body.product_orig_price) > 0
+      ? `$${Number(body.product_orig_price).toFixed(2)}`
+      : '';
+    const productDescription = String(body.product_description || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 900);
+    const productFeatures = Array.isArray(body.product_features)
+      ? body.product_features.map((f: any) => String(f || '').trim()).filter(Boolean).slice(0, 8)
+      : [];
+    const language = body.language === 'ka' ? 'Georgian (ქართული)' : 'English';
+    const variationSeed = Number.isFinite(Number(body.variation_index)) ? Number(body.variation_index) : Math.floor(Math.random() * 1000);
+
+    if (!productTitle) {
+      return res.status(400).json({
+        success: false,
+        error: 'product_title is required to generate a caption.',
+      });
+    }
+
+    const systemInstruction = buildFacebookCaptionSystemInstruction(pageHandle);
+
+    const promptLines = [
+      `publish_mode: ${publishMode}`,
+      `page_handle: ${pageHandle}`,
+      `store_domain: ${storeDomain}`,
+      `product_title: ${productTitle}`,
+      productUrl ? `product_url: ${productUrl}` : '',
+      productPrice ? `price: ${productPrice}${productOrigPrice ? ` (was ${productOrigPrice})` : ''}` : '',
+      offerOrNotes ? `offer_or_notes: ${offerOrNotes}` : '',
+      productDescription ? `product_details: ${productDescription}` : '',
+      productFeatures.length > 0 ? `key_features: ${productFeatures.join(' | ')}` : '',
+      `output_language: ${language}`,
+      `angle_variation_number: ${variationSeed} (use a fresh, unique hook angle each time)`,
+    ].filter(Boolean);
+
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { timeout: 25000, headers: { 'User-Agent': 'aistudio-build' } },
+    });
+
+    const interaction: any = await ai.interactions.create({
+      model: 'gemini-helium',
+      system_instruction: systemInstruction,
+      input: promptLines.join('\n'),
+      store: false,
+    });
+
+    const captionText = extractExpressInteractionText(interaction)
+      .replace(/^```(?:text|markdown)?\s*/i, '')
+      .replace(/\s*```$/, '')
+      .trim();
+
+    if (!captionText) {
+      return res.status(502).json({
+        success: false,
+        error: 'The caption generator returned an empty response. Please try again.',
+      });
+    }
+
+    return res.json({
+      success: true,
+      caption: captionText,
+      publish_mode: publishMode,
+      modelUsed: 'gemini-helium',
+    });
+  } catch (err: any) {
+    console.error('[Facebook Caption Generator Error]:', err);
+    const status = err?.status === 429 ? 429 : err?.status === 403 ? 403 : 502;
+    return res.status(status).json({
+      success: false,
+      error: err?.message || 'Failed to generate Facebook caption.',
+    });
+  }
+});
+
+app.post(
+  '/api/facebook/publish-reel',
+  express.raw({ type: ['video/*', 'application/octet-stream'], limit: '100mb' }),
+  async (req, res) => {
+    const isBinary = Buffer.isBuffer(req.body);
+    let passedToken = '';
+    let passedPageId = '';
+    let description = '';
+    let rawVideoUrl = '';
+    let videoBuffer: Buffer | null = null;
+
+    if (isBinary) {
+      videoBuffer = req.body as Buffer;
+      passedToken = String(req.headers['x-fb-access-token'] || req.query.accessToken || '').trim();
+      passedPageId = String(req.headers['x-fb-page-id'] || req.query.pageId || '').trim();
+      rawVideoUrl = String(req.headers['x-fb-video-url'] || '').trim();
+      const rawDescHeader = String(req.headers['x-fb-description'] || '');
+      try {
+        description = decodeURIComponent(rawDescHeader);
+      } catch {
+        description = rawDescHeader;
+      }
+    } else {
+      const body = req.body || {};
+      passedToken = String(body.pageAccessToken || body.accessToken || '').trim();
+      passedPageId = String(body.pageId || '').trim();
+      description = String(body.description || body.message || body.caption || '');
+      rawVideoUrl = String(body.videoUrl || body.fileUrl || body.video_url || '').trim();
+
+      if (typeof body.videoBase64 === 'string' && body.videoBase64.trim()) {
+        const cleanedB64 = body.videoBase64.replace(/^data:[^;]+;base64,/, '').trim();
+        videoBuffer = Buffer.from(cleanedB64, 'base64');
+      }
+    }
+
+    description = description.trim().slice(0, 2200);
+
+    let { token, targetPageId, envToken } = await resolveFacebookPageCredentials(passedToken, passedPageId);
+
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        step: 'start',
+        errorType: 'auth_expired',
+        requiresReconnect: true,
+        expired: true,
+        error: 'Facebook Page Access Token is missing or expired. Please reconnect @Dbuystore in the publisher header.',
+      });
+    }
+
+    if (!targetPageId || !/^\d+$/.test(targetPageId)) {
+      return res.status(400).json({
+        success: false,
+        step: 'start',
+        errorType: 'validation',
+        error: 'A valid numeric Facebook Page ID is required to publish a Reel.',
+      });
+    }
+
+    const hasVideoBytes = Boolean(videoBuffer && videoBuffer.byteLength > 0);
+    const localVideoFallback = !hasVideoBytes && rawVideoUrl ? resolveSafeLocalUploadVideo(rawVideoUrl) : null;
+    const safePublicVideoUrl = !hasVideoBytes && rawVideoUrl ? validatePublicReelVideoUrl(rawVideoUrl) : null;
+
+    if (!hasVideoBytes && !localVideoFallback && !safePublicVideoUrl) {
+      return res.status(400).json({
+        success: false,
+        step: 'validation',
+        errorType: 'validation',
+        error: rawVideoUrl
+          ? 'Please provide a valid public HTTPS MP4 video URL (private/local network URLs are blocked).'
+          : 'Please upload or generate a 9:16 MP4 video before publishing your Reel.',
+      });
+    }
+
+    const mapGraphError = (step: 'start' | 'upload' | 'finish', errObj: any, httpStatus: number, fallbackMsg: string) => {
+      const expired = isFacebookTokenExpiredError(errObj);
+      const permission = !expired && isFacebookPermissionError(errObj);
+      const baseMsg = errObj?.error_user_msg || errObj?.message || fallbackMsg;
+      const errorType = expired
+        ? 'auth_expired'
+        : permission
+        ? 'permission'
+        : step === 'upload'
+        ? 'upload'
+        : 'graph_error';
+
+      const friendlyError = expired
+        ? 'Facebook Page Access Token has expired. Please reconnect or paste a fresh token.'
+        : permission
+        ? `Missing Facebook permissions (${baseMsg}). Ensure your Page Access Token includes pages_manage_posts and pages_read_engagement.`
+        : step === 'upload'
+        ? `Reel video upload failed: ${baseMsg}`
+        : baseMsg;
+
+      return {
+        status: expired ? 401 : permission ? 403 : (httpStatus >= 400 ? httpStatus : 400),
+        payload: {
+          success: false,
+          step,
+          errorType,
+          requiresReconnect: expired || permission,
+          expired,
+          error: friendlyError,
+          error_code: errObj?.code,
+          error_subcode: errObj?.error_subcode,
+          details: errObj,
+          targetPageId,
+        },
+      };
+    };
+
+    try {
+      const reelsEndpoint = `https://graph.facebook.com/v20.0/${encodeURIComponent(targetPageId)}/video_reels`;
+
+      // STEP 1: Initialize Reel upload session
+      const startUploadSession = async (activeToken: string) => {
+        const r = await fetch(reelsEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            upload_phase: 'start',
+            access_token: activeToken,
+          }),
+        });
+        const d: any = await r.json().catch(() => ({}));
+        return { r, d };
+      };
+
+      let { r: startRes, d: startData } = await startUploadSession(token);
+      if (!startRes.ok && isFacebookTokenExpiredError(startData?.error) && envToken && envToken !== token) {
+        token = envToken;
+        ({ r: startRes, d: startData } = await startUploadSession(token));
+      }
+
+      if (!startRes.ok || !startData?.video_id || !startData?.upload_url) {
+        const mapped = mapGraphError(
+          'start',
+          startData?.error,
+          startRes.status,
+          'Could not initialize Facebook Reel upload session (v20.0).'
+        );
+        return res.status(mapped.status).json(mapped.payload);
+      }
+
+      const videoId = String(startData.video_id);
+      const uploadUrl = String(startData.upload_url);
+
+      if (!isAllowedFacebookUploadUrl(uploadUrl)) {
+        return res.status(502).json({
+          success: false,
+          step: 'upload',
+          errorType: 'upload',
+          error: 'Facebook returned an unexpected upload endpoint URL.',
+          targetPageId,
+        });
+      }
+
+      // STEP 2: Upload MP4 video bytes (binary POST) or public file_url
+      let uploadBytes: Buffer | null = hasVideoBytes ? videoBuffer : null;
+      if (!uploadBytes && localVideoFallback) {
+        uploadBytes = fs.readFileSync(localVideoFallback.path);
+      }
+
+      let uploadRes: Response;
+      if (uploadBytes && uploadBytes.byteLength > 0) {
+        uploadRes = await fetch(uploadUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `OAuth ${token}`,
+            offset: '0',
+            file_size: String(uploadBytes.byteLength),
+            'Content-Type': 'application/octet-stream',
+          },
+          body: new Uint8Array(uploadBytes),
+        });
+      } else {
+        uploadRes = await fetch(uploadUrl, {
+          method: 'POST',
+          headers: {
+            Authorization: `OAuth ${token}`,
+            file_url: safePublicVideoUrl as string,
+          },
+        });
+      }
+
+      const uploadData: any = await uploadRes.json().catch(() => ({}));
+      const uploadFailed =
+        !uploadRes.ok ||
+        Boolean(uploadData?.error) ||
+        uploadData?.success === false;
+
+      if (uploadFailed) {
+        const mapped = mapGraphError(
+          'upload',
+          uploadData?.error || { message: uploadData?.debug_info?.message || `HTTP ${uploadRes.status}` },
+          uploadRes.status,
+          'Facebook rejected the Reel MP4 video file during upload.'
+        );
+        return res.status(mapped.status).json({
+          ...mapped.payload,
+          videoId,
+        });
+      }
+
+      // STEP 3: Finish upload & publish Reel
+      const finishRes = await fetch(reelsEndpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          video_id: videoId,
+          upload_phase: 'finish',
+          video_state: 'PUBLISHED',
+          description,
+          access_token: token,
+        }),
+      });
+      const finishData: any = await finishRes.json().catch(() => ({}));
+
+      if (!finishRes.ok || finishData?.error || finishData?.success === false) {
+        const mapped = mapGraphError(
+          'finish',
+          finishData?.error,
+          finishRes.status,
+          'Video uploaded, but finalizing and publishing the Reel failed.'
+        );
+        return res.status(mapped.status).json({
+          ...mapped.payload,
+          videoId,
+        });
+      }
+
+      const postId = String(finishData?.post_id || finishData?.id || videoId);
+      const reelUrl = `https://www.facebook.com/reel/${encodeURIComponent(videoId)}`;
+
+      return res.json({
+        success: true,
+        step: 'finish',
+        status: 'PUBLISHED',
+        videoId,
+        reelId: videoId,
+        postId,
+        reelUrl,
+        targetPageId,
+        message: 'Facebook Reel published successfully!',
+      });
+    } catch (error: any) {
+      console.error('[Facebook Publish Reel Error]:', error);
+      return res.status(500).json({
+        success: false,
+        step: 'upload',
+        errorType: 'upload',
+        error: error?.message || 'Unexpected server error publishing Facebook Reel.',
+        targetPageId,
+      });
+    }
+  }
+);
 
 // ==========================================
 // INSTAGRAM GRAPH API v26.0 CAROUSEL PUBLISHER & /BIO FEED

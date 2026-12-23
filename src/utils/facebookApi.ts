@@ -512,4 +512,183 @@ export async function publishFacebookPublish(
   }
 }
 
+export type FacebookPublishMode = 'fb_reel' | 'feed_link' | 'multi_photo';
 
+export interface GenerateFacebookCaptionParams {
+  publish_mode: FacebookPublishMode;
+  page_handle: string;
+  store_domain: string;
+  product_title: string;
+  product_url: string;
+  offer_or_notes?: string;
+  product_price?: number;
+  product_orig_price?: number;
+  product_description?: string;
+  product_features?: string[];
+  language?: 'en' | 'ka';
+  variation_index?: number;
+}
+
+export interface GenerateFacebookCaptionResult {
+  success: boolean;
+  caption?: string;
+  publish_mode?: FacebookPublishMode;
+  modelUsed?: string;
+  error?: string;
+}
+
+export async function generateFacebookAiCaption(
+  params: GenerateFacebookCaptionParams
+): Promise<GenerateFacebookCaptionResult> {
+  try {
+    const response = await fetch('/api/facebook/generate-caption', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        publish_mode: params.publish_mode,
+        page_handle: params.page_handle,
+        store_domain: params.store_domain,
+        product_title: params.product_title,
+        product_url: params.product_url,
+        offer_or_notes: params.offer_or_notes || undefined,
+        product_price: params.product_price,
+        product_orig_price: params.product_orig_price,
+        product_description: params.product_description,
+        product_features: params.product_features,
+        language: params.language || 'en',
+        variation_index: params.variation_index,
+      }),
+    });
+
+    const json: any = await response.json().catch(() => null);
+    if (response.ok && json?.success && typeof json.caption === 'string' && json.caption.trim()) {
+      return {
+        success: true,
+        caption: json.caption.trim(),
+        publish_mode: json.publish_mode || params.publish_mode,
+        modelUsed: json.modelUsed,
+      };
+    }
+
+    return {
+      success: false,
+      error: json?.error || `Caption generation failed (HTTP ${response.status}).`,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Network error generating Facebook caption.',
+    };
+  }
+}
+
+export interface PublishFacebookReelParams {
+  file?: File | null;
+  videoUrl?: string;
+  description: string;
+  accessToken?: string;
+  pageId?: string;
+}
+
+export interface PublishFacebookReelResult {
+  success: boolean;
+  videoId?: string;
+  reelId?: string;
+  postId?: string;
+  reelUrl?: string;
+  status?: string;
+  step?: 'start' | 'upload' | 'finish' | 'validation';
+  errorType?: 'auth_expired' | 'permission' | 'upload' | 'validation' | 'graph_error';
+  requiresReconnect?: boolean;
+  expired?: boolean;
+  error?: string;
+  errorCode?: number;
+  errorSubcode?: number;
+  details?: any;
+}
+
+export async function publishFacebookReel(
+  params: PublishFacebookReelParams
+): Promise<PublishFacebookReelResult> {
+  const description = (params.description || '').trim();
+  const pageId = (params.pageId && params.pageId.trim() !== 'me') ? params.pageId.trim() : '215073415343195';
+  const accessToken = params.accessToken?.trim();
+
+  if (!params.file && !(params.videoUrl && params.videoUrl.trim())) {
+    return {
+      success: false,
+      step: 'validation',
+      errorType: 'validation',
+      error: 'Please upload a 9:16 MP4 video, paste an HTTPS MP4 URL, or click "Generate Reel Video".',
+    };
+  }
+
+  try {
+    let response: Response;
+
+    if (params.file) {
+      const headers: Record<string, string> = {
+        'Content-Type': params.file.type || 'video/mp4',
+        'X-FB-Page-Id': pageId,
+        'X-FB-Description': encodeURIComponent(description),
+        'X-FB-File-Name': encodeURIComponent(params.file.name || 'reel.mp4'),
+      };
+      if (accessToken) {
+        headers['X-FB-Access-Token'] = accessToken;
+      }
+
+      response = await fetch('/api/facebook/publish-reel', {
+        method: 'POST',
+        headers,
+        body: params.file,
+      });
+    } else {
+      response = await fetch('/api/facebook/publish-reel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          videoUrl: params.videoUrl?.trim(),
+          description,
+          pageId,
+          accessToken: accessToken || undefined,
+        }),
+      });
+    }
+
+    const json: any = await response.json().catch(() => null);
+    if (response.ok && json?.success) {
+      return {
+        success: true,
+        videoId: json.videoId,
+        reelId: json.reelId || json.videoId,
+        postId: json.postId || json.videoId,
+        reelUrl: json.reelUrl || (json.videoId ? `https://www.facebook.com/reel/${encodeURIComponent(json.videoId)}` : undefined),
+        status: json.status || 'PUBLISHED',
+        step: 'finish',
+      };
+    }
+
+    const errObj = json?.details;
+    const expired = Boolean(json?.expired || isTokenExpiredErr(errObj));
+    const permission = json?.errorType === 'permission';
+    return {
+      success: false,
+      videoId: json?.videoId,
+      step: json?.step || 'upload',
+      errorType: json?.errorType || (expired ? 'auth_expired' : 'graph_error'),
+      requiresReconnect: Boolean(json?.requiresReconnect || expired || permission),
+      expired,
+      error: json?.error || `Failed to publish Facebook Reel (HTTP ${response.status}).`,
+      errorCode: json?.error_code ?? errObj?.code,
+      errorSubcode: json?.error_subcode ?? errObj?.error_subcode,
+      details: errObj,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      step: 'upload',
+      errorType: 'upload',
+      error: err?.message || 'Network error publishing Facebook Reel.',
+    };
+  }
+}
