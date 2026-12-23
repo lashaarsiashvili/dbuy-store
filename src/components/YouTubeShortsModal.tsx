@@ -43,6 +43,12 @@ import {
   YouTubePrivacyStatus,
   YouTubeUploadProgress,
 } from '../utils/youtubeApi';
+import {
+  CAPTION_VIBE_OPTIONS,
+  CaptionVibe,
+  generateFacebookAiCaption,
+} from '../utils/facebookApi';
+import { extractTopProductHighlights } from '../utils/instagramApi';
 import { PromoVideoGenerationResult } from '../utils/tiktokVideoGenerator';
 import {
   DBUY_OUTRO_DURATION_SEC,
@@ -120,6 +126,9 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
   const [ytDescription, setYtDescription] = useState<string>('');
   const [ytTags, setYtTags] = useState<string>('');
   const [ytPrivacyStatus, setYtPrivacyStatus] = useState<YouTubePrivacyStatus>('private');
+  const [ytVibe, setYtVibe] = useState<CaptionVibe>('bold');
+  const [ytVariant, setYtVariant] = useState(0);
+  const [isGeneratingYtCopy, setIsGeneratingYtCopy] = useState(false);
   const [descCopied, setDescCopied] = useState(false);
   const [shortsLinkCopied, setShortsLinkCopied] = useState(false);
 
@@ -1010,7 +1019,71 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
                 <label className="text-xs font-bold text-slate-700 dark:text-slate-300">
                   {isKa ? 'აღწერა & პროდუქტის ბმული' : 'Description & Direct Product Link'}
                 </label>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    aria-label={isKa ? 'YouTube Shorts ტონი' : 'YouTube Shorts caption vibe'}
+                    value={ytVibe}
+                    onChange={(e) => setYtVibe(e.target.value as CaptionVibe)}
+                    className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-red-500 focus:outline-hidden"
+                  >
+                    {CAPTION_VIBE_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {isKa ? opt.labelKa : opt.label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    disabled={isGeneratingYtCopy || !product}
+                    onClick={async () => {
+                      if (!product || isGeneratingYtCopy) return;
+                      const nextIdx = ytVariant + 1;
+                      setYtVariant(nextIdx);
+                      setIsGeneratingYtCopy(true);
+                      try {
+                        const highlights = extractTopProductHighlights(product, Boolean(isKa));
+                        const res = await generateFacebookAiCaption({
+                          publish_mode: 'fb_reel',
+                          platform: 'yt_shorts',
+                          vibe: ytVibe,
+                          page_handle: '@Dbuystore',
+                          store_domain: 'dbuystore.com',
+                          product_title: product.title || 'Featured Essential',
+                          product_url: `https://www.dbuystore.com/product/${product.id}`,
+                          product_price: typeof product.price === 'number' ? product.price : Number(product.price) || undefined,
+                          product_orig_price:
+                            typeof (product as any).origPrice === 'number'
+                              ? (product as any).origPrice
+                              : Number((product as any).origPrice) || undefined,
+                          product_description: product.description || undefined,
+                          product_features: highlights,
+                          language: isKa ? 'ka' : 'en',
+                          variation_index: nextIdx,
+                        });
+                        if (res.success && res.caption) {
+                          setYtDescription(res.caption.slice(0, MAX_YOUTUBE_DESCRIPTION_LENGTH));
+                          addToast(
+                            isKa ? '✨ YouTube Shorts AI ტექსტი მზადაა!' : '✨ Short-form AI caption generated!',
+                            'success'
+                          );
+                        } else {
+                          addToast(`⚠️ ${res.error || 'Could not generate AI caption.'}`, 'error');
+                        }
+                      } catch (err: any) {
+                        addToast(`⚠️ ${err?.message || 'Network error generating caption.'}`, 'error');
+                      } finally {
+                        setIsGeneratingYtCopy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 text-xs text-red-600 dark:text-red-400 hover:underline font-semibold cursor-pointer px-1.5 py-0.5 rounded-md hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-50"
+                  >
+                    {isGeneratingYtCopy ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3 h-3" />
+                    )}
+                    <span>{isGeneratingYtCopy ? (isKa ? 'გენერირდება...' : 'Generating...') : (isKa ? 'AI ტექსტი' : 'AI Caption')}</span>
+                  </button>
                   <span className="text-[11px] text-slate-400 tabular-nums">
                     {ytDescription.length}/{MAX_YOUTUBE_DESCRIPTION_LENGTH}
                   </span>

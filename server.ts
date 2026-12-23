@@ -3247,19 +3247,48 @@ app.post('/api/facebook/publish', handleFacebookMultiPhotoPublish);
 // FACEBOOK REELS AI CAPTION & v20.0 PUBLISHER
 // ==========================================
 type FacebookPublishMode = 'fb_reel' | 'feed_link' | 'multi_photo';
+type ShortFormPlatform = 'fb_reels' | 'yt_shorts' | 'tiktok';
+type CaptionVibe = 'bold' | 'playful' | 'luxury' | 'tech-drop';
 
-function buildFacebookCaptionSystemInstruction(pageHandle: string): string {
+function formatShortFormOfferPrice(priceRaw: any, origPriceRaw: any, customOffer: string): string {
+  const custom = (customOffer || '').trim();
+  const price = priceRaw != null && Number(priceRaw) > 0 ? Number(priceRaw) : 0;
+  const orig = origPriceRaw != null && Number(origPriceRaw) > 0 ? Number(origPriceRaw) : 0;
+
+  let base = '';
+  if (price > 0) {
+    const formattedPrice = Number.isInteger(price) ? `$${price}` : `$${price.toFixed(2)}`;
+    if (orig > price) {
+      const pct = Math.round(((orig - price) / orig) * 100);
+      base = pct >= 5 ? `${formattedPrice} (${pct}% OFF)` : `${formattedPrice} (was $${Number.isInteger(orig) ? orig : orig.toFixed(2)})`;
+    } else {
+      base = formattedPrice;
+    }
+  }
+
+  if (custom && base) return `${base} • ${custom}`;
+  return custom || base;
+}
+
+function buildShortFormCaptionSystemInstruction(
+  pageHandle: string,
+  includeDirectLinkOnTikTok: boolean
+): string {
   const safeHandle = (pageHandle || '@Dbuystore').trim().slice(0, 80) || '@Dbuystore';
-  return `You are a viral Facebook Reels copywriter for an e-commerce store (${safeHandle}, e.g., @Dbuystore). Generate a high-retention Facebook Reels caption for the product below that maximizes organic reach, stops the scroll, and drives clicks or DM inquiries without sounding like a generic catalog listing.
-Rules by publishing mode:
-- If publish_mode is 'fb_reel':
-  1. Line 1 (HOOK): 1 punchy, curiosity- or emotion-driven sentence (max 80 chars) visible before 'See more'. Never start with 'Elevate your everyday routine' or 'Thoughtfully crafted'.
-  2. BODY: 2 short paragraphs (1-2 sentences each) focusing on a real everyday pain point, contrast, or payoff.
-  3. OFFER & CTA: Natural mention of the product benefit + clear action (e.g., comment a keyword for details or tap the link/bio depending on placement).
-  4. ENGAGEMENT: 1 simple question that prompts fast comments.
-  5. HASHTAGS: 3-5 targeted hashtags at the end.
-- If publish_mode is 'feed_link' or 'multi_photo': keep it concise, scannable, and conversion-focused with the product link/CTA.
-Formatting constraints: use at most 3-5 relevant emojis, leave blank lines between short blocks, and output ONLY the final caption text—no labels, headings, or explanations.`;
+  return `You are a creative short-form ad copywriter for Facebook Reels, YouTube Shorts, and TikTok (${safeHandle}). Write a punchy, stylish, high-converting caption that keeps the video unobstructed and makes the link easy to spot.
+
+Rules:
+- Length: strictly 2 to 3 short lines (max 220 chars excluding URL).
+- Line 1: Bold hook + 1 visual anchor emoji + micro-spec/price separated by " • " (no catalog clichés like "Elevate your everyday routine", "Thoughtfully crafted", or spec lists).
+- Line 2: Clean CTA + exact product_url (for fb_reels & yt_shorts; for tiktok, ${includeDirectLinkOnTikTok ? 'include the exact product_url because direct link is explicitly requested' : 'use a short CTA + bio/comment cue without pasting a raw URL'}).
+- Line 3: 2-4 crisp hashtags.
+- Match the requested vibe (bold | playful | luxury | tech-drop) and output_language.
+- Never output headings, labels, or explanations—return only the ready-to-post caption.`;
+}
+
+function buildFacebookFeedSystemInstruction(pageHandle: string): string {
+  const safeHandle = (pageHandle || '@Dbuystore').trim().slice(0, 80) || '@Dbuystore';
+  return `You are a conversion-focused e-commerce copywriter for ${safeHandle}. Keep the caption concise, scannable, and conversion-focused with the exact product URL and clear CTA. Avoid catalog clichés like "Elevate your everyday routine" or "Thoughtfully crafted". Output ONLY the final caption text—no labels, headings, or explanations.`;
 }
 
 function isFacebookPermissionError(err: any): boolean {
@@ -3380,20 +3409,34 @@ app.post('/api/facebook/generate-caption', async (req, res) => {
         ? rawMode
         : 'fb_reel';
 
+    const rawPlatform = String(body.platform || '').trim().toLowerCase();
+    const platform: ShortFormPlatform | null =
+      rawPlatform === 'fb_reels' || rawPlatform === 'fb_reel'
+        ? 'fb_reels'
+        : rawPlatform === 'yt_shorts' || rawPlatform === 'youtube_shorts'
+        ? 'yt_shorts'
+        : rawPlatform === 'tiktok'
+        ? 'tiktok'
+        : publishMode === 'fb_reel'
+        ? 'fb_reels'
+        : null;
+
+    const rawVibe = String(body.vibe || 'bold').trim().toLowerCase();
+    const vibe: CaptionVibe =
+      rawVibe === 'playful' || rawVibe === 'luxury' || rawVibe === 'tech-drop' || rawVibe === 'bold'
+        ? rawVibe
+        : 'bold';
+
+    const includeDirectLink = Boolean(body.include_direct_link ?? body.includeDirectLink);
     const pageHandle = String(body.page_handle || '@Dbuystore').trim().slice(0, 80) || '@Dbuystore';
     const storeDomain = String(body.store_domain || 'dbuystore.com').trim().slice(0, 120) || 'dbuystore.com';
     const productTitle = String(body.product_title || body.productTitle || '').trim().slice(0, 240);
     const productUrl = String(body.product_url || body.productUrl || '').trim().slice(0, 400);
-    const offerOrNotes = String(body.offer_or_notes || body.offerOrNotes || '').trim().slice(0, 500);
-    const productPrice = body.product_price != null && Number(body.product_price) > 0
-      ? `$${Number(body.product_price).toFixed(2)}`
-      : '';
-    const productOrigPrice = body.product_orig_price != null && Number(body.product_orig_price) > 0
-      ? `$${Number(body.product_orig_price).toFixed(2)}`
-      : '';
-    const productDescription = String(body.product_description || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 900);
+    const offerOrNotes = String(body.offer || body.offer_or_notes || body.offerOrNotes || '').trim().slice(0, 500);
+    const formattedOffer = formatShortFormOfferPrice(body.product_price, body.product_orig_price, offerOrNotes);
+    const productDescription = String(body.product_description || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 500);
     const productFeatures = Array.isArray(body.product_features)
-      ? body.product_features.map((f: any) => String(f || '').trim()).filter(Boolean).slice(0, 8)
+      ? body.product_features.map((f: any) => String(f || '').trim()).filter(Boolean).slice(0, 5)
       : [];
     const language = body.language === 'ka' ? 'Georgian (ქართული)' : 'English';
     const variationSeed = Number.isFinite(Number(body.variation_index)) ? Number(body.variation_index) : Math.floor(Math.random() * 1000);
@@ -3405,21 +3448,39 @@ app.post('/api/facebook/generate-caption', async (req, res) => {
       });
     }
 
-    const systemInstruction = buildFacebookCaptionSystemInstruction(pageHandle);
+    const isShortForm = Boolean(platform);
+    const systemInstruction = isShortForm
+      ? buildShortFormCaptionSystemInstruction(pageHandle, includeDirectLink)
+      : buildFacebookFeedSystemInstruction(pageHandle);
 
-    const promptLines = [
-      `publish_mode: ${publishMode}`,
-      `page_handle: ${pageHandle}`,
-      `store_domain: ${storeDomain}`,
-      `product_title: ${productTitle}`,
-      productUrl ? `product_url: ${productUrl}` : '',
-      productPrice ? `price: ${productPrice}${productOrigPrice ? ` (was ${productOrigPrice})` : ''}` : '',
-      offerOrNotes ? `offer_or_notes: ${offerOrNotes}` : '',
-      productDescription ? `product_details: ${productDescription}` : '',
-      productFeatures.length > 0 ? `key_features: ${productFeatures.join(' | ')}` : '',
-      `output_language: ${language}`,
-      `angle_variation_number: ${variationSeed} (use a fresh, unique hook angle each time)`,
-    ].filter(Boolean);
+    const promptLines = isShortForm
+      ? [
+          `Platform: ${platform}`,
+          `Product: ${productTitle}`,
+          formattedOffer ? `Offer / Price: ${formattedOffer}` : '',
+          productUrl ? `Link: ${productUrl}` : '',
+          `Vibe: ${vibe}`,
+          platform === 'tiktok'
+            ? `Direct Link Requested: ${includeDirectLink ? 'yes' : 'no (use bio/comment cue)'}`
+            : '',
+          productFeatures.length > 0 ? `Micro-spec hint (pick at most 1 short phrase): ${productFeatures.join(' | ')}` : '',
+          productDescription ? `Context: ${productDescription}` : '',
+          `Store: ${storeDomain}`,
+          `Output Language: ${language}`,
+          `Angle Variation: ${variationSeed} (use a fresh, distinct hook)`,
+        ].filter(Boolean)
+      : [
+          `publish_mode: ${publishMode}`,
+          `page_handle: ${pageHandle}`,
+          `store_domain: ${storeDomain}`,
+          `product_title: ${productTitle}`,
+          productUrl ? `product_url: ${productUrl}` : '',
+          formattedOffer ? `offer_or_price: ${formattedOffer}` : '',
+          productDescription ? `product_details: ${productDescription}` : '',
+          productFeatures.length > 0 ? `key_features: ${productFeatures.join(' | ')}` : '',
+          `output_language: ${language}`,
+          `angle_variation_number: ${variationSeed}`,
+        ].filter(Boolean);
 
     const ai = new GoogleGenAI({
       apiKey,
@@ -3436,6 +3497,7 @@ app.post('/api/facebook/generate-caption', async (req, res) => {
     const captionText = extractExpressInteractionText(interaction)
       .replace(/^```(?:text|markdown)?\s*/i, '')
       .replace(/\s*```$/, '')
+      .replace(/\n{3,}/g, '\n')
       .trim();
 
     if (!captionText) {
@@ -3449,6 +3511,8 @@ app.post('/api/facebook/generate-caption', async (req, res) => {
       success: true,
       caption: captionText,
       publish_mode: publishMode,
+      platform: platform || undefined,
+      vibe: isShortForm ? vibe : undefined,
       modelUsed: 'gemini-helium',
     });
   } catch (err: any) {

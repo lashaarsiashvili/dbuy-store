@@ -513,9 +513,22 @@ export async function publishFacebookPublish(
 }
 
 export type FacebookPublishMode = 'fb_reel' | 'feed_link' | 'multi_photo';
+export type ShortFormPlatform = 'fb_reels' | 'yt_shorts' | 'tiktok';
+export type CaptionVibe = 'bold' | 'playful' | 'luxury' | 'tech-drop';
+
+export const CAPTION_VIBE_OPTIONS: Array<{ value: CaptionVibe; label: string; labelKa: string }> = [
+  { value: 'bold', label: 'Bold', labelKa: 'მკვეთრი' },
+  { value: 'playful', label: 'Playful', labelKa: 'ხალისიანი' },
+  { value: 'luxury', label: 'Luxury', labelKa: 'ლუქსი' },
+  { value: 'tech-drop', label: 'Tech-Drop', labelKa: 'ტექ-დროპი' },
+];
 
 export interface GenerateFacebookCaptionParams {
   publish_mode: FacebookPublishMode;
+  platform?: ShortFormPlatform;
+  vibe?: CaptionVibe;
+  offer?: string;
+  include_direct_link?: boolean;
   page_handle: string;
   store_domain: string;
   product_title: string;
@@ -533,6 +546,8 @@ export interface GenerateFacebookCaptionResult {
   success: boolean;
   caption?: string;
   publish_mode?: FacebookPublishMode;
+  platform?: ShortFormPlatform;
+  vibe?: CaptionVibe;
   modelUsed?: string;
   error?: string;
 }
@@ -546,6 +561,10 @@ export async function generateFacebookAiCaption(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         publish_mode: params.publish_mode,
+        platform: params.platform,
+        vibe: params.vibe || 'bold',
+        offer: params.offer || undefined,
+        include_direct_link: Boolean(params.include_direct_link),
         page_handle: params.page_handle,
         store_domain: params.store_domain,
         product_title: params.product_title,
@@ -566,6 +585,8 @@ export async function generateFacebookAiCaption(
         success: true,
         caption: json.caption.trim(),
         publish_mode: json.publish_mode || params.publish_mode,
+        platform: json.platform || params.platform,
+        vibe: json.vibe || params.vibe,
         modelUsed: json.modelUsed,
       };
     }
@@ -577,7 +598,7 @@ export async function generateFacebookAiCaption(
   } catch (err: any) {
     return {
       success: false,
-      error: err?.message || 'Network error generating Facebook caption.',
+      error: err?.message || 'Network error generating caption.',
     };
   }
 }

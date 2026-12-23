@@ -8,6 +8,8 @@ import {
   publishFacebookReel,
   generateFacebookAiCaption,
   checkFacebookConnectionStatus,
+  CAPTION_VIBE_OPTIONS,
+  CaptionVibe,
   FacebookConnectionStatus,
   FacebookPublishMode,
 } from '../utils/facebookApi';
@@ -169,6 +171,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
   const [copied, setCopied] = useState(false);
   const [isGeneratingFbCopy, setIsGeneratingFbCopy] = useState(false);
   const [fbOfferNotes, setFbOfferNotes] = useState<string>('');
+  const [fbVibe, setFbVibe] = useState<CaptionVibe>('bold');
   const [statusAlert, setStatusAlert] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -229,6 +232,9 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
   const [ttVideoUrlInput, setTtVideoUrlInput] = useState<string>('');
   const [ttCaption, setTtCaption] = useState<string>('');
   const [ttVariant, setTtVariant] = useState(0);
+  const [ttVibe, setTtVibe] = useState<CaptionVibe>('bold');
+  const [ttIncludeDirectLink, setTtIncludeDirectLink] = useState(false);
+  const [isGeneratingTtCopy, setIsGeneratingTtCopy] = useState(false);
   const [ttCopied, setTtCopied] = useState(false);
   const [ttPublishMode, setTtPublishMode] = useState<TikTokPublishMode>('inbox');
   const [ttPrivacyLevel, setTtPrivacyLevel] = useState<TikTokPrivacyLevel>('SELF_ONLY');
@@ -559,6 +565,8 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
       const highlights = extractTopProductHighlights(product, Boolean(isKa));
       const res = await generateFacebookAiCaption({
         publish_mode: publishMode,
+        platform: postMode === 'reel' ? 'fb_reels' : undefined,
+        vibe: fbVibe,
         page_handle: '@Dbuystore',
         store_domain: 'dbuystore.com',
         product_title: product.title || 'Featured Essential',
@@ -849,11 +857,44 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
     }
   };
 
-  const regenerateTtCaption = () => {
-    if (!product) return;
+  const regenerateTtCaption = async () => {
+    if (!product || isGeneratingTtCopy) return;
     const nextIdx = ttVariant + 1;
     setTtVariant(nextIdx);
-    setTtCaption(buildTikTokProductCaption(product, nextIdx, Boolean(isKa)));
+    setIsGeneratingTtCopy(true);
+    try {
+      const highlights = extractTopProductHighlights(product, Boolean(isKa));
+      const res = await generateFacebookAiCaption({
+        publish_mode: 'fb_reel',
+        platform: 'tiktok',
+        vibe: ttVibe,
+        include_direct_link: ttIncludeDirectLink,
+        page_handle: '@Dbuystore',
+        store_domain: 'dbuystore.com',
+        product_title: product.title || 'Featured Essential',
+        product_url: `https://www.dbuystore.com/b/${product.id}`,
+        product_price: typeof product.price === 'number' ? product.price : Number(product.price) || undefined,
+        product_orig_price:
+          typeof (product as any).origPrice === 'number'
+            ? (product as any).origPrice
+            : Number((product as any).origPrice) || undefined,
+        product_description: product.description || undefined,
+        product_features: highlights,
+        language: isKa ? 'ka' : 'en',
+        variation_index: nextIdx,
+      });
+      if (res.success && res.caption) {
+        setTtCaption(res.caption);
+        addToast(isKa ? '✨ TikTok AI ტექსტი განახლდა!' : '✨ Short-form TikTok caption generated!', 'success');
+      } else {
+        setTtCaption(buildTikTokProductCaption(product, nextIdx, Boolean(isKa)));
+        addToast(`⚠️ ${res.error || 'AI unavailable, used template caption.'}`, 'warning');
+      }
+    } catch {
+      setTtCaption(buildTikTokProductCaption(product, nextIdx, Boolean(isKa)));
+    } finally {
+      setIsGeneratingTtCopy(false);
+    }
   };
 
   const handleCopyTtCaption = async () => {
@@ -1915,22 +1956,40 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
                     </div>
                   </div>
 
-                  {/* Optional offer / notes context for AI Reel copywriting */}
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
-                      {isKa ? 'შეთავაზება ან შენიშვნა AI ტექსტისთვის (არასავალდებულო)' : 'Offer or Notes for AI Caption (optional)'}
-                    </label>
-                    <input
-                      type="text"
-                      value={fbOfferNotes}
-                      onChange={(e) => setFbOfferNotes(e.target.value)}
-                      placeholder={
-                        isKa
-                          ? 'მაგ: 20% ფასდაკლება, კომენტარში დაწერეთ LINK'
-                          : 'e.g., Free shipping today, comment "LINK" for details'
-                      }
-                      className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
-                    />
+                  {/* Optional offer / notes & vibe selector for AI Reel copywriting */}
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                    <div className="sm:col-span-8">
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                        {isKa ? 'შეთავაზება ან შენიშვნა AI ტექსტისთვის (არასავალდებულო)' : 'Offer or Notes for AI Caption (optional)'}
+                      </label>
+                      <input
+                        type="text"
+                        value={fbOfferNotes}
+                        onChange={(e) => setFbOfferNotes(e.target.value)}
+                        placeholder={
+                          isKa
+                            ? 'მაგ: 40% ფასდაკლება, უფასო მიტანა'
+                            : 'e.g., $48 (40% OFF) or free shipping today'
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                      />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                        {isKa ? 'ტონი (Vibe)' : 'Caption Vibe'}
+                      </label>
+                      <select
+                        value={fbVibe}
+                        onChange={(e) => setFbVibe(e.target.value as CaptionVibe)}
+                        className="w-full px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 text-xs font-semibold focus:ring-2 focus:ring-blue-500 focus:outline-hidden"
+                      >
+                        {CAPTION_VIBE_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {isKa ? opt.labelKa : opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 </div>
               )}
@@ -3084,21 +3143,51 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
 
               {/* Editable TikTok Video Caption */}
               <div className="space-y-1.5">
-                <div className="flex justify-between items-center">
+                <div className="flex flex-wrap justify-between items-center gap-2">
                   <span className="text-xs font-bold text-slate-700 dark:text-slate-300">
-                    {isKa ? 'TikTok ვიდეოს აღწერა & პროდუქტის ბმული' : 'TikTok Video Caption & Product Link'}
+                    {isKa ? 'TikTok ვიდეოს აღწერა' : 'TikTok Video Caption'}
                   </span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <select
+                      aria-label={isKa ? 'TikTok ტონი' : 'TikTok caption vibe'}
+                      value={ttVibe}
+                      onChange={(e) => setTtVibe(e.target.value as CaptionVibe)}
+                      className="px-2 py-1 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 focus:ring-2 focus:ring-cyan-500 focus:outline-hidden"
+                    >
+                      {CAPTION_VIBE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {isKa ? opt.labelKa : opt.label}
+                        </option>
+                      ))}
+                    </select>
+                    <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer select-none px-1">
+                      <input
+                        type="checkbox"
+                        checked={ttIncludeDirectLink}
+                        onChange={(e) => setTtIncludeDirectLink(e.target.checked)}
+                        className="rounded border-slate-400 text-cyan-500 focus:ring-cyan-500"
+                      />
+                      <span>{isKa ? 'ბმული' : 'Direct link'}</span>
+                    </label>
                     <span className="text-[11px] text-slate-400 tabular-nums">
                       {ttCaption.length}/2200
                     </span>
                     <button
                       type="button"
+                      disabled={isGeneratingTtCopy}
                       onClick={regenerateTtCaption}
-                      className="inline-flex items-center gap-1 text-xs text-cyan-600 dark:text-cyan-400 hover:underline font-semibold cursor-pointer px-2 py-1 rounded-md hover:bg-cyan-50 dark:hover:bg-cyan-950/40"
+                      className="inline-flex items-center gap-1 text-xs text-cyan-600 dark:text-cyan-400 hover:underline font-semibold cursor-pointer px-2 py-1 rounded-md hover:bg-cyan-50 dark:hover:bg-cyan-950/40 disabled:opacity-50"
                     >
-                      <RefreshCw className="w-3 h-3" />
-                      <span>{isKa ? 'განახლება' : 'Regenerate'}</span>
+                      {isGeneratingTtCopy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3 h-3" />
+                      )}
+                      <span>
+                        {isGeneratingTtCopy
+                          ? (isKa ? 'გენერირდება...' : 'Generating...')
+                          : (isKa ? 'AI განახლება' : 'AI Caption')}
+                      </span>
                     </button>
                     <button
                       type="button"
