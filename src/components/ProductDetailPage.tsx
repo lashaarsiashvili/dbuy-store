@@ -19,6 +19,7 @@ import {
 import { ProductCard } from './ProductCard';
 import { resolveProductRating, formatReviewCountExact } from '../utils/productRating';
 import { getCampaignPreset, resolveEffectiveProductBadge } from '../utils/promotions';
+import { formatFileSize, isDigitalProduct } from '../utils/productType';
 import { 
   Star, 
   ShoppingCart, 
@@ -45,7 +46,8 @@ import {
   ZoomIn,
   ZoomOut,
   Maximize2,
-  X
+  X,
+  FileArchive,
 } from 'lucide-react';
 
 // Safe JSON Parsing utility for D1 data strings or native arrays
@@ -930,37 +932,79 @@ export const ProductDetailPage: React.FC = () => {
               ) : null}
             </div>
 
-            {/* Stock status indicator */}
-            <div className="flex items-center space-x-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-3 py-1.5 rounded-full border border-emerald-200 dark:border-emerald-800/60">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              <span>
-                {language === 'ka' 
-                  ? `მარაგშია (${selectedVariant?.stock ?? product.stock} ერთეული)` 
-                  : `In Stock (${selectedVariant?.stock ?? product.stock} units ready to ship)`}
-              </span>
-            </div>
-          </div>
-
-          {/* Dynamic Geo-Aware Delivery Panel */}
-          <div className="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60 space-y-1.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center space-x-2 text-sm font-bold text-[#007663] dark:text-[#00C49A]">
-                <Truck className="w-4 h-4 shrink-0 text-[#007663] dark:text-[#00C49A]" />
+            {/* Stock / Digital status indicator */}
+            {isDigitalProduct(product) ? (
+              <div className="flex items-center space-x-1.5 text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 px-3 py-1.5 rounded-full border border-indigo-200 dark:border-indigo-800/60">
+                <FileArchive className="w-3.5 h-3.5" />
                 <span>
-                  {t('delivery.estimatedToCountry', {
-                    country: `${visitorCountryFlag} ${localizedVisitorCountry}`,
-                    range: deliveryEstimate.rangeLabel,
-                  })}
+                  {language === 'ka'
+                    ? 'ციფრული პროდუქტი (.ZIP)'
+                    : 'Digital Product (.ZIP)'}
                 </span>
               </div>
-              <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md bg-white/90 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-emerald-200/80 dark:border-emerald-800/60">
-                {deliveryEstimate.productOrigin === 'US' ? t('delivery.originUS') : t('delivery.originCN')}
-              </span>
-            </div>
-            <p className="text-xs text-slate-600 dark:text-slate-300 font-medium pl-6">
-              {t(deliveryEstimate.methodKey)} • {t('delivery.arrivesBy', { dates: estimatedDeliveryDate })} • {t('delivery.worldwideShipping')}
-            </p>
+            ) : (
+              <div className="flex items-center space-x-1.5 text-xs font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/60 px-3 py-1.5 rounded-full border border-emerald-200 dark:border-emerald-800/60">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                <span>
+                  {language === 'ka' 
+                    ? `მარაგშია (${selectedVariant?.stock ?? product.stock} ერთეული)` 
+                    : `In Stock (${selectedVariant?.stock ?? product.stock} units ready to ship)`}
+                </span>
+              </div>
+            )}
           </div>
+
+          {/* Dynamic Geo-Aware Delivery Panel or Digital Download Panel */}
+          {isDigitalProduct(product) ? (
+            <div className="p-3.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/80 dark:border-indigo-900/60 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center space-x-2 text-sm font-bold text-indigo-800 dark:text-indigo-300">
+                  <FileArchive className="w-4 h-4 shrink-0" />
+                  <span>
+                    {language === 'ka'
+                      ? 'ციფრული პროდუქტი · .ZIP ჩამოტვირთვა'
+                      : 'Digital Product · Instant .ZIP Download'}
+                  </span>
+                </div>
+                {product.digitalFile?.version && (
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md bg-white/90 dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/60">
+                    v{product.digitalFile.version}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 font-medium pl-6">
+                {language === 'ka'
+                  ? 'მიწოდების მისამართი არ სჭირდება. დაცული ჩამოტვირთვის ბმული გააქტიურდება გადახდის დადასტურების შემდეგ.'
+                  : 'No shipping address required. A secure download link unlocks after payment confirmation.'}
+                {product.digitalFile?.sizeBytes ? ` • ${formatFileSize(product.digitalFile.sizeBytes)}` : ''}
+                {product.digitalFile?.maxDownloads
+                  ? (language === 'ka'
+                      ? ` • მაქს. ${product.digitalFile.maxDownloads} ჩამოტვირთვა`
+                      : ` • Up to ${product.digitalFile.maxDownloads} downloads`)
+                  : ''}
+              </p>
+            </div>
+          ) : (
+            <div className="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-900/60 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center space-x-2 text-sm font-bold text-[#007663] dark:text-[#00C49A]">
+                  <Truck className="w-4 h-4 shrink-0 text-[#007663] dark:text-[#00C49A]" />
+                  <span>
+                    {t('delivery.estimatedToCountry', {
+                      country: `${visitorCountryFlag} ${localizedVisitorCountry}`,
+                      range: deliveryEstimate.rangeLabel,
+                    })}
+                  </span>
+                </div>
+                <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-md bg-white/90 dark:bg-slate-900 text-slate-700 dark:text-slate-200 border border-emerald-200/80 dark:border-emerald-800/60">
+                  {deliveryEstimate.productOrigin === 'US' ? t('delivery.originUS') : t('delivery.originCN')}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-300 font-medium pl-6">
+                {t(deliveryEstimate.methodKey)} • {t('delivery.arrivesBy', { dates: estimatedDeliveryDate })} • {t('delivery.worldwideShipping')}
+              </p>
+            </div>
+          )}
 
           {/* Storefront Variant Selector (Colors & Sizes) */}
           {variants.length > 0 && (
@@ -994,7 +1038,7 @@ export const ProductDetailPage: React.FC = () => {
                 </span>
                 <button
                   type="button"
-                  onClick={() => setQuantity(q => Math.min(product.stock ?? 99, q + 1))}
+                  onClick={() => setQuantity(q => Math.min(isDigitalProduct(product) ? 99 : (product.stock ?? 99), q + 1))}
                   className="w-10 h-10 flex items-center justify-center font-bold text-slate-700 dark:text-slate-200 hover:bg-gray-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-lg select-none"
                   aria-label="Increase quantity"
                 >

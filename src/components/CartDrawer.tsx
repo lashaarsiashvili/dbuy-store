@@ -12,11 +12,13 @@ import {
   ArrowRight, 
   Tag, 
   Check, 
-  Truck 
+  Truck,
+  FileArchive,
 } from 'lucide-react';
 import { analytics } from './AdminAnalyticsDashboard';
 import { ApplePayLogo, GooglePayVector, PayPalLogo, VisaLogo, MastercardLogo } from './PaymentLogos';
 import { calculateCartTotals } from '../utils/promotions';
+import { isDigitalOnlyCart, isDigitalProduct } from '../utils/productType';
 
 export const CartDrawer: React.FC = () => {
   const {
@@ -54,6 +56,7 @@ export const CartDrawer: React.FC = () => {
   const totalAmountUSD = cartTotals.total;
   const cartSubtotalUSD = cartTotals.subtotal;
   const isFreeShipping = shippingAmountUSD === 0;
+  const digitalOnlyCart = isDigitalOnlyCart(cart);
 
   const freeShippingThreshold = 50;
   const freeShippingRemaining = Math.max(0, freeShippingThreshold - cartSubtotalUSD);
@@ -109,8 +112,20 @@ export const CartDrawer: React.FC = () => {
             </button>
           </div>
 
-          {/* Free Shipping Progress Indicator */}
-          {cart.length > 0 && (
+          {/* Free Shipping Progress Indicator (Physical / Mixed carts only) */}
+          {cart.length > 0 && digitalOnlyCart && (
+            <div className="px-6 py-3 bg-indigo-50/70 dark:bg-indigo-950/40 border-b border-indigo-100 dark:border-indigo-900/60 text-xs">
+              <div className="flex items-center gap-2 font-semibold text-indigo-800 dark:text-indigo-300">
+                <FileArchive className="w-4 h-4 shrink-0" />
+                <span>
+                  {language === 'ka'
+                    ? 'ციფრული შეკვეთა (.ZIP) — მიწოდება უფასოა და მისამართი არ სჭირდება.'
+                    : 'Digital order (.ZIP) — no shipping fee or address required.'}
+                </span>
+              </div>
+            </div>
+          )}
+          {cart.length > 0 && !digitalOnlyCart && (
             <div className="px-6 py-3 bg-blue-50/70 dark:bg-blue-950/40 border-b border-blue-100 dark:border-blue-900/60 text-xs">
               <div className="flex items-center justify-between font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
                 <span className="flex items-center space-x-1.5 text-blue-800 dark:text-blue-300">
@@ -203,15 +218,26 @@ export const CartDrawer: React.FC = () => {
                       <div className="text-xs font-black text-slate-800 dark:text-slate-200 mt-0.5">
                         {formatPrice(item.product.price)}
                       </div>
-                      <div className="flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 mt-1">
-                        <Truck className="w-3 h-3 shrink-0" />
-                        <span className="truncate">
-                          {t('delivery.estimatedToCountry', {
-                            country: `${visitorCountryFlag} ${localizedVisitorCountry}`,
-                            range: itemEstimate.rangeLabel,
-                          })}
-                        </span>
-                      </div>
+                      {isDigitalProduct(item.product) ? (
+                        <div className="flex items-center gap-1 text-[11px] font-medium text-indigo-700 dark:text-indigo-300 mt-1">
+                          <FileArchive className="w-3 h-3 shrink-0" />
+                          <span className="truncate">
+                            {language === 'ka'
+                              ? 'მყისიერი ჩამოტვირთვა (.ZIP)'
+                              : 'Instant Digital Download (.ZIP)'}
+                          </span>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-400 mt-1">
+                          <Truck className="w-3 h-3 shrink-0" />
+                          <span className="truncate">
+                            {t('delivery.estimatedToCountry', {
+                              country: `${visitorCountryFlag} ${localizedVisitorCountry}`,
+                              range: itemEstimate.rangeLabel,
+                            })}
+                          </span>
+                        </div>
+                      )}
 
                       {/* Quantity Controls */}
                       <div className="flex items-center space-x-2 mt-2">

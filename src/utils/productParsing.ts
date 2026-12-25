@@ -167,9 +167,26 @@ export function normalizeProductArrays(product: Product): Product {
   const rawReviewsCount = Number(rawAny.reviewsCount ?? rawAny.reviews_count ?? rawAny.review_count ?? 0);
   const rawRating = Number(rawAny.rating ?? 0);
 
+  const rawType = String(rawAny.type ?? rawAny.product_type ?? rawAny.productType ?? parsedMeta?.type ?? '').trim().toLowerCase();
+  const normalizedType = rawType === 'digital' ? 'digital' : 'physical';
+
+  let parsedDigital = rawAny.digitalFile ?? rawAny.digital_file ?? parsedMeta?.digitalFile;
+  if (typeof parsedDigital === 'string' && parsedDigital.trim().startsWith('{')) {
+    try {
+      parsedDigital = JSON.parse(parsedDigital);
+    } catch {
+      parsedDigital = undefined;
+    }
+  }
+
+  const rawWeight = Number(rawAny.weightKg ?? rawAny.weight_kg ?? parsedMeta?.weightKg ?? 0);
+
   const directViews = Number(rawAny.views ?? rawAny.view_count ?? rawAny.viewCount ?? 0);
   const normalized: Product = {
     ...product,
+    type: normalizedType,
+    ...(parsedDigital && typeof parsedDigital === 'object' ? { digitalFile: parsedDigital } : {}),
+    ...(Number.isFinite(rawWeight) && rawWeight > 0 ? { weightKg: rawWeight } : {}),
     views: !isNaN(directViews) && directViews >= 0 ? directViews : 0,
     rating: Number.isFinite(rawRating) && rawRating > 0 && rawRating <= 5 ? Math.round(rawRating * 10) / 10 : 0,
     reviewsCount: Number.isFinite(rawReviewsCount) && rawReviewsCount > 0 ? Math.round(rawReviewsCount) : 0,

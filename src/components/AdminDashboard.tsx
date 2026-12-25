@@ -1418,6 +1418,9 @@ export const AdminDashboard: React.FC = () => {
   const [socialHashtags, setSocialHashtags] = useState('');
 
   const [prodForm, setProdForm] = useState({
+    type: 'physical' as 'physical' | 'digital',
+    weightKg: undefined as number | undefined,
+    digitalFile: null as import('../types').DigitalFileMetadata | null,
     title: '',
     titleKa: '',
     customSlug: '',
@@ -2411,6 +2414,9 @@ export const AdminDashboard: React.FC = () => {
     setNewImageUrl('');
 
     setProdForm({
+      type: 'physical',
+      weightKg: undefined,
+      digitalFile: null,
       title: '',
       titleKa: '',
       customSlug: '',
@@ -2803,6 +2809,14 @@ export const AdminDashboard: React.FC = () => {
     setSocialHashtags(storedSocialTags);
 
     setProdForm({
+      type: (prod.type || prod.metadata?.type) === 'digital' ? 'digital' : 'physical',
+      weightKg:
+        typeof prod.weightKg === 'number' && prod.weightKg > 0
+          ? prod.weightKg
+          : typeof prod.metadata?.weightKg === 'number' && prod.metadata.weightKg > 0
+            ? prod.metadata.weightKg
+            : undefined,
+      digitalFile: (prod.digitalFile || prod.metadata?.digitalFile) || null,
       title: prod.title_en || prod.title,
       titleKa: prod.title_ka || prod.titleKa || '',
       customSlug: getStoredCustomSlug(prod),
@@ -2924,6 +2938,13 @@ export const AdminDashboard: React.FC = () => {
       const hasViralTags = Boolean(youtubeTags.trim() || socialHashtags.trim());
       const mergedMetadata: Record<string, any> = {
         ...(editingProduct?.metadata && typeof editingProduct.metadata === 'object' ? editingProduct.metadata : {}),
+        type: prodForm.type || 'physical',
+        ...(prodForm.type === 'physical' && typeof prodForm.weightKg === 'number' && prodForm.weightKg > 0
+          ? { weightKg: prodForm.weightKg }
+          : {}),
+        ...(prodForm.type === 'digital' && prodForm.digitalFile
+          ? { digitalFile: prodForm.digitalFile }
+          : {}),
         ...(prodForm.sourcePlatform || prodForm.productOrigin
           ? {
               sourcePlatform: prodForm.sourcePlatform || detectSourcePlatform({ badge: prodForm.badge, sourceUrl: prodForm.sourceUrl }),
@@ -2946,9 +2967,19 @@ export const AdminDashboard: React.FC = () => {
             }
           : {}),
       };
+      if (prodForm.type === 'physical') {
+        delete mergedMetadata.digitalFile;
+      }
 
       const productPayload: Product = {
         id: editingProduct ? editingProduct.id : generatedNewId,
+        type: prodForm.type || 'physical',
+        ...(prodForm.type === 'physical' && typeof prodForm.weightKg === 'number' && prodForm.weightKg > 0
+          ? { weightKg: prodForm.weightKg }
+          : {}),
+        ...(prodForm.type === 'digital' && prodForm.digitalFile
+          ? { digitalFile: prodForm.digitalFile }
+          : {}),
         title: prodForm.title || prodForm.titleKa || 'Product',
         titleKa: prodForm.titleKa,
         title_en: prodForm.title || prodForm.titleKa || 'Product',
@@ -7149,6 +7180,34 @@ export const AdminDashboard: React.FC = () => {
           const url = await uploadImageToR2(file, prodForm.title || 'variant');
           addToast(isKa ? 'ვარიანტის სურათი აიტვირთა!' : 'Variant image uploaded!', 'success');
           return url;
+        }}
+        onUploadDigitalZip={async (file, opts) => {
+          const formData = new FormData();
+          formData.append('file', file);
+          formData.append('productId', opts.productId);
+          formData.append('version', opts.version);
+          formData.append('maxDownloads', String(opts.maxDownloads));
+
+          const headers: Record<string, string> = {
+            'X-Requested-With': 'XMLHttpRequest',
+          };
+          if (adminSecretSlug) headers['X-Admin-Slug'] = adminSecretSlug;
+          const token =
+            user?.sessionToken ||
+            (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') : '');
+          if (token) headers['Authorization'] = `Bearer ${token}`;
+
+          const resp = await fetch('/api/admin/upload-digital', {
+            method: 'POST',
+            headers,
+            credentials: 'include',
+            body: formData,
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok || !data?.success || !data?.digitalFile) {
+            throw new Error(data?.error || `Upload failed (${resp.status})`);
+          }
+          return data.digitalFile;
         }}
         onNotify={(msg, type) => addToast(msg, type || 'info')}
       />

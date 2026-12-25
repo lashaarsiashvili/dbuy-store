@@ -7,7 +7,7 @@ import nodeCrypto from 'crypto';
 import { execSync } from 'child_process';
 import nodemailer from 'nodemailer';
 import dotenv from 'dotenv';
-import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { Redis } from '@upstash/redis';
 import { GoogleGenAI, Type } from '@google/genai';
 import { initialProducts, DB_VERSION } from './src/data/initialProducts';
@@ -80,7 +80,16 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(express.json({ limit: '50mb' }));
+app.use(
+  express.json({
+    limit: '50mb',
+    verify: (req: any, _res, buf) => {
+      if (req.originalUrl && String(req.originalUrl).includes('/api/webhooks/')) {
+        req.rawBody = buf.toString('utf8');
+      }
+    },
+  })
+);
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
 // CORS headers for all incoming API requests
@@ -141,6 +150,8 @@ const DB_FILE = path.join(DB_DIR, 'store_database.json');
 // Dedicated persistent uploads directory for product images
 const UPLOADS_DIR = path.join(DB_DIR, 'uploads');
 const PUBLIC_UPLOADS_DIR = path.join(process.cwd(), 'public', 'uploads');
+// Dedicated PRIVATE directory for digital .zip archives (never mounted on express.static)
+const PRIVATE_DIGITAL_DIR = path.join(DB_DIR, 'private_digital_files');
 const UPLOADS_MAP_FILE = path.join(process.cwd(), 'src', 'data', 'uploadedImagesBackup.json');
 const LEGACY_UPLOADS_MAP_FILE = path.join(DB_DIR, 'uploads_map.json');
 
@@ -151,8 +162,11 @@ try {
   if (!fs.existsSync(PUBLIC_UPLOADS_DIR)) {
     fs.mkdirSync(PUBLIC_UPLOADS_DIR, { recursive: true });
   }
+  if (!fs.existsSync(PRIVATE_DIGITAL_DIR)) {
+    fs.mkdirSync(PRIVATE_DIGITAL_DIR, { recursive: true });
+  }
 } catch (err) {
-  console.error('Error creating uploads directory:', err);
+  console.error('Error creating storage directories:', err);
 }
 
 function safeWriteFileSync(filePath: string, content: string): void {
@@ -237,6 +251,11 @@ function saveUploadsMap(): void {
 
 // Serve uploaded product photos directly with CORS headers for Canvas and Motion Engine
 app.use('/uploads', (req, res, next) => {
+  // Never serve .zip archives publicly through /uploads
+  if (req.path.toLowerCase().endsWith('.zip')) {
+    res.status(403).json({ success: false, error: 'Direct public ZIP downloads are forbidden.' });
+    return;
+  }
   res.header('Access-Control-Allow-Origin', '*');
   res.header('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
   res.header('Access-Control-Allow-Headers', '*');
@@ -253,6 +272,9 @@ app.use('/uploads', express.static(PUBLIC_UPLOADS_DIR));
 // Fallback for /uploads/:filename to restore from memory/map or disk
 app.get('/uploads/:filename', (req, res) => {
   const { filename } = req.params;
+  if (filename.toLowerCase().endsWith('.zip')) {
+    return res.status(403).json({ success: false, error: 'Direct public ZIP downloads are forbidden.' });
+  }
   const filePath = path.join(UPLOADS_DIR, filename);
   const publicFilePath = path.join(PUBLIC_UPLOADS_DIR, filename);
 
@@ -331,6 +353,7 @@ interface StoreDatabase {
   products: any[];
   registeredUsers: Record<string, any>;
   orders: any[];
+  entitlements?: any[];
   theme: any;
   billboards: any[];
   billboardIntervalSeconds: number;
@@ -347,11 +370,29 @@ interface StoreDatabase {
   lastUpdated: string;
 }
 
+function stripPrivateStoragePathFromProduct(prod: any, includePrivatePath = false): any {
+  if (!prod || typeof prod !== 'object') return prod;
+  const clone: any = { ...prod };
+  clone.type = String(clone.type || clone.metadata?.type || 'physical').toLowerCase() === 'digital' ? 'digital' : 'physical';
+  if (!includePrivatePath) {
+    if (clone.digitalFile && typeof clone.digitalFile === 'object') {
+      const { storagePath: _hidden, ...pubFile } = clone.digitalFile;
+      clone.digitalFile = pubFile;
+    }
+    if (clone.metadata && typeof clone.metadata === 'object' && clone.metadata.digitalFile) {
+      const { storagePath: _hidden, ...pubFile } = clone.metadata.digitalFile;
+      clone.metadata = { ...clone.metadata, digitalFile: pubFile };
+    }
+  }
+  return clone;
+}
+
 function syncCatalogToInitialProducts(products: any[]): void {
   try {
     const productsFilePath = path.join(process.cwd(), 'src', 'data', 'initialProducts.ts');
     if (Array.isArray(products)) {
-      const fileContent = `import { Product } from '../types';\n\nexport const DB_VERSION = "2026_v2_clean";\n\nexport const initialProducts: Product[] = ${JSON.stringify(products, null, 2)};\n`;
+      const publicOnlyProducts = products.map((p) => stripPrivateStoragePathFromProduct(p, false));
+      const fileContent = `import { Product } from '../types';\n\nexport const DB_VERSION = "2026_v2_clean";\n\nexport const initialProducts: Product[] = ${JSON.stringify(publicOnlyProducts, null, 2)};\n`;
       fs.writeFileSync(productsFilePath, fileContent, 'utf-8');
       console.log(`[SOURCE-SYNC] Auto-persisted ${products.length} products to src/data/initialProducts.ts`);
     }
@@ -442,6 +483,7 @@ function initStoreDatabase(): StoreDatabase {
     products,
     registeredUsers: loadedDb?.registeredUsers || {},
     orders: Array.isArray(loadedDb?.orders) ? loadedDb.orders : [],
+    entitlements: Array.isArray(loadedDb?.entitlements) ? loadedDb.entitlements : [],
     theme: loadedDb?.theme || DEFAULT_THEME,
     billboards: Array.isArray(loadedDb?.billboards) && loadedDb.billboards.length > 0 ? loadedDb.billboards : initialBillboards,
     billboardIntervalSeconds: loadedDb?.billboardIntervalSeconds !== undefined ? loadedDb.billboardIntervalSeconds : 120,
@@ -5921,6 +5963,14 @@ const handleImageUploadRequest = async (req: express.Request, res: express.Respo
     }
 
     const mimeType = matches[1].toLowerCase();
+    const lowerFilename = String(filename || '').toLowerCase();
+    if (lowerFilename.endsWith('.zip') || mimeType === 'application/zip' || mimeType === 'application/x-zip-compressed' || mimeType === 'application/x-zip') {
+      res.status(400).json({
+        success: false,
+        error: 'ZIP files cannot be uploaded to public image storage. Use /api/admin/upload-digital instead.',
+      });
+      return;
+    }
     const base64Data = matches[2].trim().replace(/\s/g, '');
     const buffer = Buffer.from(base64Data, 'base64');
 
@@ -5995,6 +6045,898 @@ const handleImageUploadRequest = async (req: express.Request, res: express.Respo
 
 app.post('/api/upload', handleImageUploadRequest);
 app.post('/api/upload-image', handleImageUploadRequest);
+
+// ==========================================
+// DIGITAL PRODUCTS: PRIVATE UPLOAD, WEBHOOKS, ENTITLEMENTS & SIGNED DOWNLOADS
+// ==========================================
+const NODE_DIGITAL_MAX_BYTES = 200 * 1024 * 1024; // 200 MB
+const NODE_DEFAULT_MAX_DOWNLOADS = 5;
+const NODE_DEFAULT_DOWNLOAD_TTL_SECONDS = 120;
+const NODE_ALLOWED_ZIP_MIMES = new Set<string>([
+  'application/zip',
+  'application/x-zip-compressed',
+  'application/x-zip',
+  'multipart/x-zip',
+  'application/octet-stream',
+]);
+const NODE_DOWNLOAD_SIGNING_SECRET =
+  (process.env.DOWNLOAD_SIGNING_SECRET || '').trim() || nodeCrypto.randomBytes(32).toString('hex');
+
+const entitlementLocks = new Map<string, Promise<void>>();
+async function withEntitlementLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = entitlementLocks.get(key) || Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  entitlementLocks.set(key, prev.then(() => next));
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (entitlementLocks.get(key) === next) {
+      entitlementLocks.delete(key);
+    }
+  }
+}
+
+function sanitizeZipFileNameNode(raw: string): string {
+  const base = String(raw || 'download.zip')
+    .replace(/[/\\]/g, '_')
+    .replace(/[\r\n\t\0"]/g, '')
+    .trim();
+  const safe = base.replace(/[^a-zA-Z0-9._-]/g, '-').replace(/-+/g, '-').slice(0, 120);
+  if (!safe) return 'download.zip';
+  return safe.toLowerCase().endsWith('.zip') ? safe : `${safe}.zip`;
+}
+
+function isValidZipMagicBuffer(buf: Buffer): boolean {
+  if (!buf || buf.length < 4) return false;
+  return (
+    buf[0] === 0x50 &&
+    buf[1] === 0x4b &&
+    ((buf[2] === 0x03 && buf[3] === 0x04) ||
+      (buf[2] === 0x05 && buf[3] === 0x06) ||
+      (buf[2] === 0x07 && buf[3] === 0x08))
+  );
+}
+
+function isSafePrivateDigitalPath(storagePath: string): boolean {
+  if (!storagePath || typeof storagePath !== 'string') return false;
+  const trimmed = storagePath.trim();
+  if (!trimmed.startsWith('digital/')) return false;
+  if (trimmed.includes('..') || trimmed.includes('\\') || trimmed.includes('\0') || trimmed.includes('//')) {
+    return false;
+  }
+  return /^digital\/[a-zA-Z0-9._/-]+\.zip$/i.test(trimmed);
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  try {
+    return nodeCrypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
+  } catch {
+    return false;
+  }
+}
+
+function signNodeDownloadToken(payload: {
+  orderId: string;
+  productId: string;
+  entitlementId: string;
+  storagePath: string;
+  fileName: string;
+  exp: number;
+}): string {
+  const bodyB64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sigB64 = nodeCrypto
+    .createHmac('sha256', NODE_DOWNLOAD_SIGNING_SECRET)
+    .update(bodyB64)
+    .digest('base64url');
+  return `${bodyB64}.${sigB64}`;
+}
+
+function verifyNodeDownloadToken(token: string): {
+  orderId: string;
+  productId: string;
+  entitlementId: string;
+  storagePath: string;
+  fileName: string;
+  exp: number;
+} | null {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [bodyB64, sigB64] = parts;
+  const expectedSig = nodeCrypto
+    .createHmac('sha256', NODE_DOWNLOAD_SIGNING_SECRET)
+    .update(bodyB64)
+    .digest('base64url');
+  if (!timingSafeHexEqual(sigB64, expectedSig)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(bodyB64, 'base64url').toString('utf8'));
+    if (!parsed || typeof parsed.exp !== 'number' || Math.floor(Date.now() / 1000) > parsed.exp) return null;
+    if (!isSafePrivateDigitalPath(parsed.storagePath)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function createNodeR2Client() {
+  const accountId = (process.env.CLOUDFLARE_ACCOUNT_ID || '').trim();
+  const bucketName = (process.env.R2_PRIVATE_BUCKET_NAME || '').trim();
+  const accessKeyId = (process.env.R2_ACCESS_KEY_ID || '').trim();
+  const secretAccessKey = (process.env.R2_SECRET_ACCESS_KEY || '').trim();
+  if (!accountId || !bucketName || !accessKeyId || !secretAccessKey) return null;
+  return {
+    bucketName,
+    client: new S3Client({
+      region: 'auto',
+      endpoint: `https://${accountId}.r2.cloudflarestorage.com`,
+      credentials: { accessKeyId, secretAccessKey },
+    }),
+  };
+}
+
+function verifyNodeCaller(req: express.Request): { userId: string; email: string; role: 'admin' | 'customer'; isAdmin: boolean } | null {
+  const authHeader = (req.headers.authorization as string | undefined) || '';
+  const bearerToken = authHeader.replace(/^Bearer\s+/i, '').trim() || extractExpressSessionCookie(req);
+
+  if (bearerToken) {
+    const sess = storeDb.userSessions?.[bearerToken];
+    if (sess && (!sess.expiresAt || new Date(sess.expiresAt).getTime() > Date.now())) {
+      const u = storeDb.users?.[sess.userId];
+      const email = String(u?.email || sess.email || '').trim().toLowerCase();
+      const isAdmin = String(u?.role || '').toLowerCase() === 'admin' || email === 'lashaarsiashvili@gmail.com';
+      if (email) {
+        return { userId: String(u?.id || sess.userId || email), email, role: isAdmin ? 'admin' : 'customer', isAdmin };
+      }
+    }
+    for (const u of Object.values(storeDb.users || {})) {
+      if (u && u.sessionToken === bearerToken && u.email) {
+        const email = String(u.email).trim().toLowerCase();
+        const isAdmin = String(u.role || '').toLowerCase() === 'admin' || email === 'lashaarsiashvili@gmail.com';
+        return { userId: String(u.id || email), email, role: isAdmin ? 'admin' : 'customer', isAdmin };
+      }
+    }
+    for (const u of Object.values(storeDb.registeredUsers || {})) {
+      if (u && u.sessionToken === bearerToken && u.email) {
+        const email = String(u.email).trim().toLowerCase();
+        const isAdmin = String(u.role || '').toLowerCase() === 'admin' || email === 'lashaarsiashvili@gmail.com';
+        return { userId: String(u.id || email), email, role: isAdmin ? 'admin' : 'customer', isAdmin };
+      }
+    }
+  }
+
+  if (verifyExpressAdmin(req)) {
+    return {
+      userId: 'lashaarsiashvili@gmail.com',
+      email: 'lashaarsiashvili@gmail.com',
+      role: 'admin',
+      isAdmin: true,
+    };
+  }
+  return null;
+}
+
+function sanitizeNodeEntitlement(ent: any) {
+  if (!ent) return null;
+  const maxDownloads = Math.max(1, Number(ent.maxDownloads) || NODE_DEFAULT_MAX_DOWNLOADS);
+  const downloadsUsed = Math.max(0, Number(ent.downloadsUsed) || 0);
+  return {
+    id: String(ent.id),
+    orderId: String(ent.orderId),
+    userId: ent.userId || undefined,
+    buyerEmail: String(ent.buyerEmail || ''),
+    productId: String(ent.productId),
+    productTitle: String(ent.productTitle || ''),
+    fileName: String(ent.fileName || 'download.zip'),
+    sizeBytes: Math.max(0, Number(ent.sizeBytes) || 0),
+    mimeType: String(ent.mimeType || 'application/zip'),
+    version: String(ent.version || '1.0'),
+    maxDownloads,
+    downloadsUsed,
+    remainingDownloads: Math.max(0, maxDownloads - downloadsUsed),
+    expiresAt: ent.expiresAt || null,
+    active: ent.active !== false,
+    createdAt: ent.createdAt || undefined,
+    updatedAt: ent.updatedAt || new Date().toISOString(),
+  };
+}
+
+function grantServerEntitlementsForPaidOrder(order: any): any[] {
+  if (!order || !order.id) return [];
+  if (!Array.isArray(storeDb.entitlements)) storeDb.entitlements = [];
+
+  const orderId = String(order.id);
+  const buyerEmail = String(order.email || '').trim().toLowerCase();
+  const userId = String(order.userId || buyerEmail).trim();
+  const items = Array.isArray(order.items) ? order.items : [];
+  const defaultMax = Math.max(1, Number(process.env.DIGITAL_DOWNLOAD_DEFAULT_MAX || NODE_DEFAULT_MAX_DOWNLOADS) || NODE_DEFAULT_MAX_DOWNLOADS);
+  const nowIso = new Date().toISOString();
+  const granted: any[] = [];
+
+  for (const item of items) {
+    const productId = String(item?.productId || '').trim();
+    if (!productId) continue;
+    const prod = (storeDb.products || []).find((p: any) => String(p?.id) === productId);
+    const serverType = String(prod?.type || prod?.metadata?.type || item?.type || 'physical').toLowerCase();
+    if (serverType !== 'digital') continue;
+    const df = prod?.digitalFile || prod?.metadata?.digitalFile;
+    if (!df?.storagePath || !isSafePrivateDigitalPath(df.storagePath)) {
+      console.warn(`[entitlements] Skipping digital item ${productId} in order ${orderId}: missing private storagePath`);
+      continue;
+    }
+
+    const existingIdx = storeDb.entitlements.findIndex(
+      (e: any) => String(e.orderId) === orderId && String(e.productId) === productId
+    );
+    if (existingIdx >= 0) {
+      storeDb.entitlements[existingIdx] = {
+        ...storeDb.entitlements[existingIdx],
+        active: true,
+        storagePath: String(df.storagePath),
+        fileName: sanitizeZipFileNameNode(df.fileName || 'download.zip'),
+        sizeBytes: Math.max(0, Number(df.sizeBytes) || 0),
+        version: String(df.version || '1.0'),
+        updatedAt: nowIso,
+      };
+      granted.push(sanitizeNodeEntitlement(storeDb.entitlements[existingIdx]));
+    } else {
+      const record = {
+        id: `ent_${orderId}_${productId}`,
+        orderId,
+        userId,
+        buyerEmail,
+        productId,
+        productTitle: String(item?.title || prod?.title || prod?.name || 'Digital Product'),
+        storagePath: String(df.storagePath),
+        fileName: sanitizeZipFileNameNode(df.fileName || 'download.zip'),
+        sizeBytes: Math.max(0, Number(df.sizeBytes) || 0),
+        mimeType: String(df.mimeType || 'application/zip'),
+        version: String(df.version || '1.0'),
+        maxDownloads: Math.max(1, Number(df.maxDownloads) || defaultMax),
+        downloadsUsed: 0,
+        expiresAt: null,
+        active: true,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      storeDb.entitlements.push(record);
+      granted.push(sanitizeNodeEntitlement(record));
+    }
+  }
+
+  if (granted.length > 0) {
+    storeDb.lastUpdated = nowIso;
+    saveStoreDatabase();
+  }
+  return granted;
+}
+
+function parseMultipartSingleZip(req: express.Request): Promise<{
+  fields: Record<string, string>;
+  file?: { fileName: string; mimeType: string; buffer: Buffer };
+}> {
+  return new Promise((resolve, reject) => {
+    const contentType = String(req.headers['content-type'] || '');
+    const boundaryMatch = contentType.match(/boundary=(?:"([^"]+)"|([^;]+))/i);
+    if (!boundaryMatch) {
+      return reject(new Error('Missing multipart boundary'));
+    }
+    const boundary = `--${(boundaryMatch[1] || boundaryMatch[2]).trim()}`;
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+
+    req.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > NODE_DIGITAL_MAX_BYTES + 1024 * 1024) {
+        req.destroy();
+        reject(new Error('Upload exceeds maximum allowed size of 200 MB.'));
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('error', reject);
+    req.on('end', () => {
+      try {
+        const body = Buffer.concat(chunks);
+        const boundaryBuf = Buffer.from(boundary);
+        const fields: Record<string, string> = {};
+        let file: { fileName: string; mimeType: string; buffer: Buffer } | undefined;
+
+        let start = body.indexOf(boundaryBuf);
+        while (start !== -1) {
+          start += boundaryBuf.length;
+          if (body.subarray(start, start + 2).toString() === '--') break;
+          if (body.subarray(start, start + 2).toString() === '\r\n') start += 2;
+          const nextBoundary = body.indexOf(boundaryBuf, start);
+          if (nextBoundary === -1) break;
+          const headerEnd = body.indexOf('\r\n\r\n', start);
+          if (headerEnd === -1 || headerEnd > nextBoundary) {
+            start = nextBoundary;
+            continue;
+          }
+          const headerText = body.subarray(start, headerEnd).toString('utf8');
+          const contentEnd = body[nextBoundary - 2] === 13 && body[nextBoundary - 1] === 10 ? nextBoundary - 2 : nextBoundary;
+          const contentBuf = body.subarray(headerEnd + 4, contentEnd);
+          const nameMatch = headerText.match(/name="([^"]+)"/i);
+          const filenameMatch = headerText.match(/filename="([^"]*)"/i);
+          const mimeMatch = headerText.match(/Content-Type:\s*([^\r\n]+)/i);
+
+          if (filenameMatch && filenameMatch[1]) {
+            if (!file) {
+              file = {
+                fileName: filenameMatch[1],
+                mimeType: (mimeMatch ? mimeMatch[1] : 'application/zip').trim().toLowerCase(),
+                buffer: Buffer.from(contentBuf),
+              };
+            }
+          } else if (nameMatch && nameMatch[1]) {
+            fields[nameMatch[1]] = contentBuf.toString('utf8').trim();
+          }
+          start = nextBoundary;
+        }
+        resolve({ fields, file });
+      } catch (err) {
+        reject(err);
+      }
+    });
+  });
+}
+
+// Admin-only private .zip upload (middleware at top already checks verifyExpressAdmin for /api/admin/*)
+app.post('/api/admin/upload-digital', async (req, res) => {
+  try {
+    const contentType = String(req.headers['content-type'] || '');
+    if (!contentType.includes('multipart/form-data')) {
+      res.status(400).json({ success: false, error: 'Use multipart/form-data to upload a .zip file.' });
+      return;
+    }
+    const { fields, file } = await parseMultipartSingleZip(req);
+    if (!file || !file.buffer || file.buffer.length === 0) {
+      res.status(400).json({ success: false, error: 'ZIP file is required.' });
+      return;
+    }
+    if (!file.fileName.toLowerCase().endsWith('.zip')) {
+      res.status(400).json({ success: false, error: 'Only .zip files are allowed for digital products.' });
+      return;
+    }
+    if (file.mimeType && !NODE_ALLOWED_ZIP_MIMES.has(file.mimeType)) {
+      res.status(400).json({ success: false, error: `Unsupported MIME type (${file.mimeType}). Upload a valid .zip archive.` });
+      return;
+    }
+    if (file.buffer.length > NODE_DIGITAL_MAX_BYTES) {
+      res.status(413).json({ success: false, error: 'ZIP file exceeds maximum allowed size of 200 MB.' });
+      return;
+    }
+    if (!isValidZipMagicBuffer(file.buffer)) {
+      res.status(400).json({ success: false, error: 'Invalid ZIP archive header (failed PKZIP validation).' });
+      return;
+    }
+
+    const rawProductId = String(fields.productId || 'unassigned').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'unassigned';
+    const safeFileName = sanitizeZipFileNameNode(file.fileName);
+    const version = String(fields.version || '1.0').trim().slice(0, 32) || '1.0';
+    const maxDownloads = Math.max(1, Math.min(100, Math.round(Number(fields.maxDownloads) || NODE_DEFAULT_MAX_DOWNLOADS)));
+    const uniqueName = `${Date.now()}-${nodeCrypto.randomBytes(4).toString('hex')}-${safeFileName}`;
+    const storagePath = `digital/${rawProductId}/${uniqueName}`;
+
+    // Prefer private R2 bucket if configured; otherwise save strictly in PRIVATE_DIGITAL_DIR (never public/)
+    const r2Private = createNodeR2Client();
+    if (r2Private) {
+      await r2Private.client.send(
+        new PutObjectCommand({
+          Bucket: r2Private.bucketName,
+          Key: storagePath,
+          Body: file.buffer,
+          ContentType: 'application/zip',
+          ContentDisposition: `attachment; filename="${safeFileName}"`,
+          CacheControl: 'private, no-store, max-age=0',
+        })
+      );
+    } else {
+      const targetPath = path.resolve(PRIVATE_DIGITAL_DIR, storagePath);
+      const safeRoot = path.resolve(PRIVATE_DIGITAL_DIR) + path.sep;
+      if (!targetPath.startsWith(safeRoot)) {
+        res.status(400).json({ success: false, error: 'Invalid storage path.' });
+        return;
+      }
+      fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+      fs.writeFileSync(targetPath, file.buffer);
+    }
+
+    res.status(201).json({
+      success: true,
+      digitalFile: {
+        storagePath,
+        fileName: safeFileName,
+        sizeBytes: file.buffer.length,
+        mimeType: 'application/zip',
+        version,
+        maxDownloads,
+      },
+    });
+  } catch (err: any) {
+    console.error('[POST /api/admin/upload-digital] Error:', err);
+    res.status(500).json({ success: false, error: err?.message || 'Digital upload failed' });
+  }
+});
+
+// Create order server-side starting as 'pending' (never trusts client 'paid' status or storagePath)
+app.post('/api/orders/create', (req, res) => {
+  try {
+    const body = req.body || {};
+    const caller = verifyNodeCaller(req);
+    const email = String(caller?.email || body.email || '').trim().toLowerCase();
+    const customerName = String(body.customerName || body.name || '').trim();
+    const rawItems = Array.isArray(body.items) ? body.items : [];
+
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ success: false, error: 'Valid buyer email is required.' });
+      return;
+    }
+    if (rawItems.length === 0) {
+      res.status(400).json({ success: false, error: 'Order must contain at least one item.' });
+      return;
+    }
+
+    const snapshotItems: any[] = [];
+    for (const raw of rawItems) {
+      const productId = String(raw?.productId || raw?.product_id || raw?.id || '').trim();
+      if (!productId) continue;
+      const quantity = Math.max(1, Math.min(99, Math.round(Number(raw?.quantity) || 1)));
+      const serverProd = (storeDb.products || []).find((p: any) => String(p?.id) === productId);
+      const serverType = String(serverProd?.type || serverProd?.metadata?.type || raw?.type || 'physical').toLowerCase();
+      const itemType: 'physical' | 'digital' = serverType === 'digital' ? 'digital' : 'physical';
+      const unitPrice = serverProd ? Math.max(0, Number(serverProd.price ?? raw?.price ?? 0)) : Math.max(0, Number(raw?.price ?? 0));
+      const df = serverProd?.digitalFile || serverProd?.metadata?.digitalFile || raw?.digitalMeta;
+      const safeDigitalMeta =
+        itemType === 'digital' && df
+          ? {
+              fileName: sanitizeZipFileNameNode(df.fileName || 'download.zip'),
+              sizeBytes: Math.max(0, Number(df.sizeBytes) || 0),
+              version: String(df.version || '1.0'),
+              maxDownloads: Math.max(1, Number(df.maxDownloads) || NODE_DEFAULT_MAX_DOWNLOADS),
+            }
+          : undefined;
+
+      snapshotItems.push({
+        productId,
+        title: String(serverProd?.title || serverProd?.name || raw?.title || 'Product'),
+        price: unitPrice,
+        quantity,
+        image: String(raw?.image || serverProd?.image || ''),
+        type: itemType,
+        ...(safeDigitalMeta ? { digitalMeta: safeDigitalMeta } : {}),
+        ...(raw?.selectedColor ? { selectedColor: String(raw.selectedColor) } : {}),
+        ...(raw?.selectedSize ? { selectedSize: String(raw.selectedSize) } : {}),
+      });
+    }
+
+    if (snapshotItems.length === 0) {
+      res.status(400).json({ success: false, error: 'No valid products found in order.' });
+      return;
+    }
+
+    const hasDigitalItems = snapshotItems.some((it) => it.type === 'digital');
+    const isDigitalOnly = snapshotItems.every((it) => it.type === 'digital');
+
+    const address = String(body.address || '').trim();
+    const city = String(body.city || '').trim();
+    const zip = String(body.zip || '').trim();
+    const country = String(body.country || '').trim();
+
+    if (!isDigitalOnly && (!address || !city || !country)) {
+      res.status(400).json({
+        success: false,
+        error: 'Shipping address, city, and country are required for physical items.',
+      });
+      return;
+    }
+
+    const subtotal = snapshotItems.reduce((s, it) => s + it.price * it.quantity, 0);
+    const discount = Math.max(0, Math.min(subtotal, Number(body.discount) || 0));
+    const shipping = isDigitalOnly ? 0 : Math.max(0, Number(body.shipping) || 0);
+    const tax = Math.max(0, Number(body.tax) || 0);
+    const total = Math.max(0, Math.round((subtotal - discount + shipping + tax) * 100) / 100);
+
+    const nowIso = new Date().toISOString();
+    const orderId =
+      typeof body.id === 'string' && /^ORD-[A-Za-z0-9_-]{3,40}$/.test(body.id.trim())
+        ? body.id.trim()
+        : `ORD-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
+
+    const orderRecord: any = {
+      id: orderId,
+      userId: caller?.userId || undefined,
+      date: nowIso.split('T')[0],
+      createdAt: nowIso,
+      customerName: customerName || email.split('@')[0] || 'Customer',
+      email,
+      address: isDigitalOnly ? '' : address,
+      city: isDigitalOnly ? '' : city,
+      zip: isDigitalOnly ? '' : zip,
+      country: isDigitalOnly ? '' : country,
+      items: snapshotItems,
+      isDigitalOnly,
+      hasDigitalItems,
+      subtotal: Math.round(subtotal * 100) / 100,
+      discount: Math.round(discount * 100) / 100,
+      tax: Math.round(tax * 100) / 100,
+      shipping: Math.round(shipping * 100) / 100,
+      total,
+      currency: String(body.currency || 'USD').toUpperCase(),
+      status: 'pending',
+      fulfillmentStatus: 'pending',
+      paymentStatus: 'pending',
+      paymentMethod: String(body.paymentMethod || 'paypal'),
+      ...(body.paypalTransactionId ? { paypalTransactionId: String(body.paypalTransactionId) } : {}),
+      ...(body.applePayTransactionId ? { applePayTransactionId: String(body.applePayTransactionId) } : {}),
+      ...(body.googlePayTransactionId ? { googlePayTransactionId: String(body.googlePayTransactionId) } : {}),
+    };
+
+    const existingIdx = (storeDb.orders || []).findIndex((o: any) => String(o.id) === orderId);
+    if (existingIdx >= 0) {
+      storeDb.orders[existingIdx] = { ...storeDb.orders[existingIdx], ...orderRecord, status: storeDb.orders[existingIdx].paymentStatus === 'paid' ? 'paid' : 'pending' };
+    } else {
+      storeDb.orders.unshift(orderRecord);
+    }
+    storeDb.lastUpdated = nowIso;
+    saveStoreDatabase();
+
+    res.status(201).json({ success: true, order: orderRecord });
+  } catch (err: any) {
+    console.error('[POST /api/orders/create] Error:', err);
+    res.status(500).json({ success: false, error: err?.message || 'Failed to create order' });
+  }
+});
+
+// Fail-closed Payment Webhook endpoint (HMAC-SHA256 or PayPal signature verification)
+app.post('/api/webhooks/payment', async (req: any, res) => {
+  try {
+    const rawBody = typeof req.rawBody === 'string' ? req.rawBody : JSON.stringify(req.body || {});
+    const parsedBody = req.body || {};
+
+    let verified = false;
+    const webhookSecret = (process.env.PAYMENT_WEBHOOK_SECRET || '').trim();
+    const sigHeader = String(req.headers['x-webhook-signature'] || req.headers['x-hub-signature-256'] || '').trim();
+
+    if (webhookSecret && sigHeader) {
+      const cleanSig = sigHeader.replace(/^sha256=/i, '').trim().toLowerCase();
+      const expectedHex = nodeCrypto.createHmac('sha256', webhookSecret).update(rawBody).digest('hex').toLowerCase();
+      if (timingSafeHexEqual(cleanSig, expectedHex)) {
+        verified = true;
+      }
+    }
+
+    const paypalWebhookId = (process.env.PAYPAL_WEBHOOK_ID || '').trim();
+    if (!verified && paypalWebhookId && PAYPAL_CLIENT_ID && PAYPAL_CLIENT_SECRET) {
+      const transmissionId = String(req.headers['paypal-transmission-id'] || '');
+      const transmissionTime = String(req.headers['paypal-transmission-time'] || '');
+      const transmissionSig = String(req.headers['paypal-transmission-sig'] || '');
+      const certUrl = String(req.headers['paypal-cert-url'] || '');
+      const authAlgo = String(req.headers['paypal-auth-algo'] || '');
+      if (transmissionId && transmissionTime && transmissionSig && certUrl && authAlgo) {
+        const accessToken = await generatePayPalOAuthToken();
+        const verifyResp = await fetch(`${PAYPAL_BASE_URL}/v1/notifications/verify-webhook-signature`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            auth_algo: authAlgo,
+            cert_url: certUrl,
+            transmission_id: transmissionId,
+            transmission_sig: transmissionSig,
+            transmission_time: transmissionTime,
+            webhook_id: paypalWebhookId,
+            webhook_event: parsedBody,
+          }),
+        });
+        const verifyData: any = await verifyResp.json().catch(() => ({}));
+        if (verifyResp.ok && verifyData?.verification_status === 'SUCCESS') {
+          verified = true;
+        }
+      }
+    }
+
+    if (!verified) {
+      res.status(401).json({
+        success: false,
+        error: 'Webhook signature verification failed. Configure PAYMENT_WEBHOOK_SECRET or PAYPAL_WEBHOOK_ID.',
+      });
+      return;
+    }
+
+    const eventType = String(parsedBody.event_type || parsedBody.eventType || parsedBody.type || '').toUpperCase();
+    const rawStatus = String(parsedBody.status || parsedBody.paymentStatus || parsedBody?.resource?.status || '').toLowerCase();
+    const isPaid =
+      rawStatus === 'paid' ||
+      rawStatus === 'completed' ||
+      eventType === 'PAYMENT.CAPTURE.COMPLETED' ||
+      eventType === 'CHECKOUT.ORDER.COMPLETED';
+
+    if (!isPaid) {
+      res.json({ success: true, ignored: true, reason: 'Event does not indicate completed payment' });
+      return;
+    }
+
+    const orderId = String(
+      parsedBody.orderId ||
+        parsedBody?.resource?.custom_id ||
+        parsedBody?.resource?.invoice_id ||
+        parsedBody?.resource?.supplementary_data?.related_ids?.order_id ||
+        ''
+    ).trim();
+
+    if (!orderId) {
+      res.status(400).json({ success: false, error: 'Missing orderId in webhook payload' });
+      return;
+    }
+
+    const idx = (storeDb.orders || []).findIndex(
+      (o: any) => String(o.id) === orderId || (o.paypalTransactionId && String(o.paypalTransactionId) === orderId)
+    );
+    if (idx < 0) {
+      res.status(404).json({ success: false, error: `Order ${orderId} not found` });
+      return;
+    }
+
+    const paidAt = new Date().toISOString();
+    storeDb.orders[idx] = {
+      ...storeDb.orders[idx],
+      status: 'paid',
+      fulfillmentStatus: 'paid',
+      paymentStatus: 'paid',
+      paidAt,
+    };
+    storeDb.lastUpdated = paidAt;
+    saveStoreDatabase();
+
+    const entitlements = grantServerEntitlementsForPaidOrder(storeDb.orders[idx]);
+    res.json({ success: true, orderId: storeDb.orders[idx].id, status: 'paid', entitlements });
+  } catch (err: any) {
+    console.error('[POST /api/webhooks/payment] Error:', err);
+    res.status(500).json({ success: false, error: err?.message || 'Webhook processing failed' });
+  }
+});
+
+// Admin-only mark order paid (middleware already checks verifyExpressAdmin on /api/admin/*)
+app.post('/api/admin/orders/:orderId/mark-paid', (req, res) => {
+  try {
+    const orderId = String(req.params.orderId || '').trim();
+    const idx = (storeDb.orders || []).findIndex((o: any) => String(o.id) === orderId);
+    if (idx < 0) {
+      res.status(404).json({ success: false, error: 'Order not found' });
+      return;
+    }
+    const paidAt = new Date().toISOString();
+    storeDb.orders[idx] = {
+      ...storeDb.orders[idx],
+      status: 'paid',
+      fulfillmentStatus: 'paid',
+      paymentStatus: 'paid',
+      paidAt,
+    };
+    storeDb.lastUpdated = paidAt;
+    saveStoreDatabase();
+
+    const entitlements = grantServerEntitlementsForPaidOrder(storeDb.orders[idx]);
+    res.json({ success: true, orderId, status: 'paid', paymentStatus: 'paid', paidAt, entitlements });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to mark order paid' });
+  }
+});
+
+// Authenticated buyer orders + sanitized entitlements
+app.get('/api/entitlements', (req, res) => {
+  const caller = verifyNodeCaller(req);
+  if (!caller) {
+    res.status(401).json({ success: false, error: 'Authentication required' });
+    return;
+  }
+  const includeAll = caller.isAdmin && req.query.scope === 'all';
+  const emailLower = caller.email.toLowerCase();
+
+  const orders = (storeDb.orders || []).filter((o: any) => {
+    if (includeAll) return true;
+    const ownerEmail = String(o?.email || '').trim().toLowerCase();
+    const ownerId = String(o?.userId || '').trim();
+    return ownerEmail === emailLower || (ownerId && ownerId === caller.userId);
+  });
+
+  const entitlements = (storeDb.entitlements || [])
+    .filter((e: any) => {
+      if (includeAll) return true;
+      const buyerEmail = String(e?.buyerEmail || '').trim().toLowerCase();
+      const userId = String(e?.userId || '').trim();
+      return buyerEmail === emailLower || (userId && userId === caller.userId);
+    })
+    .map(sanitizeNodeEntitlement)
+    .filter(Boolean);
+
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+  res.json({ success: true, orders, entitlements });
+});
+
+// Signed streaming endpoint (MUST be registered before /:orderId/:productId)
+app.get('/api/downloads/stream', async (req, res) => {
+  try {
+    const token = String(req.query.token || '').trim();
+    const payload = verifyNodeDownloadToken(token);
+    if (!payload) {
+      res.status(403).json({ success: false, error: 'Invalid or expired download link.' });
+      return;
+    }
+    const safeFile = sanitizeZipFileNameNode(payload.fileName);
+
+    const r2Private = createNodeR2Client();
+    if (r2Private) {
+      const obj = await r2Private.client.send(
+        new GetObjectCommand({ Bucket: r2Private.bucketName, Key: payload.storagePath })
+      );
+      if (!obj.Body) {
+        res.status(404).json({ success: false, error: 'Digital archive not found in private storage.' });
+        return;
+      }
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${safeFile}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+      const stream: any = obj.Body;
+      if (typeof stream.pipe === 'function') {
+        stream.pipe(res);
+      } else {
+        const bytes = await obj.Body.transformToByteArray();
+        res.end(Buffer.from(bytes));
+      }
+      return;
+    }
+
+    const resolvedPath = path.resolve(PRIVATE_DIGITAL_DIR, payload.storagePath);
+    const safeRoot = path.resolve(PRIVATE_DIGITAL_DIR) + path.sep;
+    if (!resolvedPath.startsWith(safeRoot) || !fs.existsSync(resolvedPath)) {
+      res.status(404).json({ success: false, error: 'Digital archive not found.' });
+      return;
+    }
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeFile}"`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    fs.createReadStream(resolvedPath).pipe(res);
+  } catch (err: any) {
+    console.error('[GET /api/downloads/stream] Error:', err);
+    res.status(500).json({ success: false, error: 'Failed to stream digital file.' });
+  }
+});
+
+// Secure download authorization & quota decrement endpoint
+app.get('/api/downloads/:orderId/:productId', async (req, res) => {
+  try {
+    const caller = verifyNodeCaller(req);
+    if (!caller) {
+      res.status(401).json({ success: false, error: 'Please sign in to download your digital purchases.' });
+      return;
+    }
+
+    const orderId = String(req.params.orderId || '').trim();
+    const productId = String(req.params.productId || '').trim();
+    const order = (storeDb.orders || []).find((o: any) => String(o.id) === orderId);
+    if (!order) {
+      res.status(404).json({ success: false, error: 'Order not found.' });
+      return;
+    }
+
+    const ownerEmail = String(order.email || '').trim().toLowerCase();
+    const ownerId = String(order.userId || '').trim();
+    const isOwner = ownerEmail === caller.email.toLowerCase() || (ownerId && ownerId === caller.userId);
+    if (!isOwner && !caller.isAdmin) {
+      res.status(403).json({ success: false, error: 'Forbidden: you do not own this order.' });
+      return;
+    }
+
+    const isPaid =
+      String(order.paymentStatus || '').toLowerCase() === 'paid' ||
+      String(order.status || '').toLowerCase() === 'paid';
+    if (!isPaid) {
+      res.status(403).json({
+        success: false,
+        error: 'Payment has not been verified by the server yet. Downloads unlock once payment is confirmed.',
+      });
+      return;
+    }
+
+    const orderItem = (Array.isArray(order.items) ? order.items : []).find(
+      (it: any) => String(it.productId) === productId
+    );
+    if (!orderItem) {
+      res.status(404).json({ success: false, error: 'Product not found in this order.' });
+      return;
+    }
+    if (String(orderItem.type || 'physical').toLowerCase() !== 'digital') {
+      res.status(400).json({ success: false, error: 'This item is not a digital download.' });
+      return;
+    }
+
+    const lockKey = `${orderId}:${productId}`;
+    const result = await withEntitlementLock(lockKey, async () => {
+      if (!Array.isArray(storeDb.entitlements)) storeDb.entitlements = [];
+      let ent = storeDb.entitlements.find(
+        (e: any) => String(e.orderId) === orderId && String(e.productId) === productId
+      );
+      if (!ent) {
+        grantServerEntitlementsForPaidOrder(order);
+        ent = storeDb.entitlements.find(
+          (e: any) => String(e.orderId) === orderId && String(e.productId) === productId
+        );
+      }
+      if (!ent || !ent.active) {
+        return { errorStatus: 404, error: 'Download entitlement not found or inactive.' };
+      }
+      if (ent.expiresAt && new Date(ent.expiresAt).getTime() <= Date.now()) {
+        return { errorStatus: 403, error: 'This download link entitlement has expired.' };
+      }
+      const maxDownloads = Math.max(1, Number(ent.maxDownloads) || NODE_DEFAULT_MAX_DOWNLOADS);
+      const used = Math.max(0, Number(ent.downloadsUsed) || 0);
+      if (used >= maxDownloads) {
+        return {
+          errorStatus: 403,
+          error: `Download limit reached (${used}/${maxDownloads}). Contact support for assistance.`,
+        };
+      }
+      if (!isSafePrivateDigitalPath(ent.storagePath)) {
+        return { errorStatus: 500, error: 'Invalid private archive reference.' };
+      }
+
+      ent.downloadsUsed = used + 1;
+      ent.updatedAt = new Date().toISOString();
+      storeDb.lastUpdated = ent.updatedAt;
+      saveStoreDatabase();
+
+      const ttlSeconds = Math.max(
+        30,
+        Math.min(600, Number(process.env.DIGITAL_DOWNLOAD_TTL_SECONDS || NODE_DEFAULT_DOWNLOAD_TTL_SECONDS) || NODE_DEFAULT_DOWNLOAD_TTL_SECONDS)
+      );
+      const token = signNodeDownloadToken({
+        orderId,
+        productId,
+        entitlementId: ent.id,
+        storagePath: ent.storagePath,
+        fileName: sanitizeZipFileNameNode(ent.fileName),
+        exp: Math.floor(Date.now() / 1000) + ttlSeconds,
+      });
+
+      const protocol = (req.headers['x-forwarded-proto'] as string) || req.protocol || 'http';
+      const host = (req.headers['x-forwarded-host'] as string) || req.get('host') || 'localhost:3000';
+      const downloadUrl = `${protocol}://${host}/api/downloads/stream?token=${encodeURIComponent(token)}`;
+
+      return {
+        downloadUrl,
+        expiresInSeconds: ttlSeconds,
+        expiresAt: new Date(Date.now() + ttlSeconds * 1000).toISOString(),
+        fileName: sanitizeZipFileNameNode(ent.fileName),
+        sizeBytes: Math.max(0, Number(ent.sizeBytes) || 0),
+        version: String(ent.version || '1.0'),
+        downloadsUsed: ent.downloadsUsed,
+        maxDownloads,
+        remainingDownloads: Math.max(0, maxDownloads - ent.downloadsUsed),
+      };
+    });
+
+    if ('errorStatus' in result && result.errorStatus) {
+      res.status(result.errorStatus).json({ success: false, error: result.error });
+      return;
+    }
+
+    res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    console.error('[GET /api/downloads/:orderId/:productId] Error:', err);
+    res.status(500).json({ success: false, error: err?.message || 'Failed to generate download link' });
+  }
+});
 
 app.post('/api/store/restore-images', (req, res) => {
   try {
@@ -6600,6 +7542,7 @@ app.get('/api/products', (req, res) => {
       items = items.slice(offset, offset + limit);
     }
 
+    const isAdminCaller = verifyExpressAdmin(req);
     const mappedItems = items.map((item: any) => {
       const pid = String(item.id || '');
       const views = Math.max(
@@ -6608,8 +7551,9 @@ app.get('/api/products', (req, res) => {
         Number(item.viewCount || 0),
         Number(serverAnalytics.productViews[pid] || 0)
       );
+      const safeItem = stripPrivateStoragePathFromProduct(item, isAdminCaller);
       return {
-        ...item,
+        ...safeItem,
         views,
         view_count: views,
         viewCount: views,
@@ -8991,6 +9935,33 @@ app.post('/api/paypal/capture-order', async (req, res) => {
     }
 
     const result = await handleCapturePayPalOrder(targetId);
+    // Server-verified PayPal capture: unlock digital entitlements only on real non-test COMPLETED status
+    if (
+      result?.success &&
+      result?.capture?.status === 'COMPLETED' &&
+      !result?.capture?.testMode
+    ) {
+      const localOrderId = String(req.body?.localOrderId || '').trim();
+      const idx = (storeDb.orders || []).findIndex(
+        (o: any) =>
+          (localOrderId && String(o.id) === localOrderId) ||
+          (o.paypalTransactionId && String(o.paypalTransactionId) === String(targetId))
+      );
+      if (idx >= 0) {
+        const paidAt = new Date().toISOString();
+        storeDb.orders[idx] = {
+          ...storeDb.orders[idx],
+          status: 'paid',
+          fulfillmentStatus: 'paid',
+          paymentStatus: 'paid',
+          paidAt,
+          paypalTransactionId: String(targetId),
+        };
+        storeDb.lastUpdated = paidAt;
+        saveStoreDatabase();
+        grantServerEntitlementsForPaidOrder(storeDb.orders[idx]);
+      }
+    }
     res.json(result);
   } catch (err: any) {
     res.status(500).json({ success: false, error: err.message || 'Failed to capture PayPal order' });

@@ -62,6 +62,37 @@ export interface ProductVariant {
   images?: string[];
 }
 
+export type ProductType = 'physical' | 'digital';
+
+export interface DigitalFileMetadata {
+  storagePath?: string; // Present ONLY in admin/server contexts — never exposed publicly
+  fileName: string;
+  sizeBytes: number;
+  mimeType: string;
+  maxDownloads: number;
+  version: string;
+}
+
+export interface DownloadEntitlement {
+  id: string;
+  orderId: string;
+  userId?: string;
+  buyerEmail: string;
+  productId: string;
+  productTitle?: string;
+  fileName: string;
+  sizeBytes?: number;
+  mimeType?: string;
+  version?: string;
+  maxDownloads: number;
+  downloadsUsed: number;
+  remainingDownloads?: number;
+  expiresAt?: string | null;
+  active: boolean;
+  createdAt?: string;
+  updatedAt: string;
+}
+
 export interface Product {
   id: string;
   name?: string;
@@ -72,6 +103,9 @@ export interface Product {
   customSlug?: string;
   category: Category;
   categorySlug?: string;
+  type?: ProductType; // Defaults to 'physical' for backward compatibility
+  digitalFile?: DigitalFileMetadata;
+  weightKg?: number;
   price: number;
   original_price?: number | null;
   origPrice?: number;
@@ -149,6 +183,14 @@ export interface CartItem {
 export interface OrderItem {
   productId: string;
   title: string;
+  type?: ProductType;
+  digitalMeta?: {
+    fileName?: string;
+    sizeBytes?: number;
+    mimeType?: string;
+    version?: string;
+    maxDownloads?: number;
+  };
   price: number;
   quantity: number;
   image: string;
@@ -156,8 +198,11 @@ export interface OrderItem {
   selectedSize?: string;
 }
 
+export type OrderPaymentStatus = 'pending' | 'paid' | 'failed' | 'refunded';
+
 export interface Order {
   id: string;
+  userId?: string;
   date: string;
   customerName: string;
   email: string;
@@ -166,20 +211,24 @@ export interface Order {
   zip: string;
   country: string;
   items: OrderItem[];
+  isDigitalOnly?: boolean;
+  hasDigitalItems?: boolean;
   subtotal: number;
   discount: number;
   tax: number;
   shipping: number;
   total: number;
   currency: Currency;
-  status: 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled';
-  fulfillmentStatus?: 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled';
+  status: 'pending' | 'paid' | 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled';
+  paymentStatus?: OrderPaymentStatus;
+  fulfillmentStatus?: 'pending' | 'paid' | 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled';
   trackingNumber: string;
   carrier?: string;
   trackingUrl?: string;
   trackingUpdatedAt?: string;
   lastNotifiedStatus?: string;
   trackingNotifiedAt?: string;
+  paidAt?: string;
   paymentMethod: 'card' | 'paypal' | 'applepay' | 'googlepay';
   paypalTransactionId?: string;
   applePayTransactionId?: string;

@@ -230,8 +230,54 @@ function parseAndFallbackProducts(products: any[]): any[] {
   });
 }
 
-async function loadFullProducts(db: D1Database, rawProducts: any[]): Promise<any[]> {
-  return parseAndFallbackProducts(rawProducts);
+function extractPublicDigitalFields(row: any, includePrivatePath = false) {
+  let meta: any = {};
+  if (row?.metadata) {
+    if (typeof row.metadata === 'string') {
+      try { meta = JSON.parse(row.metadata); } catch { meta = {}; }
+    } else if (typeof row.metadata === 'object') {
+      meta = row.metadata;
+    }
+  }
+  const rawType = String(row?.type ?? row?.product_type ?? row?.productType ?? meta?.type ?? 'physical')
+    .trim()
+    .toLowerCase();
+  const type: 'physical' | 'digital' = rawType === 'digital' ? 'digital' : 'physical';
+
+  let rawFile = row?.digitalFile ?? row?.digital_file ?? meta?.digitalFile ?? null;
+  if (typeof rawFile === 'string') {
+    try { rawFile = JSON.parse(rawFile); } catch { rawFile = null; }
+  }
+  const digitalFile =
+    rawFile && typeof rawFile === 'object'
+      ? {
+          ...(includePrivatePath && rawFile.storagePath ? { storagePath: String(rawFile.storagePath) } : {}),
+          fileName: String(rawFile.fileName || 'download.zip'),
+          sizeBytes: Math.max(0, Number(rawFile.sizeBytes) || 0),
+          mimeType: String(rawFile.mimeType || 'application/zip'),
+          maxDownloads: Math.max(1, Number(rawFile.maxDownloads) || 5),
+          version: String(rawFile.version || '1.0'),
+        }
+      : undefined;
+
+  const weightRaw = Number(row?.weightKg ?? row?.weight_kg ?? meta?.weightKg ?? 0);
+  const weightKg = Number.isFinite(weightRaw) && weightRaw > 0 ? weightRaw : undefined;
+  return { type, digitalFile, weightKg };
+}
+
+async function loadFullProducts(db: D1Database, rawProducts: any[], includePrivatePath = false): Promise<any[]> {
+  return parseAndFallbackProducts(rawProducts).map((p) => {
+    const { type, digitalFile, weightKg } = extractPublicDigitalFields(p, includePrivatePath);
+    const clone: any = { ...p, type };
+    if (digitalFile) clone.digitalFile = digitalFile;
+    else delete clone.digitalFile;
+    if (weightKg !== undefined) clone.weightKg = weightKg;
+    if (!includePrivatePath && clone.metadata && typeof clone.metadata === 'object' && clone.metadata.digitalFile) {
+      const { storagePath: _hidden, ...pubFile } = clone.metadata.digitalFile;
+      clone.metadata = { ...clone.metadata, digitalFile: pubFile };
+    }
+    return clone;
+  });
 }
 
 /**
@@ -432,6 +478,26 @@ async function upsertProductRelational(db: D1Database, p: any, tableColumns: Set
   const variantsStr = JSON.stringify(Array.isArray(p.variants) ? p.variants : []);
   const nowIso = new Date().toISOString();
 
+  let metaObj: Record<string, any> = {};
+  if (p.metadata && typeof p.metadata === 'object') {
+    metaObj = { ...p.metadata };
+  } else if (typeof p.metadata === 'string' && p.metadata.trim()) {
+    try { metaObj = JSON.parse(p.metadata); } catch {}
+  }
+  const prodType: 'physical' | 'digital' =
+    String(p.type || p.productType || metaObj.type || 'physical').trim().toLowerCase() === 'digital'
+      ? 'digital'
+      : 'physical';
+  metaObj.type = prodType;
+  if (prodType === 'digital' && p.digitalFile && typeof p.digitalFile === 'object') {
+    metaObj.digitalFile = p.digitalFile;
+  } else if (prodType === 'physical') {
+    delete metaObj.digitalFile;
+  }
+  if (p.weightKg !== undefined && Number(p.weightKg) > 0) {
+    metaObj.weightKg = Number(p.weightKg);
+  }
+
   const candidateMap: Record<string, any> = {
     id,
     slug,
@@ -461,6 +527,8 @@ async function upsertProductRelational(db: D1Database, p: any, tableColumns: Set
     stock,
     views: Number(p.views) || 0,
     badge,
+    type: prodType,
+    metadata: JSON.stringify(metaObj),
     videos: videosStr,
     variants: variantsStr,
     updated_at: nowIso,
@@ -590,6 +658,14 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         });
       }
 
+      const adminSecretSlug = await dbGet(db, 'adminSecretSlug') || 'dashboard';
+      const clientAdminSlug = request.headers.get('x-admin-slug') ||
+        request.headers.get('x-admin-key') ||
+        request.headers.get('Authorization')?.replace(/^Bearer\s+/i, '');
+      const isAuthorizedAdmin =
+        Boolean(clientAdminSlug && clientAdminSlug.trim() === adminSecretSlug.trim()) ||
+        (await verifyAdminRequest(request, env));
+
       let products: any[] = [];
       try {
         const { results } = await db.prepare('SELECT * FROM products ORDER BY created_at DESC').all();
@@ -614,8 +690,12 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             if (row.variants) {
               try { variantsArr = typeof row.variants === 'string' ? JSON.parse(row.variants) : row.variants; } catch { variantsArr = []; }
             }
+            const { type, digitalFile, weightKg } = extractPublicDigitalFields(row, isAuthorizedAdmin);
             return {
               id: String(row.id),
+              type,
+              ...(digitalFile ? { digitalFile } : {}),
+              ...(weightKg !== undefined ? { weightKg } : {}),
               title: row.name || row.title || '',
               titleKa: row.name_ka || row.title_ka || '',
               title_en: row.name || row.title || '',
@@ -641,19 +721,11 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
       if (products.length === 0) {
         const rawProducts = JSON.parse(await dbGet(db, 'products') || '[]');
-        products = await loadFullProducts(db, rawProducts);
+        products = await loadFullProducts(db, rawProducts, isAuthorizedAdmin);
       }
 
       const theme = JSON.parse(await dbGet(db, 'theme') || '{}');
       const billboardIntervalSeconds = parseInt(await dbGet(db, 'billboardIntervalSeconds') || '120', 10);
-      const adminSecretSlug = await dbGet(db, 'adminSecretSlug') || 'dashboard';
-
-      const clientAdminSlug = request.headers.get('x-admin-slug') ||
-        request.headers.get('x-admin-key') ||
-        request.headers.get('Authorization')?.replace(/^Bearer\s+/i, '');
-      const isAuthorizedAdmin =
-        Boolean(clientAdminSlug && clientAdminSlug.trim() === adminSecretSlug.trim()) ||
-        (await verifyAdminRequest(request, env));
 
       const registeredUsers = isAuthorizedAdmin ? sanitizeUsersDict(JSON.parse(await dbGet(db, 'registered_users') || '{}')) : {};
       const orders = isAuthorizedAdmin ? JSON.parse(await dbGet(db, 'orders') || '[]') : [];
@@ -693,6 +765,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
     if (path.endsWith('/products')) {
       try {
+        const isAuthorizedAdmin = await verifyAdminRequest(request, env);
         let results: any[] = [];
         try {
           const qRes = await db.prepare('SELECT * FROM products').all();
@@ -721,9 +794,13 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             const primaryImg = imagesArr[0] || row.image || row.imageUrl || row.image_path || '';
             const titleVal = row.title || row.name || 'Product';
             const nameVal = row.name || row.title || 'Product';
+            const { type, digitalFile, weightKg } = extractPublicDigitalFields(row, isAuthorizedAdmin);
 
             return {
               id: String(row.id),
+              type,
+              ...(digitalFile ? { digitalFile } : {}),
+              ...(weightKg !== undefined ? { weightKg } : {}),
               name: nameVal,
               title: titleVal,
               titleKa: row.name_ka || row.title_ka || titleVal,
@@ -764,8 +841,9 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         }
       } catch {}
 
+      const isAuthorizedAdminFallback = await verifyAdminRequest(request, env);
       const rawProducts = JSON.parse(await dbGet(db, 'products') || '[]');
-      const products = await loadFullProducts(db, rawProducts);
+      const products = await loadFullProducts(db, rawProducts, isAuthorizedAdminFallback);
       return jsonResponse({ success: true, products });
     }
   }

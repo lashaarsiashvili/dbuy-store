@@ -26,13 +26,22 @@ import {
   GripVertical,
   Globe,
   FileCode2,
+  Package,
+  FileArchive,
+  Lock,
 } from 'lucide-react';
-import type { ExtractedProductReview, Product, ProductVariant, ProductVideo } from '../types';
+import type { DigitalFileMetadata, ExtractedProductReview, Product, ProductType, ProductVariant, ProductVideo } from '../types';
 import { ADMIN_PRODUCT_CATEGORIES, normalizeProductCategory } from '../data/categoryNavigationData';
 import { EDIT_PRODUCT_BADGE_OPTIONS } from '../utils/promotions';
 import { generateCleanSlug } from '../utils/seo';
 import { isGeorgianText } from '../utils/productFeatures';
 import { parseVideos, parseVariants } from '../utils/productParsing';
+import {
+  DEFAULT_MAX_DOWNLOADS,
+  formatFileSize,
+  isValidZipFile,
+  MAX_DIGITAL_ZIP_BYTES,
+} from '../utils/productType';
 import { CachedImage } from './CachedImage';
 import { AdminVariantBuilder } from './ProductVariants';
 import { YouTubeShortsLogo } from './YouTubeLogo';
@@ -60,6 +69,9 @@ export interface GeneratedLuxuryCopyCache {
 }
 
 export interface ProductModalFormState {
+  type: ProductType;
+  weightKg: number | undefined;
+  digitalFile: DigitalFileMetadata | null;
   title: string;
   titleKa: string;
   customSlug: string;
@@ -145,6 +157,10 @@ interface AdminProductModalProps {
   onRemoveVideo: (index: number) => void;
   onAutoDetectColors: () => void;
   onUploadVariantImage: (file: File) => Promise<string>;
+  onUploadDigitalZip?: (
+    file: File,
+    opts: { productId: string; version: string; maxDownloads: number }
+  ) => Promise<DigitalFileMetadata>;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
 }
 
@@ -202,6 +218,7 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
   onRemoveVideo,
   onAutoDetectColors,
   onUploadVariantImage,
+  onUploadDigitalZip,
   onNotify,
 }) => {
   const [draggedImgIdx, setDraggedImgIdx] = useState<number | null>(null);
@@ -209,6 +226,75 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
   const [copiedField, setCopiedField] = useState<'yt' | 'social' | 'all' | null>(null);
   const [showKaTitle, setShowKaTitle] = useState(Boolean(prodForm.titleKa?.trim()));
   const [showImportedSpecs, setShowImportedSpecs] = useState(false);
+  const [isUploadingDigitalZip, setIsUploadingDigitalZip] = useState(false);
+  const [digitalVersionInput, setDigitalVersionInput] = useState(prodForm.digitalFile?.version || '1.0');
+  const [digitalMaxDownloadsInput, setDigitalMaxDownloadsInput] = useState(
+    String(prodForm.digitalFile?.maxDownloads || DEFAULT_MAX_DOWNLOADS)
+  );
+  const digitalFileInputRef = React.useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setDigitalVersionInput(prodForm.digitalFile?.version || '1.0');
+    setDigitalMaxDownloadsInput(String(prodForm.digitalFile?.maxDownloads || DEFAULT_MAX_DOWNLOADS));
+  }, [prodForm.digitalFile?.version, prodForm.digitalFile?.maxDownloads, isOpen]);
+
+  const isDigitalSelected = prodForm.type === 'digital';
+
+  const handleDigitalZipSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (!isValidZipFile(file)) {
+      onNotify(
+        isKa
+          ? 'მხოლოდ .zip ფორმატის ფაილებია დაშვებული.'
+          : 'Only valid .zip archive files are allowed.',
+        'error'
+      );
+      return;
+    }
+    if (file.size > MAX_DIGITAL_ZIP_BYTES) {
+      onNotify(
+        isKa
+          ? `ZIP ფაილის ზომა არ უნდა აღემატებოდეს ${formatFileSize(MAX_DIGITAL_ZIP_BYTES)}-ს.`
+          : `ZIP file must be smaller than ${formatFileSize(MAX_DIGITAL_ZIP_BYTES)}.`,
+        'error'
+      );
+      return;
+    }
+    if (!onUploadDigitalZip) {
+      onNotify(isKa ? 'ZIP ატვირთვის სერვისი არ არის მიბმული.' : 'Digital upload handler unavailable.', 'error');
+      return;
+    }
+
+    const version = (digitalVersionInput || '1.0').trim() || '1.0';
+    const maxDownloads = Math.max(1, Math.min(100, Math.round(Number(digitalMaxDownloadsInput) || DEFAULT_MAX_DOWNLOADS)));
+
+    setIsUploadingDigitalZip(true);
+    try {
+      const uploaded = await onUploadDigitalZip(file, {
+        productId: editingProduct?.id || 'draft',
+        version,
+        maxDownloads,
+      });
+      setProdForm((prev) => ({
+        ...prev,
+        type: 'digital',
+        digitalFile: uploaded,
+      }));
+      onNotify(
+        isKa
+          ? `ZIP ფაილი აიტვირთა დახურულ საცავში: ${uploaded.fileName}`
+          : `ZIP uploaded to private storage: ${uploaded.fileName}`,
+        'success'
+      );
+    } catch (err: any) {
+      onNotify(err?.message || (isKa ? 'ZIP ატვირთვა ვერ მოხერხდა.' : 'ZIP upload failed.'), 'error');
+    } finally {
+      setIsUploadingDigitalZip(false);
+    }
+  };
 
   useEffect(() => {
     if (isOpen) {
@@ -441,7 +527,47 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
               </div>
             </div>
 
-            {/* Category, Badge, Price, Orig Price, Stock */}
+            {/* Product Delivery Type Selector: Physical vs Digital (.ZIP) */}
+            <div className="pt-2 border-t border-[#94e0ff]/15">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                <label className="text-[11px] font-bold text-[#cce9f8]">
+                  {isKa ? 'პროდუქტის ტიპი *' : 'Product Type *'}
+                </label>
+                <span className="text-[10px] text-[#9ec5dc]">
+                  {isDigitalSelected
+                    ? (isKa ? 'მყიდველს არ სჭირდება მიწოდების მისამართი' : 'No shipping address required at checkout')
+                    : (isKa ? 'სტანდარტული მიწოდება და მარაგი' : 'Standard shipping & inventory')}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setProdForm((prev) => ({ ...prev, type: 'physical' }))}
+                  className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                    !isDigitalSelected
+                      ? 'bg-[#0284c7]/25 border-[#38bdf8] text-[#f8fcff] shadow-xs'
+                      : 'bg-[#071a25] border-[#94e0ff]/20 text-[#9ec5dc] hover:border-[#94e0ff]/40'
+                  }`}
+                >
+                  <Package className="w-4 h-4" />
+                  <span>{isKa ? 'ფიზიკური პროდუქტი' : 'Physical Product'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProdForm((prev) => ({ ...prev, type: 'digital' }))}
+                  className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
+                    isDigitalSelected
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100 shadow-xs'
+                      : 'bg-[#071a25] border-[#94e0ff]/20 text-[#9ec5dc] hover:border-emerald-400/40'
+                  }`}
+                >
+                  <FileArchive className="w-4 h-4" />
+                  <span>{isKa ? 'ციფრული (.ZIP)' : 'Digital Product (.ZIP)'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Category, Badge, Price, Orig Price, Stock / Weight */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 pt-1">
               <div>
                 <label className="block text-[11px] font-bold text-[#cce9f8] mb-1">Category *</label>
@@ -536,18 +662,182 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
                 />
               </div>
 
-              <div>
-                <label className="block text-[11px] font-bold text-[#cce9f8] mb-1">Stock Units</label>
-                <input
-                  type="number"
-                  value={prodForm.stock === ('' as any) || prodForm.stock === undefined ? '' : prodForm.stock}
-                  onChange={(e) =>
-                    setProdForm({ ...prodForm, stock: e.target.value === '' ? ('' as any) : Number(e.target.value) })
-                  }
-                  className="w-full px-3 py-2 text-xs tabular-nums bg-[#071a25] text-[#f8fcff] border border-[#94e0ff]/25 rounded-xl focus:border-[#7dd3fc] focus:outline-hidden"
-                />
-              </div>
+              {!isDigitalSelected ? (
+                <div>
+                  <label className="block text-[11px] font-bold text-[#cce9f8] mb-1">Stock Units</label>
+                  <input
+                    type="number"
+                    value={prodForm.stock === ('' as any) || prodForm.stock === undefined ? '' : prodForm.stock}
+                    onChange={(e) =>
+                      setProdForm({ ...prodForm, stock: e.target.value === '' ? ('' as any) : Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 text-xs tabular-nums bg-[#071a25] text-[#f8fcff] border border-[#94e0ff]/25 rounded-xl focus:border-[#7dd3fc] focus:outline-hidden"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-[11px] font-bold text-[#cce9f8] mb-1">
+                    {isKa ? 'მარაგი (არასავ.)' : 'Stock (Optional)'}
+                  </label>
+                  <input
+                    type="number"
+                    placeholder={isKa ? 'ულიმიტო' : 'Unlimited'}
+                    value={prodForm.stock === ('' as any) || prodForm.stock === undefined ? '' : prodForm.stock}
+                    onChange={(e) =>
+                      setProdForm({ ...prodForm, stock: e.target.value === '' ? ('' as any) : Number(e.target.value) })
+                    }
+                    className="w-full px-3 py-2 text-xs tabular-nums bg-[#071a25] text-[#f8fcff] border border-[#94e0ff]/25 rounded-xl focus:border-[#7dd3fc] focus:outline-hidden"
+                  />
+                </div>
+              )}
             </div>
+
+            {!isDigitalSelected ? (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+                <div>
+                  <label className="block text-[11px] font-bold text-[#cce9f8] mb-1">
+                    {isKa ? 'წონა (კგ) — არასავალდებულო' : 'Weight (kg) — Optional'}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    placeholder="e.g. 0.45"
+                    value={prodForm.weightKg ?? ''}
+                    onChange={(e) =>
+                      setProdForm({
+                        ...prodForm,
+                        weightKg: e.target.value === '' ? undefined : Number(e.target.value),
+                      })
+                    }
+                    className="w-full px-3 py-2 text-xs tabular-nums bg-[#071a25] text-[#f8fcff] border border-[#94e0ff]/25 rounded-xl focus:border-[#7dd3fc] focus:outline-hidden"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="mt-2 p-4 rounded-xl bg-emerald-950/35 border border-emerald-400/30 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-emerald-300 shrink-0" />
+                    <span className="text-xs font-bold text-emerald-100">
+                      {isKa ? 'დახურული ციფრული ფაილი (.ZIP)' : 'Private Digital Package (.ZIP)'}
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-semibold text-emerald-200/90">
+                    {isKa
+                      ? 'ინახება დახურულ საცავში — საჯარო URL არ იქმნება'
+                      : 'Stored in private bucket — never publicly linked'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-bold text-emerald-100/90 mb-1">
+                      {isKa ? 'ვერსია' : 'File Version'}
+                    </label>
+                    <input
+                      type="text"
+                      value={digitalVersionInput}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setDigitalVersionInput(v);
+                        setProdForm((prev) =>
+                          prev.digitalFile
+                            ? { ...prev, digitalFile: { ...prev.digitalFile, version: v } }
+                            : prev
+                        );
+                      }}
+                      placeholder="1.0"
+                      className="w-full px-3 py-2 text-xs bg-[#061820] text-[#f8fcff] border border-emerald-400/30 rounded-xl focus:border-emerald-300 focus:outline-hidden"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-emerald-100/90 mb-1">
+                      {isKa ? 'მაქს. ჩამოტვირთვა' : 'Max Downloads'}
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="100"
+                      value={digitalMaxDownloadsInput}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        setDigitalMaxDownloadsInput(v);
+                        const parsed = Math.max(1, Math.min(100, Math.round(Number(v) || DEFAULT_MAX_DOWNLOADS)));
+                        setProdForm((prev) =>
+                          prev.digitalFile
+                            ? { ...prev, digitalFile: { ...prev.digitalFile, maxDownloads: parsed } }
+                            : prev
+                        );
+                      }}
+                      className="w-full px-3 py-2 text-xs tabular-nums bg-[#061820] text-[#f8fcff] border border-emerald-400/30 rounded-xl focus:border-emerald-300 focus:outline-hidden"
+                    />
+                  </div>
+                  <div className="flex items-end">
+                    <input
+                      ref={digitalFileInputRef}
+                      type="file"
+                      accept=".zip,application/zip,application/x-zip-compressed"
+                      onChange={handleDigitalZipSelected}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      disabled={isUploadingDigitalZip}
+                      onClick={() => digitalFileInputRef.current?.click()}
+                      className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      {isUploadingDigitalZip ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <UploadCloud className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {isUploadingDigitalZip
+                          ? (isKa ? 'იტვირთება...' : 'Uploading...')
+                          : prodForm.digitalFile
+                            ? (isKa ? 'ZIP-ის შეცვლა' : 'Replace .ZIP')
+                            : (isKa ? 'ZIP-ის ატვირთვა' : 'Upload .ZIP')}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {prodForm.digitalFile ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 rounded-xl bg-[#061820]/90 border border-emerald-400/25">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <FileArchive className="w-4 h-4 text-emerald-300 shrink-0" />
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-[#f8fcff] truncate">
+                          {prodForm.digitalFile.fileName}
+                        </p>
+                        <p className="text-[11px] text-emerald-200/80 tabular-nums">
+                          {formatFileSize(prodForm.digitalFile.sizeBytes)} · v{prodForm.digitalFile.version} ·{' '}
+                          {prodForm.digitalFile.maxDownloads} {isKa ? 'ჩამოტვირთვა' : 'downloads'}
+                          {prodForm.digitalFile.storagePath
+                            ? ` · ${isKa ? 'დაცული გზა შენახულია' : 'Private path saved'}`
+                            : ''}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setProdForm((prev) => ({ ...prev, digitalFile: null }))}
+                      className="text-[11px] font-bold text-rose-300 hover:text-rose-200 inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      {isKa ? 'წაშლა' : 'Remove'}
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-amber-200/90">
+                    {isKa
+                      ? 'გთხოვთ ატვირთოთ .zip ფაილი (მაქს. 200 MB), რათა გადახდის შემდეგ მყიდველმა შეძლოს ჩამოტვირთვა.'
+                      : 'Upload a .zip file (max 200 MB) so verified buyers can download it after payment.'}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 2. Product Images Gallery Manager (10/10 Limit, Drag Reorder, Cover, R2 Upload & URL, Zero Placeholders) */}

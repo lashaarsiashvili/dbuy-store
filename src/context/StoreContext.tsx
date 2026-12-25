@@ -14,8 +14,15 @@ import {
   VisitorLog,
   CountryStat,
   DailyStat,
-  BillboardSlide
+  BillboardSlide,
+  DownloadEntitlement
 } from '../types';
+import {
+  getProductType,
+  isDigitalOnlyCart,
+  hasDigitalItemsInCart,
+  sanitizePublicDigitalFile,
+} from '../utils/productType';
 import { initialProducts, DB_VERSION, isFakeStudioProduct } from '../data/initialProducts';
 import { ProductsManager } from '../services/productsService';
 import productsData from '../data/products.json';
@@ -192,6 +199,15 @@ interface StoreContextType {
 
   // Checkout & Orders
   orders: Order[];
+  entitlements: DownloadEntitlement[];
+  refreshEntitlements: () => Promise<void>;
+  updateEntitlementQuota: (patch: {
+    orderId: string;
+    productId: string;
+    downloadsUsed: number;
+    maxDownloads: number;
+    remainingDownloads: number;
+  }) => void;
   placeOrder: (orderDetails: {
     customerName: string;
     email: string;
@@ -1764,6 +1780,58 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [wishlist, user?.isLoggedIn, user?.email]);
 
   const [orders, setOrders] = useState<Order[]>([]);
+  const [entitlements, setEntitlements] = useState<DownloadEntitlement[]>([]);
+
+  const refreshEntitlements = useCallback(async () => {
+    const token =
+      user?.sessionToken ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') : '');
+    if (!token && !user?.isLoggedIn) return;
+    const headers: Record<string, string> = {};
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    if (adminSecretSlug) headers['X-Admin-Slug'] = adminSecretSlug;
+    try {
+      const r = await fetch('/api/entitlements', {
+        headers,
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (d?.success) {
+        if (Array.isArray(d.entitlements)) {
+          setEntitlements(d.entitlements);
+        }
+        if (Array.isArray(d.orders) && d.orders.length > 0 && !adminSecretSlug && user?.role !== 'admin') {
+          setOrders(d.orders);
+        }
+      }
+    } catch {}
+  }, [user?.isLoggedIn, user?.sessionToken, user?.role, adminSecretSlug]);
+
+  const updateEntitlementQuota = useCallback(
+    (patch: {
+      orderId: string;
+      productId: string;
+      downloadsUsed: number;
+      maxDownloads: number;
+      remainingDownloads: number;
+    }) => {
+      setEntitlements((prev) =>
+        prev.map((e) =>
+          e.orderId === patch.orderId && e.productId === patch.productId
+            ? {
+                ...e,
+                downloadsUsed: patch.downloadsUsed,
+                maxDownloads: patch.maxDownloads,
+                remainingDownloads: patch.remainingDownloads,
+              }
+            : e
+        )
+      );
+    },
+    []
+  );
 
   useEffect(() => {
     const headers: Record<string, string> = {};
@@ -1773,13 +1841,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') : '');
     if (token) headers['Authorization'] = `Bearer ${token}`;
 
-    fetch('/api/orders', { headers, cache: 'no-store' })
-      .then(r => r.json())
+    fetch('/api/orders', { headers, credentials: 'include', cache: 'no-store' })
+      .then(r => (r.ok ? r.json() : null))
       .then(d => {
-        if (d.success && Array.isArray(d.orders)) setOrders(d.orders);
+        if (d?.success && Array.isArray(d.orders)) setOrders(d.orders);
       })
-      .catch(console.error);
-  }, [user?.isLoggedIn, user?.sessionToken, adminSecretSlug]);
+      .catch(() => {});
+
+    if (user?.isLoggedIn || token) {
+      refreshEntitlements();
+    }
+  }, [user?.isLoggedIn, user?.sessionToken, adminSecretSlug, refreshEntitlements]);
 
   useEffect(() => {
     try {
@@ -2420,40 +2492,83 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const shipping = totals.shipping;
     const tax = totals.tax;
     const total = totals.total;
+    const isDigitalOnly = isDigitalOnlyCart(cart);
+    const hasDigitalItems = hasDigitalItemsInCart(cart);
 
     const userEmail = (orderDetails.email || user.email || 'customer@dbuystore.com').toLowerCase().trim();
-    const defaultTxnId = `GPAY-TXN-${Date.now()}-${Math.random().toString(36).substring(2, 7).toUpperCase()}`;
     const resolvedPaypalTxnId =
       orderDetails.paypalTransactionId ||
       orderDetails.googlePayTransactionId ||
       orderDetails.applePayTransactionId ||
-      defaultTxnId;
+      undefined;
     const resolvedGooglePayTxnId =
       orderDetails.googlePayTransactionId ||
       (orderDetails.paymentMethod === 'googlepay' ? resolvedPaypalTxnId : undefined);
 
-    const newOrder: Order = {
-      id: `DBUY-${Math.floor(10000 + Math.random() * 90000)}`,
-      date: new Date().toISOString().split('T')[0],
-      trackingNumber: orderDetails.trackingNumber || `TRK-GE-${Math.floor(1000000 + Math.random() * 9000000)}`,
-      ...orderDetails,
-      paypalTransactionId: resolvedPaypalTxnId,
-      ...(resolvedGooglePayTxnId ? { googlePayTransactionId: resolvedGooglePayTxnId } : {}),
-      userId: user.isLoggedIn && user.email ? user.email.toLowerCase().trim() : 'guest',
-      email: userEmail,
-      items: cart.map(i => ({
+    const orderItemsSnapshot = cart.map(i => {
+      const itemType = getProductType(i.product);
+      const safeMeta = itemType === 'digital' ? sanitizePublicDigitalFile(i.product.digitalFile) : undefined;
+      return {
         productId: i.product.id,
         title: i.product.title,
         price: i.product.price,
         quantity: i.quantity,
         image: i.variantImage || i.product.image,
+        type: itemType,
+        ...(safeMeta ? { digitalMeta: safeMeta } : {}),
         selectedColor: i.selectedColor,
         selectedSize: i.selectedSize,
-      })),
+      };
+    });
+
+    const newOrderId = `ORD-${Date.now().toString(36).toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`;
+
+    // ALWAYS start as 'pending' until server-verified payment confirmation arrives.
+    const newOrder: Order = {
+      id: newOrderId,
+      date: new Date().toISOString().split('T')[0],
+      trackingNumber: isDigitalOnly
+        ? ''
+        : (orderDetails.trackingNumber || `TRK-GE-${Math.floor(1000000 + Math.random() * 9000000)}`),
+      ...orderDetails,
+      address: isDigitalOnly ? '' : (orderDetails.address || ''),
+      city: isDigitalOnly ? '' : (orderDetails.city || ''),
+      zip: isDigitalOnly ? '' : (orderDetails.zip || ''),
+      country: isDigitalOnly ? '' : (orderDetails.country || ''),
+      ...(resolvedPaypalTxnId ? { paypalTransactionId: resolvedPaypalTxnId } : {}),
+      ...(resolvedGooglePayTxnId ? { googlePayTransactionId: resolvedGooglePayTxnId } : {}),
+      userId: user.isLoggedIn && user.email ? user.email.toLowerCase().trim() : 'guest',
+      email: userEmail,
+      items: orderItemsSnapshot,
+      isDigitalOnly,
+      hasDigitalItems,
       subtotal, discount, shipping, tax, total,
       currency,
-      status: 'Processing',
+      status: 'pending',
+      fulfillmentStatus: 'pending',
+      paymentStatus: 'pending',
     };
+
+    // Persist canonical order to server backend (starts as 'pending')
+    const token =
+      user?.sessionToken ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') : '');
+    const orderHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (token) orderHeaders['Authorization'] = `Bearer ${token}`;
+    fetch('/api/orders/create', {
+      method: 'POST',
+      headers: orderHeaders,
+      credentials: 'include',
+      body: JSON.stringify(newOrder),
+    })
+      .then(r => (r.ok ? r.json() : null))
+      .then(d => {
+        if (d?.success && d.order?.id) {
+          setOrders(prev => prev.map(o => (o.id === newOrder.id ? { ...o, ...d.order } : o)));
+          setLastPlacedOrder(prev => (prev && prev.id === newOrder.id ? { ...prev, ...d.order } : prev));
+        }
+      })
+      .catch(() => {});
 
     const purchasedQuantities = new Map<string, number>();
     cart.forEach(item => {
@@ -3478,7 +3593,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         quickViewProduct, setQuickViewProduct, isAuthModalOpen, setIsAuthModalOpen,
         activeAuthTab, setActiveAuthTab,
         isCheckoutOpen, setIsCheckoutOpen,
-        orders, placeOrder, updateOrderStatus, updateOrderTracking, resendOrderTrackingEmail,
+        orders, entitlements, refreshEntitlements, updateEntitlementQuota,
+        placeOrder, updateOrderStatus, updateOrderTracking, resendOrderTrackingEmail,
         deleteOrder, clearOrderHistory, lastPlacedOrder, setLastPlacedOrder,
         theme, updateTheme, resetTheme, isDarkMode, toggleDarkMode, setIsDarkMode,
         billboards, isLoadingBillboards, billboardIntervalSeconds, updateBillboard, addBillboard, addBillboardServer,

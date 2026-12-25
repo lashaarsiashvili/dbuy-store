@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import { Product } from '../types';
 import { useStore } from '../context/StoreContext';
-import { Star, ShoppingCart, Check, Heart, Truck } from 'lucide-react';
+import { Star, ShoppingCart, Check, Heart, Truck, FileArchive } from 'lucide-react';
 import { getProductImage } from '../utils/imageResolver';
 import { CachedImage } from './CachedImage';
 import { getProductTitle } from '../utils/productLanguage';
 import { getEstimateForProduct } from '../utils/deliveryEstimate';
+import { isDigitalProduct } from '../utils/productType';
 import { resolveProductRating, formatReviewCountExact } from '../utils/productRating';
 import {
   getCampaignPreset,
@@ -38,6 +39,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const isFavorite = isInWishlist(product.id);
   const displayTitle = getProductTitle(product, language);
   const imgSrc = getProductImage(product);
+  const isDigital = isDigitalProduct(product);
   const deliveryEstimate = getEstimateForProduct(product, visitorCountryCode);
 
   const handleAddToCart = (e: React.MouseEvent) => {
@@ -258,19 +260,26 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
             )}
           </div>
 
-          {/* Delivery Estimate Badge Row */}
+          {/* Delivery Estimate or Digital Badge Row */}
           <div className="product-card-delivery-row flex items-center mt-1 mb-2.5">
-            <span
-              title={t('delivery.estimatedToCountry', {
-                country: deliveryEstimate.visitorCountryName,
-                range: deliveryEstimate.rangeLabel,
-              })}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/70 max-w-full whitespace-nowrap"
-            >
-              <Truck className="w-3 h-3 shrink-0" />
-              <span>{t('delivery.compactDays', { range: deliveryEstimate.rangeLabel })}</span>
-              <span className="text-[10px] leading-none shrink-0">{visitorCountryFlag}</span>
-            </span>
+            {isDigital ? (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/70 max-w-full whitespace-nowrap">
+                <FileArchive className="w-3 h-3 shrink-0" />
+                <span>{language === 'ka' ? 'ციფრული (.ZIP)' : 'Digital (.ZIP)'}</span>
+              </span>
+            ) : (
+              <span
+                title={t('delivery.estimatedToCountry', {
+                  country: deliveryEstimate.visitorCountryName,
+                  range: deliveryEstimate.rangeLabel,
+                })}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/70 max-w-full whitespace-nowrap"
+              >
+                <Truck className="w-3 h-3 shrink-0" />
+                <span>{t('delivery.compactDays', { range: deliveryEstimate.rangeLabel })}</span>
+                <span className="text-[10px] leading-none shrink-0">{visitorCountryFlag}</span>
+              </span>
+            )}
           </div>
         </div>
 
@@ -278,11 +287,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
         <button
           type="button"
           onClick={handleAddToCart}
-          disabled={product.stock <= 0}
+          disabled={!isDigital && product.stock <= 0}
           className={`product-card-btn w-full h-[38px] rounded-[10px] font-semibold text-[12.5px] flex items-center justify-center gap-1.5 transition-all duration-200 cursor-pointer active:scale-95 ${
             justAdded
               ? 'bg-emerald-600 text-white shadow-sm'
-              : product.stock > 0
+              : isDigital || product.stock > 0
               ? 'bg-[#1D63FF] hover:bg-[#1550DB] text-white shadow-[0_4px_12px_rgba(29,99,255,0.25)]'
               : 'bg-slate-100 text-slate-400 cursor-not-allowed'
           }`}

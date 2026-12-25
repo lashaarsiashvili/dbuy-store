@@ -143,6 +143,17 @@ export const onRequest: PagesFunction<Env> = async (context) => {
           );
         }
 
+        // Never store digital product .zip archives in the public media bucket
+        if (rawExt === 'zip' || mimeType === 'application/zip' || mimeType === 'application/x-zip-compressed' || mimeType === 'application/x-zip') {
+          return new Response(
+            JSON.stringify({
+              success: false,
+              error: 'ZIP files cannot be uploaded to public media storage. Use /api/admin/upload-digital instead.',
+            }),
+            { status: 400, headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+          );
+        }
+
         const isAllowedImage = ALLOWED_IMAGE_MIME_TYPES.has(mimeType);
         const isAllowedVideo = ALLOWED_VIDEO_MIME_TYPES.has(mimeType);
         if (!isAllowedImage && !isAllowedVideo) {

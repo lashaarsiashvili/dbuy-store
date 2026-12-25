@@ -369,6 +369,11 @@ export async function ensureOrdersNotificationColumns(db: any): Promise<Set<stri
     ['tracking_url', 'TEXT'],
     ['last_notified_status', 'TEXT'],
     ['tracking_notified_at', 'TEXT'],
+    ['user_id', 'TEXT'],
+    ['payment_status', 'TEXT'],
+    ['paid_at', 'TEXT'],
+    ['is_digital_only', 'INTEGER DEFAULT 0'],
+    ['has_digital_items', 'INTEGER DEFAULT 0'],
     ['updated_at', 'DATETIME'],
   ];
 
@@ -397,15 +402,32 @@ export function normalizeOrderRecord(row: any, relationalItems: any[] = []): any
     } catch {}
   }
 
-  const items = (Array.isArray(parsedItems) ? parsedItems : []).map((it: any) => ({
-    productId: it.productId || it.product_id || it.id || '',
-    title: it.title || it.product_title || it.name || 'Product',
-    price: Number(it.price ?? it.unit_price ?? 0),
-    quantity: Math.max(1, Number(it.quantity ?? 1)),
-    image: it.image || it.image_url || '',
-    selectedColor: it.selectedColor || it.selected_color || undefined,
-    selectedSize: it.selectedSize || it.selected_size || undefined,
-  }));
+  const items = (Array.isArray(parsedItems) ? parsedItems : []).map((it: any) => {
+    const rawType = String(it?.type || it?.productType || it?.product_type || '').trim().toLowerCase();
+    const itemType: 'physical' | 'digital' = rawType === 'digital' ? 'digital' : 'physical';
+    const rawMeta = it?.digitalMeta || it?.digital_meta || null;
+    const safeDigitalMeta =
+      rawMeta && typeof rawMeta === 'object'
+        ? {
+            fileName: String(rawMeta.fileName || 'download.zip'),
+            sizeBytes: Math.max(0, Number(rawMeta.sizeBytes) || 0),
+            version: String(rawMeta.version || '1.0'),
+            maxDownloads: Math.max(1, Number(rawMeta.maxDownloads) || 5),
+          }
+        : undefined;
+
+    return {
+      productId: it.productId || it.product_id || it.id || '',
+      title: it.title || it.product_title || it.name || 'Product',
+      price: Number(it.price ?? it.unit_price ?? 0),
+      quantity: Math.max(1, Number(it.quantity ?? 1)),
+      image: it.image || it.image_url || '',
+      type: itemType,
+      ...(safeDigitalMeta ? { digitalMeta: safeDigitalMeta } : {}),
+      selectedColor: it.selectedColor || it.selected_color || undefined,
+      selectedSize: it.selectedSize || it.selected_size || undefined,
+    };
+  });
 
   let parsedShipping: any = {};
   if (row.shipping_address && typeof row.shipping_address === 'string') {
@@ -418,9 +440,28 @@ export function normalizeOrderRecord(row: any, relationalItems: any[] = []): any
     parsedShipping = row.shipping_address;
   }
 
+  const rawPaymentStatus = String(row.payment_status || row.paymentStatus || '').trim().toLowerCase();
   const rawStatus =
     row.fulfillment_status || row.fulfillmentStatus || row.status || 'Processing';
   const normalizedStatus = normalizeStatusLabel(rawStatus);
+  const resolvedPaymentStatus =
+    rawPaymentStatus === 'paid' || normalizedStatus === 'paid'
+      ? 'paid'
+      : rawPaymentStatus === 'failed'
+        ? 'failed'
+        : rawPaymentStatus === 'refunded'
+          ? 'refunded'
+          : rawPaymentStatus === 'pending' || normalizedStatus === 'pending'
+            ? 'pending'
+            : undefined;
+
+  const hasDigitalItems =
+    Boolean(row.has_digital_items ?? row.hasDigitalItems) ||
+    items.some((it: any) => it.type === 'digital');
+  const isDigitalOnly =
+    items.length > 0
+      ? items.every((it: any) => it.type === 'digital')
+      : Boolean(row.is_digital_only ?? row.isDigitalOnly);
 
   const createdRaw = row.created_at || row.createdAt || row.date || new Date().toISOString();
   const dateOnly =
@@ -433,6 +474,7 @@ export function normalizeOrderRecord(row: any, relationalItems: any[] = []): any
   return {
     ...row,
     id: String(row.id),
+    userId: row.userId || row.user_id || undefined,
     date: row.date || dateOnly,
     createdAt: row.created_at || row.createdAt || dateOnly,
     customerName:
@@ -447,6 +489,8 @@ export function normalizeOrderRecord(row: any, relationalItems: any[] = []): any
     zip: row.zip || row.postal_code || parsedShipping.zip || parsedShipping.postalCode || '',
     country: row.country || row.shipping_country || parsedShipping.country || '',
     items,
+    isDigitalOnly,
+    hasDigitalItems,
     subtotal: Number(row.subtotal ?? row.total_amount ?? row.total ?? 0),
     discount: Number(row.discount ?? 0),
     tax: Number(row.tax ?? 0),
@@ -455,6 +499,8 @@ export function normalizeOrderRecord(row: any, relationalItems: any[] = []): any
     currency: row.currency || 'USD',
     status: normalizedStatus,
     fulfillmentStatus: normalizedStatus,
+    ...(resolvedPaymentStatus ? { paymentStatus: resolvedPaymentStatus } : {}),
+    paidAt: row.paidAt || row.paid_at || undefined,
     trackingNumber: String(row.trackingNumber ?? row.tracking_number ?? '').trim(),
     carrier: String(row.carrier ?? '').trim(),
     trackingUrl: String(row.trackingUrl ?? row.tracking_url ?? '').trim(),
@@ -468,8 +514,12 @@ export function normalizeOrderRecord(row: any, relationalItems: any[] = []): any
   };
 }
 
-export function normalizeStatusLabel(raw: string): 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled' {
+export function normalizeStatusLabel(
+  raw: string
+): 'pending' | 'paid' | 'Processing' | 'Shipped' | 'Delivered' | 'Cancelled' {
   const lower = String(raw || '').trim().toLowerCase();
+  if (lower === 'pending') return 'pending';
+  if (lower === 'paid') return 'paid';
   if (lower === 'shipped') return 'Shipped';
   if (lower === 'delivered') return 'Delivered';
   if (lower === 'cancelled' || lower === 'canceled') return 'Cancelled';
@@ -532,6 +582,10 @@ export async function persistOrderUpdate(
   patch: {
     status?: string;
     fulfillmentStatus?: string;
+    paymentStatus?: string;
+    paidAt?: string;
+    isDigitalOnly?: boolean;
+    hasDigitalItems?: boolean;
     trackingNumber?: string;
     carrier?: string;
     trackingUrl?: string;
@@ -555,6 +609,22 @@ export async function persistOrderUpdate(
     if ((patch.fulfillmentStatus !== undefined || patch.status !== undefined) && cols.has('fulfillment_status')) {
       setClauses.push('fulfillment_status = ?');
       values.push(patch.fulfillmentStatus ?? patch.status);
+    }
+    if (patch.paymentStatus !== undefined && cols.has('payment_status')) {
+      setClauses.push('payment_status = ?');
+      values.push(patch.paymentStatus);
+    }
+    if (patch.paidAt !== undefined && cols.has('paid_at')) {
+      setClauses.push('paid_at = ?');
+      values.push(patch.paidAt);
+    }
+    if (patch.isDigitalOnly !== undefined && cols.has('is_digital_only')) {
+      setClauses.push('is_digital_only = ?');
+      values.push(patch.isDigitalOnly ? 1 : 0);
+    }
+    if (patch.hasDigitalItems !== undefined && cols.has('has_digital_items')) {
+      setClauses.push('has_digital_items = ?');
+      values.push(patch.hasDigitalItems ? 1 : 0);
     }
     if (patch.trackingNumber !== undefined && cols.has('tracking_number')) {
       setClauses.push('tracking_number = ?');
@@ -605,6 +675,10 @@ export async function persistOrderUpdate(
             ...list[idx],
             ...(patch.status !== undefined ? { status: patch.status } : {}),
             ...(patch.fulfillmentStatus !== undefined ? { fulfillmentStatus: patch.fulfillmentStatus } : {}),
+            ...(patch.paymentStatus !== undefined ? { paymentStatus: patch.paymentStatus } : {}),
+            ...(patch.paidAt !== undefined ? { paidAt: patch.paidAt } : {}),
+            ...(patch.isDigitalOnly !== undefined ? { isDigitalOnly: patch.isDigitalOnly } : {}),
+            ...(patch.hasDigitalItems !== undefined ? { hasDigitalItems: patch.hasDigitalItems } : {}),
             ...(patch.trackingNumber !== undefined ? { trackingNumber: patch.trackingNumber } : {}),
             ...(patch.carrier !== undefined ? { carrier: patch.carrier } : {}),
             ...(patch.trackingUrl !== undefined ? { trackingUrl: patch.trackingUrl } : {}),

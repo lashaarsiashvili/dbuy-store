@@ -24,6 +24,13 @@ import {
   summarizeCartDeliveryRange,
 } from "../utils/deliveryEstimate";
 import { calculateCartTotals } from "../utils/promotions";
+import {
+  isDigitalOnlyCart,
+  isDigitalOnlyOrder,
+  isDigitalOrderItem,
+} from "../utils/productType";
+import { DigitalDownloadRow } from "./DigitalDownloadRow";
+import { FileArchive } from "lucide-react";
 
 const OfficialGooglePayMark = ({ height = 36 }: { height?: number }) => (
   <div
@@ -93,6 +100,8 @@ export const CheckoutModal: React.FC = () => {
     visitorCountryCode,
     visitorCountryName,
     promotionConfig,
+    entitlements,
+    updateEntitlementQuota,
   } = useStore();
 
   const isGPayAvailable = isGooglePayAvailable();
@@ -169,6 +178,7 @@ export const CheckoutModal: React.FC = () => {
   if (!isCheckoutOpen) return null;
 
   const cartTotals = calculateCartTotals(cart, promoCode, promoDiscountPercent, promotionConfig);
+  const digitalOnlyCart = isDigitalOnlyCart(cart);
   const discountAmountUSD = cartTotals.discount;
   const isFreeShipping = cartTotals.shipping === 0;
   const shippingAmountUSD = cartTotals.shipping;
@@ -178,12 +188,11 @@ export const CheckoutModal: React.FC = () => {
 
   const handleStep1Submit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (
-      !formData.name.trim() ||
-      !formData.email.trim() ||
-      !formData.address.trim() ||
-      !formData.city.trim()
-    ) {
+    if (!formData.name.trim() || !formData.email.trim()) {
+      addToast(t("checkout.fillRequired"), "warning");
+      return;
+    }
+    if (!digitalOnlyCart && (!formData.address.trim() || !formData.city.trim())) {
       addToast(t("checkout.fillRequired"), "warning");
       return;
     }
@@ -241,7 +250,7 @@ export const CheckoutModal: React.FC = () => {
           amount: totalAmountUSD,
           currency: "USD",
           description: itemDescription,
-          shippingPreference: "GET_FROM_FILE",
+          shippingPreference: digitalOnlyCart ? "NO_SHIPPING" : "GET_FROM_FILE",
         }),
       });
 
@@ -264,7 +273,7 @@ export const CheckoutModal: React.FC = () => {
     return actions.order.create({
       intent: "CAPTURE",
       application_context: {
-        shipping_preference: "GET_FROM_FILE",
+        shipping_preference: digitalOnlyCart ? "NO_SHIPPING" : "GET_FROM_FILE",
         brand_name: "DBUY Store",
         user_action: "PAY_NOW",
       },
@@ -352,11 +361,12 @@ export const CheckoutModal: React.FC = () => {
         customerName:
           verifiedRecipient.trim() || formData.name.trim(),
         email: (payerEmail || formData.email).trim(),
-        address:
-          verifiedAddress.trim() || formData.address.trim(),
-        city: (verifiedCity || formData.city).trim(),
-        zip: (verifiedZip || formData.zip).trim(),
-        country: finalCountry,
+        address: digitalOnlyCart
+          ? ""
+          : verifiedAddress.trim() || formData.address.trim(),
+        city: digitalOnlyCart ? "" : (verifiedCity || formData.city).trim(),
+        zip: digitalOnlyCart ? "" : (verifiedZip || formData.zip).trim(),
+        country: digitalOnlyCart ? "" : finalCountry,
         paymentMethod: "paypal",
         paypalTransactionId: txnId,
       });
@@ -386,10 +396,10 @@ export const CheckoutModal: React.FC = () => {
           placeOrder({
             customerName: (details.payer?.name || formData.name).trim(),
             email: (details.payer?.email || formData.email).trim(),
-            address: (details.payer?.address || formData.address).trim(),
-            city: (details.payer?.city || formData.city).trim(),
-            zip: (details.payer?.zip || formData.zip).trim(),
-            country: finalCountry,
+            address: digitalOnlyCart ? "" : (details.payer?.address || formData.address).trim(),
+            city: digitalOnlyCart ? "" : (details.payer?.city || formData.city).trim(),
+            zip: digitalOnlyCart ? "" : (details.payer?.zip || formData.zip).trim(),
+            country: digitalOnlyCart ? "" : finalCountry,
             paymentMethod: "applepay",
             applePayTransactionId: details.transactionId,
             paypalTransactionId: details.orderId || details.transactionId,
@@ -445,10 +455,10 @@ export const CheckoutModal: React.FC = () => {
           placeOrder({
             customerName: (details?.payer?.name || formData.name).trim(),
             email: (details?.payer?.email || formData.email).trim(),
-            address: (details?.payer?.address || formData.address).trim(),
-            city: (details?.payer?.city || formData.city).trim(),
-            zip: (details?.payer?.zip || formData.zip).trim(),
-            country: finalCountry,
+            address: digitalOnlyCart ? "" : (details?.payer?.address || formData.address).trim(),
+            city: digitalOnlyCart ? "" : (details?.payer?.city || formData.city).trim(),
+            zip: digitalOnlyCart ? "" : (details?.payer?.zip || formData.zip).trim(),
+            country: digitalOnlyCart ? "" : finalCountry,
             paymentMethod: "googlepay",
             googlePayTransactionId: orderID,
             paypalTransactionId: orderID,
@@ -536,10 +546,10 @@ export const CheckoutModal: React.FC = () => {
       placeOrder({
         customerName: (cardData.name || formData.name).trim(),
         email: formData.email.trim(),
-        address: formData.address.trim(),
-        city: formData.city.trim(),
-        zip: formData.zip.trim(),
-        country: formData.country.trim(),
+        address: digitalOnlyCart ? "" : formData.address.trim(),
+        city: digitalOnlyCart ? "" : formData.city.trim(),
+        zip: digitalOnlyCart ? "" : formData.zip.trim(),
+        country: digitalOnlyCart ? "" : formData.country.trim(),
         paymentMethod: "card",
         paypalTransactionId: orderID,
       });
@@ -668,68 +678,88 @@ export const CheckoutModal: React.FC = () => {
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  {t("checkout.address")} *
-                </label>
-                <input type="text"
-                  required
-                  value={formData.address}
-                  onChange={(e) =>
-                    setFormData({ ...formData, address: e.target.value })
-                  }
-                  placeholder="Street address, apartment, suite"
-                  className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-hidden placeholder:text-slate-400 dark:placeholder:text-slate-500"
-                />
-              </div>
+              {digitalOnlyCart ? (
+                <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/70 flex items-start gap-2.5">
+                  <FileArchive className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                  <div className="text-xs text-emerald-900 dark:text-emerald-100">
+                    <p className="font-bold">
+                      {language === "ka"
+                        ? "ციფრული პროდუქტი (.ZIP) — მიწოდების მისამართი არ არის საჭირო"
+                        : "Digital Download (.ZIP) — No shipping address required"}
+                    </p>
+                    <p className="text-[11px] text-emerald-700 dark:text-emerald-300 mt-0.5">
+                      {language === "ka"
+                        ? "გადახდის სერვერული დადასტურების შემდეგ ფაილი გაიხსნება თქვენს შეკვეთებში."
+                        : "Downloads unlock in My Orders after server-verified payment confirmation."}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      {t("checkout.address")} *
+                    </label>
+                    <input type="text"
+                      required
+                      value={formData.address}
+                      onChange={(e) =>
+                        setFormData({ ...formData, address: e.target.value })
+                      }
+                      placeholder="Street address, apartment, suite"
+                      className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-hidden placeholder:text-slate-400 dark:placeholder:text-slate-500"
+                    />
+                  </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t("checkout.city")} *
-                  </label>
-                  <input type="text"
-                    required
-                    value={formData.city}
-                    onChange={(e) =>
-                      setFormData({ ...formData, city: e.target.value })
-                    }
-                    placeholder="City"
-                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-hidden placeholder:text-slate-400 dark:placeholder:text-slate-500"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t("checkout.zip")}
-                  </label>
-                  <input type="text"
-                    value={formData.zip}
-                    onChange={(e) =>
-                      setFormData({ ...formData, zip: e.target.value })
-                    }
-                    placeholder="0105"
-                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-hidden placeholder:text-slate-400 dark:placeholder:text-slate-500 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    {t("checkout.country")}
-                  </label>
-                  <select
-                    value={formData.country}
-                    onChange={(e) =>
-                      setFormData({ ...formData, country: e.target.value })
-                    }
-                    className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-hidden cursor-pointer"
-                  >
-                    {ALL_COUNTRIES.map((c) => (
-                      <option key={c.code} value={c.name} className="bg-white dark:bg-slate-800 text-slate-900 dark:text-white">
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        {t("checkout.city")} *
+                      </label>
+                      <input type="text"
+                        required
+                        value={formData.city}
+                        onChange={(e) =>
+                          setFormData({ ...formData, city: e.target.value })
+                        }
+                        placeholder="City"
+                        className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-hidden placeholder:text-slate-400 dark:placeholder:text-slate-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        {t("checkout.zip")}
+                      </label>
+                      <input type="text"
+                        value={formData.zip}
+                        onChange={(e) =>
+                          setFormData({ ...formData, zip: e.target.value })
+                        }
+                        placeholder="0105"
+                        className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-hidden placeholder:text-slate-400 dark:placeholder:text-slate-500 font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        {t("checkout.country")}
+                      </label>
+                      <select
+                        value={formData.country}
+                        onChange={(e) =>
+                          setFormData({ ...formData, country: e.target.value })
+                        }
+                        className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl text-slate-900 dark:text-white focus:bg-white dark:focus:bg-slate-900 focus:ring-2 focus:ring-blue-500 focus:outline-hidden cursor-pointer"
+                      >
+                        {ALL_COUNTRIES.map((c) => (
+                          <option key={c.code} value={c.name} className="bg-white dark:bg-slate-800 text-slate-900 dark:text-white">
+                            {c.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </>
+              )}
 
               <div className="pt-4 flex items-center justify-end">
                 <button
@@ -845,39 +875,9 @@ export const CheckoutModal: React.FC = () => {
                 </div>
               </div>
 
-               {/* Apple Pay & Google Pay 2-Column Row */}
-               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                 {/* Left Card: Apple Pay */}
-                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-transparent dark:bg-slate-900 p-2.5 overflow-hidden">
-                   <button
-                     type="button"
-                     onClick={handleApplePay}
-                     className="bg-black hover:bg-neutral-900 text-white h-12 w-full rounded-xl flex items-center justify-center gap-1.5 transition-colors cursor-pointer select-none"
-                     aria-label="Buy with Apple Pay"
-                   >
-                     <span
-                       className="text-[16px] font-medium tracking-normal leading-none text-white"
-                       style={{ fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif' }}
-                     >
-                       Buy with
-                     </span>
-                     <svg
-                       className="h-[19px] w-auto fill-white -mt-[2px] ml-0.5"
-                       viewBox="0 0 384 512"
-                       xmlns="http://www.w3.org/2000/svg"
-                     >
-                       <path d="M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z" />
-                     </svg>
-                     <span
-                       className="text-[19px] font-semibold tracking-tight leading-none text-white -ml-0.5"
-                       style={{ fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif' }}
-                     >
-                       Pay
-                     </span>
-                   </button>
-                 </div>
-
-                 {/* Right Card: Google Pay - Official Brand Mark Pill */}
+               {/* Google Pay Row */}
+               <div className="grid grid-cols-1 gap-4">
+                 {/* Google Pay - Official Brand Mark Pill */}
                  <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-transparent dark:bg-slate-900 p-2.5 overflow-hidden">
                    <button
                      type="button"
@@ -1328,34 +1328,40 @@ export const CheckoutModal: React.FC = () => {
                   </div>
                 )}
 
-                <div className="flex justify-between items-center border-b border-slate-200 dark:border-slate-700 pb-2">
-                  <span className="text-slate-500 dark:text-slate-400">
-                    {t("checkout.estimatedDelivery")}
-                  </span>
-                  <span className="font-semibold text-slate-800 dark:text-slate-200">
-                    {t("delivery.businessDaysRange", {
-                      range: `${confirmedDeliveryRange.minDays}–${confirmedDeliveryRange.maxDays}`,
-                    })}
-                  </span>
-                </div>
+                {!isDigitalOnlyOrder(lastPlacedOrder) && (
+                  <>
+                    <div className="flex justify-between items-center border-b border-slate-200 dark:border-slate-700 pb-2">
+                      <span className="text-slate-500 dark:text-slate-400">
+                        {t("checkout.estimatedDelivery")}
+                      </span>
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        {t("delivery.businessDaysRange", {
+                          range: `${confirmedDeliveryRange.minDays}–${confirmedDeliveryRange.maxDays}`,
+                        })}
+                      </span>
+                    </div>
 
-                <div className="flex justify-between items-center border-b border-slate-200 dark:border-slate-700 pb-2">
-                  <span className="text-slate-500 dark:text-slate-400">
-                    {t("checkout.trackingNumber")}
-                  </span>
-                  <div className="flex items-center space-x-1">
-                    <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
-                      {lastPlacedOrder.trackingNumber}
-                    </span>
-                    <button
-                      onClick={copyTracking}
-                      className="p-1 text-slate-400 hover:text-blue-600 rounded-xs cursor-pointer"
-                      title="Copy Tracking Number"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
+                    {lastPlacedOrder.trackingNumber && (
+                      <div className="flex justify-between items-center border-b border-slate-200 dark:border-slate-700 pb-2">
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {t("checkout.trackingNumber")}
+                        </span>
+                        <div className="flex items-center space-x-1">
+                          <span className="font-mono font-bold text-slate-800 dark:text-slate-200">
+                            {lastPlacedOrder.trackingNumber}
+                          </span>
+                          <button
+                            onClick={copyTracking}
+                            className="p-1 text-slate-400 hover:text-blue-600 rounded-xs cursor-pointer"
+                            title="Copy Tracking Number"
+                          >
+                            <Copy className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
 
                 <div className="flex justify-between items-center pt-1 font-bold text-sm text-slate-900 dark:text-white">
                   <span className="font-bold">{t("checkout.totalToPay")}</span>
@@ -1364,6 +1370,29 @@ export const CheckoutModal: React.FC = () => {
                   </span>
                 </div>
               </div>
+
+              {lastPlacedOrder.items.some((it) => isDigitalOrderItem(it)) && (
+                <div className="max-w-sm mx-auto text-left space-y-2">
+                  {lastPlacedOrder.items
+                    .filter((it) => isDigitalOrderItem(it))
+                    .map((item, idx) => {
+                      const ent = entitlements.find(
+                        (e) => e.orderId === lastPlacedOrder.id && e.productId === item.productId
+                      );
+                      return (
+                        <DigitalDownloadRow
+                          key={`${item.productId}-${idx}`}
+                          order={lastPlacedOrder}
+                          item={item}
+                          entitlement={ent}
+                          language={language}
+                          sessionToken={user?.sessionToken}
+                          onEntitlementUpdated={updateEntitlementQuota}
+                        />
+                      );
+                    })}
+                </div>
+              )}
 
               <div className="flex items-center justify-center pt-2">
                 <button

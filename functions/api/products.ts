@@ -98,6 +98,8 @@ export const onRequest: PagesFunction<any> = async (context) => {
   try {
     // 1. GET: Fetch products safely with optional limit/pagination and restored real view counts
     if (request.method === 'GET') {
+      const adminAuth = await verifyAdminRequestDetailed(request, env).catch(() => ({ authorized: false }));
+      const isAdminCaller = Boolean(adminAuth?.authorized);
       const url = new URL(request.url);
       const limitParam = url.searchParams.get('limit');
       const offsetParam = url.searchParams.get('offset');
@@ -332,9 +334,51 @@ export const onRequest: PagesFunction<any> = async (context) => {
         const storedRatingRaw = Number(p.rating ?? 0);
         const storedReviewsCountRaw = Number(p.reviewsCount ?? p.reviews_count ?? p.review_count ?? 0);
 
+        const rawTypeVal = String(
+          p.type ?? p.product_type ?? p.productType ?? parsedMeta?.type ?? 'physical'
+        )
+          .trim()
+          .toLowerCase();
+        const productType: 'physical' | 'digital' = rawTypeVal === 'digital' ? 'digital' : 'physical';
+
+        let rawDigitalFile = p.digitalFile ?? p.digital_file ?? parsedMeta?.digitalFile ?? null;
+        if (typeof rawDigitalFile === 'string') {
+          try { rawDigitalFile = JSON.parse(rawDigitalFile); } catch { rawDigitalFile = null; }
+        }
+        const safeDigitalFile =
+          rawDigitalFile && typeof rawDigitalFile === 'object'
+            ? {
+                ...(isAdminCaller && rawDigitalFile.storagePath
+                  ? { storagePath: String(rawDigitalFile.storagePath) }
+                  : {}),
+                fileName: String(rawDigitalFile.fileName || 'download.zip'),
+                sizeBytes: Math.max(0, Number(rawDigitalFile.sizeBytes) || 0),
+                mimeType: String(rawDigitalFile.mimeType || 'application/zip'),
+                maxDownloads: Math.max(1, Number(rawDigitalFile.maxDownloads) || 5),
+                version: String(rawDigitalFile.version || '1.0'),
+              }
+            : undefined;
+
+        const safeParsedMeta = parsedMeta
+          ? (() => {
+              const clone = { ...parsedMeta };
+              if (!isAdminCaller && clone.digitalFile && typeof clone.digitalFile === 'object') {
+                const { storagePath: _hidden, ...pubFile } = clone.digitalFile;
+                clone.digitalFile = pubFile;
+              }
+              return clone;
+            })()
+          : undefined;
+
+        const weightRaw = Number(p.weightKg ?? p.weight_kg ?? parsedMeta?.weightKg ?? 0);
+        const weightKg = Number.isFinite(weightRaw) && weightRaw > 0 ? weightRaw : undefined;
+
         return {
           ...p,
           id: String(p.id),
+          type: productType,
+          ...(safeDigitalFile ? { digitalFile: safeDigitalFile } : { digitalFile: undefined }),
+          ...(weightKg !== undefined ? { weightKg } : {}),
           name: nameFallback,
           title: titleFallback,
           titleKa: stripAlibabaSuffix(p.title_ka || p.name_ka || titleFallback),
@@ -358,7 +402,7 @@ export const onRequest: PagesFunction<any> = async (context) => {
           image_path: primaryImg,
           images: imagesArr,
           variants: variantsArr,
-          ...(parsedMeta ? { metadata: parsedMeta } : {}),
+          ...(safeParsedMeta ? { metadata: safeParsedMeta } : {}),
           rating: Number.isFinite(storedRatingRaw) ? storedRatingRaw : 0,
           reviewsCount: Number.isFinite(storedReviewsCountRaw) ? storedReviewsCountRaw : 0,
           ...(Number.isFinite(savedAmazonRatingRaw) && savedAmazonRatingRaw > 0 && savedAmazonRatingRaw <= 5
@@ -428,7 +472,7 @@ export const onRequest: PagesFunction<any> = async (context) => {
         results: products,
         product_views: viewsMap,
         review_summaries: reviewSummariesMap,
-      }, 200, true);
+      }, 200, !isAdminCaller);
     }
 
     // 2. POST / PUT: Add or Update a product safely without data destruction (Admin Only)
@@ -529,6 +573,36 @@ export const onRequest: PagesFunction<any> = async (context) => {
           ? Math.round(amazonCountValRaw)
           : 0;
 
+        const productTypeVal: 'physical' | 'digital' =
+          String(product.type || product.productType || 'physical').trim().toLowerCase() === 'digital'
+            ? 'digital'
+            : 'physical';
+        const weightKgRaw = Number(product.weightKg ?? product.weight_kg ?? 0);
+        const weightKgVal = Number.isFinite(weightKgRaw) && weightKgRaw > 0 ? weightKgRaw : undefined;
+
+        let mergedMeta: Record<string, any> = {};
+        if (product.metadata && typeof product.metadata === 'object') {
+          mergedMeta = { ...product.metadata };
+        } else if (typeof product.metadata === 'string' && product.metadata.trim()) {
+          try { mergedMeta = JSON.parse(product.metadata); } catch {}
+        }
+        mergedMeta.type = productTypeVal;
+        if (weightKgVal !== undefined) mergedMeta.weightKg = weightKgVal;
+        if (productTypeVal === 'digital' && product.digitalFile && typeof product.digitalFile === 'object') {
+          const rawPath = String(product.digitalFile.storagePath || '').trim();
+          mergedMeta.digitalFile = {
+            ...(rawPath.startsWith('digital/') && !rawPath.includes('..') ? { storagePath: rawPath } : {}),
+            fileName: String(product.digitalFile.fileName || 'download.zip'),
+            sizeBytes: Math.max(0, Number(product.digitalFile.sizeBytes) || 0),
+            mimeType: String(product.digitalFile.mimeType || 'application/zip'),
+            maxDownloads: Math.max(1, Math.round(Number(product.digitalFile.maxDownloads) || 5)),
+            version: String(product.digitalFile.version || '1.0'),
+          };
+        } else if (productTypeVal === 'physical') {
+          delete mergedMeta.digitalFile;
+        }
+        const metadataJsonVal = JSON.stringify(mergedMeta);
+
         // Dictionary of all possible candidate values mapped to standard SQLite column names
         const candidateMap: Record<string, any> = {
           id: id,
@@ -546,6 +620,10 @@ export const onRequest: PagesFunction<any> = async (context) => {
           stock: stockVal,
           views: viewsVal,
           badge: badgeVal,
+          type: productTypeVal,
+          product_type: productTypeVal,
+          weight_kg: weightKgVal ?? null,
+          digital_file: mergedMeta.digitalFile ? JSON.stringify(mergedMeta.digitalFile) : null,
           rating: ratingVal,
           reviews_count: reviewsCountVal,
           review_count: reviewsCountVal,
@@ -554,9 +632,7 @@ export const onRequest: PagesFunction<any> = async (context) => {
           amazonrating: amazonRatingVal,
           amazon_reviews_count: amazonCountVal,
           amazonreviewscount: amazonCountVal,
-          metadata: product.metadata
-            ? (typeof product.metadata === 'string' ? product.metadata : JSON.stringify(product.metadata))
-            : '',
+          metadata: metadataJsonVal,
           specs: Array.isArray(product.specs)
             ? JSON.stringify(product.specs)
             : (typeof product.specs === 'string' ? product.specs : '[]'),
@@ -657,6 +733,9 @@ export const onRequest: PagesFunction<any> = async (context) => {
 
         savedProducts.push({
           id,
+          type: productTypeVal,
+          ...(weightKgVal !== undefined ? { weightKg: weightKgVal } : {}),
+          ...(mergedMeta.digitalFile ? { digitalFile: mergedMeta.digitalFile } : {}),
           name: nameVal,
           title: titleVal,
           titleKa: titleKaVal,
@@ -683,7 +762,7 @@ export const onRequest: PagesFunction<any> = async (context) => {
           ...(product.productOrigin ? { productOrigin: product.productOrigin } : {}),
           ...(product.sourceUrl ? { sourceUrl: product.sourceUrl } : {}),
           ...(Array.isArray(product.specs) ? { specs: product.specs } : {}),
-          ...(product.metadata ? { metadata: product.metadata } : {}),
+          metadata: mergedMeta,
           createdAt: nowIso,
         });
       }

@@ -404,8 +404,13 @@ export const calculateCartTotals = (
     }
   }
 
-  const isFreeShipping = subtotal >= 50 || cleanCode === 'FREESHIP';
-  const shipping = safeCart.length === 0 ? 0 : isFreeShipping ? 0 : 5.99;
+  const hasPhysicalItems = safeCart.some((item) => {
+    const rawType = item?.product?.type ?? item?.product?.product_type ?? item?.product?.metadata?.type;
+    return String(rawType || '').trim().toLowerCase() !== 'digital';
+  });
+  const isDigitalOnly = safeCart.length > 0 && !hasPhysicalItems;
+  const isFreeShipping = isDigitalOnly || subtotal >= 50 || cleanCode === 'FREESHIP';
+  const shipping = safeCart.length === 0 || isDigitalOnly ? 0 : isFreeShipping ? 0 : 5.99;
   const tax = subtotal > 0 ? Math.max(0, (subtotal - discount) * 0.05) : 0;
   const total = Math.max(0, subtotal - discount + shipping + tax);
 
@@ -419,5 +424,6 @@ export const calculateCartTotals = (
     total: Math.round(total * 100) / 100,
     promoValidOnCart,
     promoNotice,
+    isDigitalOnly,
   };
 };
