@@ -15,3 +15,7 @@
 
 /uploads/*
   Cache-Control: public, max-age=86400, must-revalidate
+
+/products.csv
+  Content-Type: text/csv; charset=utf-8
+  Cache-Control: public, max-age=300, must-revalidate

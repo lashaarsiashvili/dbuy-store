@@ -7,6 +7,7 @@ import { getProductType } from '../utils/productType';
 import { generateProductFeatures, isGeorgianText } from '../utils/productFeatures';
 import { generateProductAdCopy } from '../utils/adCopyGenerator';
 import { generateCleanSlug, getCanonicalProductPath, getStoredCustomSlug } from '../utils/seo';
+import { buildProductsFeedCsv, DEFAULT_FEED_GEL_RATE } from '../utils/productFeedCsv';
 import { saveImageBackupIDB } from '../utils/imageStorage';
 import { CachedImage } from './CachedImage';
 import { AdminAnalytics } from './AdminAnalytics';
@@ -216,6 +217,30 @@ export const AdminDashboard: React.FC = () => {
     } finally {
       setTimeout(() => setIsSyncing(false), 500);
     }
+  };
+
+  const handleDownloadProductsFeedCsv = () => {
+    const { csv, exportedCount, skippedCount } = buildProductsFeedCsv(products, {
+      gelRate: theme?.gelRate && theme.gelRate > 0 ? theme.gelRate : DEFAULT_FEED_GEL_RATE,
+      currency: 'GEL',
+      onlyActive: true,
+    });
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'products.csv';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    const skippedNote = skippedCount > 0 ? (isKa ? ` (${skippedCount} გამოტოვებული)` : ` (${skippedCount} skipped)`) : '';
+    addToast(
+      isKa
+        ? `products.csv ჩამოტვირთულია: ${exportedCount} პროდუქტი${skippedNote}`
+        : `Downloaded products.csv: ${exportedCount} products${skippedNote}`,
+      'success'
+    );
   };
 
   // Secret Slug Management
@@ -4025,7 +4050,7 @@ export const AdminDashboard: React.FC = () => {
                 </div>
 
                 {/* Right Action Buttons */}
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     onClick={() => handleOpenKlingStudio(null)}
                     className="px-3 py-2 rounded-xl bg-gradient-to-r from-purple-600 via-indigo-600 to-pink-600 hover:opacity-95 text-white text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-all cursor-pointer"
@@ -4033,6 +4058,16 @@ export const AdminDashboard: React.FC = () => {
                   >
                     <Video className="w-3.5 h-3.5 text-amber-300" />
                     <span>{isKa ? 'Kling AI ვიდეო' : 'Kling AI Video'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleDownloadProductsFeedCsv}
+                    className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:hover:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800 text-xs font-bold flex items-center space-x-1.5 transition-colors cursor-pointer"
+                    title={isKa ? 'კატალოგის products.csv ფიდის ჩამოტვირთვა' : 'Download products.csv catalog feed'}
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{isKa ? 'products.csv ჩამოტვირთვა' : 'Download products.csv'}</span>
                   </button>
 
                   <button

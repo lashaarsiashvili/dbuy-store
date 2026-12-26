@@ -82,7 +82,7 @@ export const onRequest: PagesFunction<{ DB?: D1Database }> = async (context) => 
     pathname.startsWith('/b/') ||
     pathname.startsWith('/uploads/') ||
     pathname.startsWith('/assets/') ||
-    /\.(?:png|jpe?g|webp|gif|svg|ico|css|js|json|woff2?|ttf|map|xml|txt)$/i.test(pathname)
+    /\.(?:png|jpe?g|webp|gif|svg|ico|css|js|json|woff2?|ttf|map|xml|txt|csv)$/i.test(pathname)
   ) {
     return next();
   }
