@@ -737,6 +737,9 @@ interface LocalCartEvent {
   user_id: string | null;
   user_email: string | null;
   anon_id: string;
+  country: string;
+  city: string | null;
+  device: 'mobile' | 'desktop';
   product_id: string;
   product_title: string;
   product_image: string | null;
@@ -748,6 +751,58 @@ interface LocalCartEvent {
 const liveCartEvents: LocalCartEvent[] = Array.isArray((storeDb as any).cartEvents)
   ? (storeDb as any).cartEvents
   : [];
+
+function extractExpressCookieValue(req: express.Request, cookieName: string): string {
+  const cookieHeader = (req.headers.cookie as string | undefined) || '';
+  if (!cookieHeader) return '';
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    if (part.slice(0, idx).trim() === cookieName) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return '';
+      }
+    }
+  }
+  return '';
+}
+
+function detectExpressGeoAndDevice(req: express.Request): {
+  country: string;
+  city: string | null;
+  device: 'mobile' | 'desktop';
+} {
+  const rawCountry = String(
+    req.headers['cf-ipcountry'] ||
+      req.headers['x-vercel-ip-country'] ||
+      req.headers['x-country'] ||
+      ''
+  )
+    .trim()
+    .toUpperCase();
+  const country =
+    /^[A-Z]{2}$/.test(rawCountry) && rawCountry !== 'XX' && rawCountry !== 'T1'
+      ? rawCountry
+      : 'Unknown';
+  const rawCity = String(req.headers['cf-ipcity'] || req.headers['x-vercel-ip-city'] || '').trim();
+  const city = rawCity ? rawCity.slice(0, 100) : null;
+  const ua = String(req.headers['user-agent'] || '');
+  const device: 'mobile' | 'desktop' =
+    /android|webos|iphone|ipad|ipod|blackberry|iemobile|opera mini|mobile|tablet/i.test(ua)
+      ? 'mobile'
+      : 'desktop';
+  return { country, city, device };
+}
+
+function sanitizeExpressOptionalEmail(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned || cleaned.length > 254) return null;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleaned)) return null;
+  return cleaned;
+}
 
 function resolveExpressCartActor(req: express.Request): {
   actorType: 'google' | 'guest';
@@ -808,12 +863,12 @@ app.post('/api/analytics/cart-event', (req, res) => {
     const body = req.body || {};
     const rawEventType = String(body.event_type || '').trim().toLowerCase();
     if (rawEventType !== 'add_to_cart' && rawEventType !== 'remove_from_cart') {
-      res.status(400).json({ success: false, error: 'Invalid event_type' });
+      res.status(400).json({ ok: false, success: false, error: 'Invalid event_type' });
       return;
     }
     const productId = String(body.product_id || '').trim().slice(0, 160);
     if (!productId) {
-      res.status(400).json({ success: false, error: 'product_id is required' });
+      res.status(400).json({ ok: false, success: false, error: 'product_id is required' });
       return;
     }
     const productTitle = String(body.product_title || 'Product').trim().slice(0, 240) || 'Product';
@@ -824,7 +879,7 @@ app.post('/api/analytics/cart-event', (req, res) => {
       if (!lower.startsWith('javascript:') && !lower.startsWith('vbscript:') && !lower.startsWith('data:')) {
         cleanUrl = cleanUrl.replace(/^https?:\/\/ais-(?:dev|pre)-[^/]+(\/uploads\/)/i, '$1');
         if (cleanUrl.startsWith('/') || cleanUrl.startsWith('https://') || cleanUrl.startsWith('http://')) {
-          productImage = cleanUrl.slice(0, 1000);
+          productImage = cleanUrl.slice(0, 500);
         }
       }
     }
@@ -832,23 +887,33 @@ app.post('/api/analytics/cart-event', (req, res) => {
     const quantity = Number.isFinite(rawQty) ? Math.max(1, Math.min(999, Math.round(rawQty))) : 1;
     const rawPrice = Number(body.price_usd);
     if (!Number.isFinite(rawPrice) || rawPrice < 0 || rawPrice > 1_000_000) {
-      res.status(400).json({ success: false, error: 'Valid price_usd is required' });
+      res.status(400).json({ ok: false, success: false, error: 'Valid price_usd is required' });
       return;
     }
-    const anonId = String(body.anon_id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+    const anonId = String(body.anon_id || extractExpressCookieValue(req, 'dbuy_anon_id') || '')
+      .trim()
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 128);
     if (!anonId) {
-      res.status(400).json({ success: false, error: 'anon_id is required' });
+      res.status(400).json({ ok: false, success: false, error: 'anon_id is required' });
       return;
     }
 
+    const { country, city, device } = detectExpressGeoAndDevice(req);
     const sessionActor = resolveExpressCartActor(req);
+    const fallbackEmail = sessionActor.userEmail ? null : sanitizeExpressOptionalEmail(body.user_email);
+    const userEmail = sessionActor.userEmail || fallbackEmail;
+
     const event: LocalCartEvent = {
       id: `ce_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
       event_type: rawEventType,
       actor_type: sessionActor.actorType,
       user_id: sessionActor.userId,
-      user_email: sessionActor.userEmail,
+      user_email: userEmail,
       anon_id: anonId,
+      country,
+      city,
+      device,
       product_id: productId,
       product_title: productTitle,
       product_image: productImage,
@@ -862,15 +927,20 @@ app.post('/api/analytics/cart-event', (req, res) => {
     (storeDb as any).cartEvents = liveCartEvents;
     saveStoreDatabase();
 
-    res.status(201).json({
+    res.status(200).json({
+      ok: true,
       success: true,
       id: event.id,
       event_type: event.event_type,
       actor_type: event.actor_type,
+      user_email: event.user_email,
+      country: event.country,
+      city: event.city,
+      device: event.device,
       created_at: event.created_at,
     });
   } catch (err: any) {
-    res.status(500).json({ success: false, error: err?.message || 'Failed to record cart event' });
+    res.status(500).json({ ok: false, success: false, error: err?.message || 'Failed to record cart event' });
   }
 });
 
@@ -912,7 +982,7 @@ app.get('/api/admin/analytics/cart-activity', (req, res) => {
     const latestRemovalByKey = new Map<string, string>();
 
     for (const ev of inRange) {
-      const personKey = (ev.user_id && ev.user_id.trim()) || ev.anon_id;
+      const personKey = (ev.user_id && ev.user_id.trim()) || (ev.user_email && ev.user_email.trim()) || ev.anon_id;
       uniquePeople.add(personKey);
       if (ev.actor_type === 'google') {
         googleUsers.add((ev.user_id && ev.user_id.trim()) || ev.user_email || ev.anon_id);
@@ -939,14 +1009,23 @@ app.get('/api/admin/analytics/cart-activity', (req, res) => {
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
       .slice(0, limit)
       .map((ev) => {
-        if (ev.event_type === 'add_to_cart') {
-          const personKey = (ev.user_id && ev.user_id.trim()) || ev.anon_id;
-          const removedAt = latestRemovalByKey.get(`${personKey}::${ev.product_id}`);
-          if (removedAt && removedAt >= ev.created_at) {
-            return { ...ev, removed_later: true };
+        const normalized = {
+          ...ev,
+          country: ev.country || 'Unknown',
+          city: ev.city || null,
+          device: ev.device === 'mobile' ? 'mobile' : 'desktop',
+        };
+        if (normalized.event_type === 'add_to_cart') {
+          const personKey =
+            (normalized.user_id && normalized.user_id.trim()) ||
+            (normalized.user_email && normalized.user_email.trim()) ||
+            normalized.anon_id;
+          const removedAt = latestRemovalByKey.get(`${personKey}::${normalized.product_id}`);
+          if (removedAt && removedAt >= normalized.created_at) {
+            return { ...normalized, removed_later: true };
           }
         }
-        return ev;
+        return normalized;
       });
 
     res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate, max-age=0');

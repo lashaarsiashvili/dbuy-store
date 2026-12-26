@@ -444,7 +444,7 @@ export const CartDrawer: React.FC = () => {
 
                 <div className="text-center">
                   <button
-                    onClick={clearCart}
+                    onClick={() => clearCart(true)}
                     className="text-[11px] text-slate-400 hover:text-red-600 transition-colors cursor-pointer"
                   >
                     {t('cart.clear')}

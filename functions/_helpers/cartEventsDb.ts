@@ -1,11 +1,12 @@
 // Safe additive D1 helper for append-only `cart_events` activity log.
-// STRICT SAFETY: Only creates/reads/appends to the `cart_events` table.
+// STRICT SAFETY: Only creates/upgrades/reads/appends to the `cart_events` table.
 // Never modifies, deletes, or drops existing products, orders, billboards, users, analytics, or R2 media.
 
 import { extractSessionTokenCookie, isAdminEmail } from './ordersDb';
 
 export type CartEventType = 'add_to_cart' | 'remove_from_cart';
 export type CartActorType = 'google' | 'guest';
+export type CartDeviceType = 'mobile' | 'desktop';
 export type CartActivityRange = 'today' | '7d' | '30d' | 'all';
 export type CartActivityFilter = 'all' | 'google' | 'guest' | 'removed';
 
@@ -16,6 +17,9 @@ export interface CartEventRow {
   user_id: string | null;
   user_email: string | null;
   anon_id: string;
+  country: string;
+  city: string | null;
+  device: CartDeviceType;
   product_id: string;
   product_title: string;
   product_image: string | null;
@@ -36,11 +40,11 @@ export interface CartActivitySummary {
 const DAY_MS = 86_400_000;
 const TBILISI_OFFSET_MS = 4 * 60 * 60_000; // UTC+4 (Asia/Tbilisi)
 
-let cartEventsTableInitialized = false;
+let cartEventsTableSchemaReady = false;
 
 export async function ensureCartEventsTable(db: any): Promise<boolean> {
   if (!db || typeof db.prepare !== 'function') return false;
-  if (cartEventsTableInitialized) return true;
+  if (cartEventsTableSchemaReady) return true;
   try {
     await db.exec(`
       CREATE TABLE IF NOT EXISTS cart_events (
@@ -50,6 +54,9 @@ export async function ensureCartEventsTable(db: any): Promise<boolean> {
         user_id TEXT NULL,
         user_email TEXT NULL,
         anon_id TEXT NOT NULL,
+        country TEXT NULL,
+        city TEXT NULL,
+        device TEXT NULL,
         product_id TEXT NOT NULL,
         product_title TEXT NOT NULL,
         product_image TEXT NULL,
@@ -57,17 +64,102 @@ export async function ensureCartEventsTable(db: any): Promise<boolean> {
         price_usd REAL NOT NULL,
         created_at TEXT NOT NULL
       );
+    `);
+
+    // Safe additive column migration for tables created under Migration 0012
+    const info = await db.prepare('PRAGMA table_info(cart_events)').all().catch(() => ({ results: [] }));
+    const existingCols = new Set<string>();
+    if (Array.isArray(info?.results)) {
+      for (const row of info.results) {
+        if (row && typeof row.name === 'string') {
+          existingCols.add(row.name.toLowerCase());
+        }
+      }
+    }
+
+    const additiveCols: Array<[string, string]> = [
+      ['country', 'TEXT NULL'],
+      ['city', 'TEXT NULL'],
+      ['device', 'TEXT NULL'],
+    ];
+    for (const [colName, colDef] of additiveCols) {
+      if (existingCols.size > 0 && !existingCols.has(colName)) {
+        await db.exec(`ALTER TABLE cart_events ADD COLUMN ${colName} ${colDef};`).catch(() => {});
+        existingCols.add(colName);
+      }
+    }
+
+    await db.exec(`
       CREATE INDEX IF NOT EXISTS idx_cart_events_created_at ON cart_events(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_cart_events_type_created ON cart_events(event_type, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_cart_events_actor_created ON cart_events(actor_type, created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_cart_events_product_id ON cart_events(product_id);
+      CREATE INDEX IF NOT EXISTS idx_cart_events_country ON cart_events(country);
     `);
-    cartEventsTableInitialized = true;
+
+    cartEventsTableSchemaReady = true;
     return true;
   } catch (err) {
     console.warn('[cartEventsDb] ensureCartEventsTable warning:', err);
     return false;
   }
+}
+
+export function extractCookieValue(request: Request, cookieName: string): string {
+  const cookieHeader = request.headers.get('Cookie') || '';
+  if (!cookieHeader) return '';
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    if (part.slice(0, idx).trim() === cookieName) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return '';
+      }
+    }
+  }
+  return '';
+}
+
+export function detectRequestGeoAndDevice(request: Request): {
+  country: string;
+  city: string | null;
+  device: CartDeviceType;
+} {
+  const cf = (request as any)?.cf;
+  const rawCountry = String(
+    request.headers.get('CF-IPCountry') ||
+      request.headers.get('cf-ipcountry') ||
+      cf?.country ||
+      ''
+  )
+    .trim()
+    .toUpperCase();
+
+  const country =
+    /^[A-Z]{2}$/.test(rawCountry) && rawCountry !== 'XX' && rawCountry !== 'T1'
+      ? rawCountry
+      : 'Unknown';
+
+  const rawCity = String(
+    cf?.city || request.headers.get('CF-IPCity') || request.headers.get('cf-ipcity') || ''
+  ).trim();
+  const city = rawCity ? rawCity.slice(0, 100) : null;
+
+  const ua = String(request.headers.get('User-Agent') || request.headers.get('user-agent') || '');
+  const isMobile = /android|webos|iphone|ipad|ipod|blackberry|iemobile|opera mini|mobile|tablet/i.test(ua);
+  const device: CartDeviceType = isMobile ? 'mobile' : 'desktop';
+
+  return { country, city, device };
+}
+
+export function sanitizeOptionalEmail(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw.trim().toLowerCase();
+  if (!cleaned || cleaned.length > 254) return null;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleaned)) return null;
+  return cleaned;
 }
 
 export function sanitizeCartImageUrl(raw: unknown): string | null {
@@ -85,7 +177,7 @@ export function sanitizeCartImageUrl(raw: unknown): string | null {
   // Keep image URLs relative to /uploads/... so preview origins never leak into D1
   url = url.replace(/^https?:\/\/ais-(?:dev|pre)-[^/]+(\/uploads\/)/i, '$1');
   if (url.startsWith('/') || url.startsWith('https://') || url.startsWith('http://')) {
-    return url.slice(0, 1000);
+    return url.slice(0, 500);
   }
   return null;
 }
@@ -314,7 +406,7 @@ export async function queryCartActivityFromD1(
     .prepare(
       `SELECT
          COUNT(CASE WHEN event_type = 'add_to_cart' THEN 1 END) AS total_add_events,
-         COUNT(DISTINCT COALESCE(NULLIF(TRIM(user_id), ''), anon_id)) AS unique_people_count,
+         COUNT(DISTINCT COALESCE(NULLIF(TRIM(user_id), ''), NULLIF(TRIM(user_email), ''), anon_id)) AS unique_people_count,
          COUNT(DISTINCT CASE WHEN actor_type = 'google' THEN COALESCE(NULLIF(TRIM(user_id), ''), NULLIF(TRIM(user_email), '')) END) AS google_users_count,
          COUNT(DISTINCT CASE WHEN actor_type = 'guest' THEN anon_id END) AS guest_users_count,
          COUNT(CASE WHEN event_type = 'remove_from_cart' THEN 1 END) AS removed_count
@@ -347,6 +439,7 @@ export async function queryCartActivityFromD1(
   const listRes = await db
     .prepare(
       `SELECT id, event_type, actor_type, user_id, user_email, anon_id,
+              country, city, device,
               product_id, product_title, product_image, quantity, price_usd, created_at
        FROM cart_events
        ${eventWhere}
@@ -365,6 +458,9 @@ export async function queryCartActivityFromD1(
         user_id: r.user_id ? String(r.user_id) : null,
         user_email: r.user_email ? String(r.user_email) : null,
         anon_id: String(r.anon_id || ''),
+        country: r.country && String(r.country).trim() ? String(r.country).trim().toUpperCase() : 'Unknown',
+        city: r.city && String(r.city).trim() ? String(r.city).trim() : null,
+        device: r.device === 'mobile' ? 'mobile' : 'desktop',
         product_id: String(r.product_id || ''),
         product_title: String(r.product_title || 'Product'),
         product_image: sanitizeCartImageUrl(r.product_image),
@@ -378,7 +474,7 @@ export async function queryCartActivityFromD1(
   const latestRemovalByKey = new Map<string, string>();
   for (const row of rawRows) {
     if (row.event_type === 'remove_from_cart') {
-      const key = `${row.user_id || row.anon_id}::${row.product_id}`;
+      const key = `${row.user_id || row.user_email || row.anon_id}::${row.product_id}`;
       const existing = latestRemovalByKey.get(key);
       if (!existing || row.created_at > existing) {
         latestRemovalByKey.set(key, row.created_at);
@@ -388,7 +484,7 @@ export async function queryCartActivityFromD1(
 
   const events = rawRows.map((row) => {
     if (row.event_type === 'add_to_cart') {
-      const key = `${row.user_id || row.anon_id}::${row.product_id}`;
+      const key = `${row.user_id || row.user_email || row.anon_id}::${row.product_id}`;
       const removedAt = latestRemovalByKey.get(key);
       if (removedAt && removedAt >= row.created_at) {
         return { ...row, removed_later: true };

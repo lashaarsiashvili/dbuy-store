@@ -10,12 +10,22 @@ import {
   Trash2,
   CheckCircle2,
   AlertCircle,
+  Mail,
+  Smartphone,
+  Monitor,
+  FlaskConical,
+  X,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import {
   formatShortGuestLabel,
   formatTbilisiDateTime,
+  getCountryFlagFromCode,
+  getCountryNameFromCode,
+  readClientSessionToken,
   sanitizeCartProductImage,
+  sendDiagnosticCartEvent,
+  type TestCartEventResult,
 } from '../utils/cartActivity';
 import { getCanonicalProductPath } from '../utils/seo';
 
@@ -29,6 +39,9 @@ export interface CartActivityEvent {
   user_id: string | null;
   user_email: string | null;
   anon_id: string;
+  country: string;
+  city: string | null;
+  device: 'mobile' | 'desktop';
   product_id: string;
   product_title: string;
   product_image: string | null;
@@ -68,6 +81,8 @@ const FILTER_OPTIONS: Array<{ id: CartActivityFilter; label: string }> = [
   { id: 'guest', label: 'Guests' },
   { id: 'removed', label: 'Removed Later' },
 ];
+
+const SAFE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 const ProductThumb: React.FC<{ src?: string | null; alt: string }> = ({ src, alt }) => {
   const safeSrc = sanitizeCartProductImage(src);
@@ -126,6 +141,8 @@ export const CartActivityLog: React.FC<CartActivityLogProps> = ({
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [isSendingTest, setIsSendingTest] = useState(false);
+  const [testResult, setTestResult] = useState<TestCartEventResult | null>(null);
 
   useEffect(() => {
     try {
@@ -152,11 +169,7 @@ export const CartActivityLog: React.FC<CartActivityLogProps> = ({
           (typeof localStorage !== 'undefined'
             ? localStorage.getItem('dbuy_admin_secret_slug') || ''
             : '');
-        const activeToken =
-          storeUser?.sessionToken ||
-          (typeof localStorage !== 'undefined'
-            ? localStorage.getItem('dbuy_session_token') || ''
-            : '');
+        const activeToken = readClientSessionToken(storeUser?.sessionToken);
 
         const headers: Record<string, string> = {
           'Cache-Control': 'no-store',
@@ -175,7 +188,8 @@ export const CartActivityLog: React.FC<CartActivityLogProps> = ({
         );
 
         if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
+          const errBody = await res.json().catch(() => null);
+          throw new Error(errBody?.error || `HTTP ${res.status}`);
         }
 
         const data = await res.json();
@@ -224,6 +238,43 @@ export const CartActivityLog: React.FC<CartActivityLogProps> = ({
     fetchCartActivity(false);
   };
 
+  const handleSendTestEvent = async () => {
+    setIsSendingTest(true);
+    try {
+      const sample = (storeProducts as any[])[0];
+      const sampleImage =
+        sample?.image ||
+        (Array.isArray(sample?.images) && sample.images[0]
+          ? typeof sample.images[0] === 'string'
+            ? sample.images[0]
+            : sample.images[0]?.url
+          : '');
+      const result = await sendDiagnosticCartEvent({
+        product_id: sample?.id ? String(sample.id) : 'test-d1-check',
+        product_title: sample?.title || sample?.name || 'Test Cart Event (D1 Check)',
+        product_image: sampleImage,
+        price_usd: Number(sample?.price) > 0 ? Number(sample.price) : 9.99,
+        user_id: storeUser?.isLoggedIn ? storeUser.id || storeUser.userId || storeUser.googleId || null : null,
+        user_email: storeUser?.isLoggedIn ? storeUser.email || null : null,
+        session_token: storeUser?.isLoggedIn ? storeUser.sessionToken || null : null,
+      });
+      setTestResult(result);
+      if (result.ok) {
+        await fetchCartActivity(true);
+        onSyncAll?.();
+      }
+    } catch (err: any) {
+      setTestResult({
+        httpStatus: 0,
+        ok: false,
+        responseJson: { ok: false, error: err?.message || 'Network error' },
+        rawText: err?.message || 'Network error',
+      });
+    } finally {
+      setIsSendingTest(false);
+    }
+  };
+
   const resolveProductLink = (ev: CartActivityEvent): { href: string; image: string | null } => {
     const catalogItem = productLookup.get(String(ev.product_id || '').trim().toLowerCase());
     const href = catalogItem
@@ -240,12 +291,29 @@ export const CartActivityLog: React.FC<CartActivityLogProps> = ({
     return { href, image: fallbackImg };
   };
 
+  const renderSafeMailto = (email: string) => {
+    const clean = email.trim().toLowerCase();
+    if (!SAFE_EMAIL_RE.test(clean)) {
+      return <span className="text-slate-200 text-xs font-medium">{email}</span>;
+    }
+    return (
+      <a
+        href={`mailto:${encodeURIComponent(clean)}`}
+        className="inline-flex items-center gap-1 text-cyan-300 hover:text-cyan-200 hover:underline text-xs font-medium max-w-[230px] truncate"
+        title={`Email ${clean}`}
+      >
+        <Mail className="w-3 h-3 shrink-0 opacity-80" />
+        <span className="truncate">{clean}</span>
+      </a>
+    );
+  };
+
   return (
-    <div className="bg-[#0e131f] border border-slate-800/90 p-6 md:p-7 rounded-3xl shadow-xl space-y-6">
+    <div className="bg-[#0e131f] border border-slate-800/90 p-6 md:p-7 rounded-3xl shadow-xl space-y-5">
       {/* Header Row */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <ShoppingCart className="w-5 h-5 text-cyan-400" />
             <h3 className="text-xl font-bold text-white">Live Cart Activity</h3>
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-[11px] font-semibold">
@@ -254,20 +322,74 @@ export const CartActivityLog: React.FC<CartActivityLogProps> = ({
             </span>
           </div>
           <p className="text-slate-400 text-xs">
-            Tracks both signed-in Google users and anonymous guests • UTC+4 (Asia/Tbilisi)
+            Tracks email, country &amp; device for signed-in users and guests • UTC+4 (Asia/Tbilisi)
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleRefreshClick}
-          disabled={isRefreshing}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#141926] hover:bg-[#1b2234] border border-slate-700/80 rounded-xl text-xs font-semibold text-slate-200 hover:text-white transition-all cursor-pointer self-start lg:self-auto"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 text-cyan-400 ${isRefreshing ? 'animate-spin' : ''}`} />
-          <span>Refresh / Sync Now</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+          <button
+            type="button"
+            onClick={handleSendTestEvent}
+            disabled={isSendingTest}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-blue-600/15 hover:bg-blue-600/25 border border-blue-500/35 rounded-xl text-xs font-semibold text-blue-300 hover:text-blue-200 transition-all cursor-pointer disabled:opacity-60"
+            title="Sends a real POST /api/analytics/cart-event to verify D1 writes immediately"
+          >
+            {isSendingTest ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FlaskConical className="w-3.5 h-3.5" />
+            )}
+            <span>Send Test Event</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRefreshClick}
+            disabled={isRefreshing}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#141926] hover:bg-[#1b2234] border border-slate-700/80 rounded-xl text-xs font-semibold text-slate-200 hover:text-white transition-all cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-cyan-400 ${isRefreshing ? 'animate-spin' : ''}`} />
+            <span>Refresh / Sync Now</span>
+          </button>
+        </div>
       </div>
+
+      {/* Diagnostic Test Event Output */}
+      {testResult && (
+        <div
+          className={`rounded-2xl border p-4 text-xs ${
+            testResult.ok
+              ? 'bg-emerald-950/30 border-emerald-500/40 text-emerald-200'
+              : 'bg-rose-950/30 border-rose-500/40 text-rose-200'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-3 mb-2">
+            <div className="flex items-center gap-2 font-bold">
+              {testResult.ok ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+              )}
+              <span>
+                POST /api/analytics/cart-event → HTTP {testResult.httpStatus || 'ERR'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setTestResult(null)}
+              className="p-1 rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
+              aria-label="Close test result"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <pre className="overflow-x-auto bg-[#070b12] border border-slate-800/90 rounded-xl p-3 text-[11px] font-mono text-slate-200 leading-relaxed">
+            {testResult.responseJson
+              ? JSON.stringify(testResult.responseJson, null, 2)
+              : testResult.rawText || '(empty response)'}
+          </pre>
+        </div>
+      )}
 
       {/* Summary KPI Strip */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
@@ -364,9 +486,9 @@ export const CartActivityLog: React.FC<CartActivityLogProps> = ({
               <thead>
                 <tr className="border-b border-slate-800/90 bg-[#121826] text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
                   <th className="py-3.5 px-4 whitespace-nowrap">Date &amp; Time</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">User</th>
+                  <th className="py-3.5 px-4 whitespace-nowrap">User / Contact</th>
+                  <th className="py-3.5 px-4 whitespace-nowrap">Country &amp; Device</th>
                   <th className="py-3.5 px-4">Product</th>
-                  <th className="py-3.5 px-4 text-center whitespace-nowrap">Quantity</th>
                   <th className="py-3.5 px-4 text-right whitespace-nowrap">Status</th>
                 </tr>
               </thead>
@@ -375,6 +497,10 @@ export const CartActivityLog: React.FC<CartActivityLogProps> = ({
                   const isAdded = ev.event_type === 'add_to_cart';
                   const isGoogle = ev.actor_type === 'google';
                   const { href, image } = resolveProductLink(ev);
+                  const countryCode = ev.country || 'Unknown';
+                  const flag = getCountryFlagFromCode(countryCode);
+                  const countryName = getCountryNameFromCode(countryCode);
+                  const isMobile = ev.device === 'mobile';
 
                   return (
                     <tr
@@ -386,33 +512,74 @@ export const CartActivityLog: React.FC<CartActivityLogProps> = ({
                         {formatTbilisiDateTime(ev.created_at)}
                       </td>
 
-                      {/* 2. User (Google badge + email OR Guest badge + short anon_id) */}
+                      {/* 2. User / Contact */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
-                        {isGoogle ? (
-                          <div className="flex items-center gap-2">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-500/15 border border-blue-500/30 text-blue-300 text-[11px] font-semibold">
-                              <UserCheck className="w-3 h-3" />
-                              Google
-                            </span>
-                            <span className="text-slate-200 text-xs font-medium max-w-[200px] truncate">
-                              {ev.user_email || ev.user_id || 'Signed-in User'}
-                            </span>
-                          </div>
-                        ) : (
-                          <div className="flex items-center gap-2">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-700/40 border border-slate-600/50 text-slate-300 text-[11px] font-semibold">
-                              <UserIcon className="w-3 h-3" />
-                              Guest
-                            </span>
-                            <span className="text-slate-400 text-xs font-mono">
-                              {formatShortGuestLabel(ev.anon_id)}
-                            </span>
-                          </div>
-                        )}
+                        <div className="flex flex-col gap-1">
+                          {isGoogle ? (
+                            <div className="flex items-center gap-2">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-500/15 border border-blue-500/30 text-blue-300 text-[11px] font-semibold">
+                                <UserCheck className="w-3 h-3" />
+                                Google
+                              </span>
+                              {ev.user_email ? (
+                                renderSafeMailto(ev.user_email)
+                              ) : (
+                                <span className="text-slate-300 text-xs font-medium">
+                                  {ev.user_id || 'Signed-in User'}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-2">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-700/40 border border-slate-600/50 text-slate-300 text-[11px] font-semibold">
+                                <UserIcon className="w-3 h-3" />
+                                Guest
+                              </span>
+                              {ev.user_email ? (
+                                renderSafeMailto(ev.user_email)
+                              ) : (
+                                <span className="text-slate-400 text-xs font-mono">
+                                  {formatShortGuestLabel(ev.anon_id)}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
                       </td>
 
-                      {/* 3. Product (Thumbnail + clickable title link + USD price) */}
-                      <td className="py-3.5 px-4 min-w-[240px]">
+                      {/* 3. Country & Device */}
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <div className="flex flex-col gap-1">
+                          <div
+                            className="inline-flex items-center gap-1.5 text-xs text-slate-200 font-medium"
+                            title={ev.city ? `${ev.city}, ${countryName}` : countryName}
+                          >
+                            <span className="text-sm leading-none">{flag}</span>
+                            <span>{countryCode === 'Unknown' ? 'Unknown' : `${countryCode}`}</span>
+                            {ev.city && (
+                              <span className="text-slate-400 text-[11px] truncate max-w-[110px]">
+                                • {ev.city}
+                              </span>
+                            )}
+                          </div>
+                          <div className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                            {isMobile ? (
+                              <>
+                                <Smartphone className="w-3 h-3 text-cyan-400/80" />
+                                <span>Mobile</span>
+                              </>
+                            ) : (
+                              <>
+                                <Monitor className="w-3 h-3 text-slate-400" />
+                                <span>Desktop</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+
+                      {/* 4. Product (Thumbnail + title + USD price + qty) */}
+                      <td className="py-3.5 px-4 min-w-[230px]">
                         <div className="flex items-center gap-3">
                           <ProductThumb src={image} alt={ev.product_title} />
                           <div className="min-w-0">
@@ -420,24 +587,22 @@ export const CartActivityLog: React.FC<CartActivityLogProps> = ({
                               href={href}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-white hover:text-cyan-400 font-semibold text-xs sm:text-sm transition-colors max-w-[300px] truncate"
+                              className="inline-flex items-center gap-1 text-white hover:text-cyan-400 font-semibold text-xs sm:text-sm transition-colors max-w-[280px] truncate"
                               title={ev.product_title}
                             >
                               <span className="truncate">{ev.product_title}</span>
                               <ExternalLink className="w-3 h-3 shrink-0 opacity-60" />
                             </a>
-                            <div className="text-emerald-400 text-xs font-semibold tabular-nums mt-0.5">
-                              ${Number(ev.price_usd || 0).toFixed(2)} USD
+                            <div className="flex items-center gap-2 mt-0.5 text-xs tabular-nums">
+                              <span className="text-emerald-400 font-semibold">
+                                ${Number(ev.price_usd || 0).toFixed(2)} USD
+                              </span>
+                              <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-[#161d2f] border border-slate-700/60 text-slate-300 text-[11px] font-bold">
+                                ×{Math.max(1, Number(ev.quantity) || 1)}
+                              </span>
                             </div>
                           </div>
                         </div>
-                      </td>
-
-                      {/* 4. Quantity */}
-                      <td className="py-3.5 px-4 text-center whitespace-nowrap">
-                        <span className="inline-flex items-center justify-center min-w-[28px] px-2 py-0.5 rounded-md bg-[#161d2f] border border-slate-700/60 text-slate-200 text-xs font-bold tabular-nums">
-                          ×{Math.max(1, Number(ev.quantity) || 1)}
-                        </span>
                       </td>
 
                       {/* 5. Status */}

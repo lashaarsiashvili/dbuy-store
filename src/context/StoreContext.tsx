@@ -178,7 +178,7 @@ interface StoreContextType {
   ) => void;
   updateCartQuantity: (productId: string, quantity: number, selectedOption?: string) => void;
   removeFromCart: (productId: string, selectedOption?: string) => void;
-  clearCart: () => void;
+  clearCart: (trackRemoval?: boolean) => void;
   cartTotalCount: number;
   cartSubtotalUSD: number;
   promoCode: string;
@@ -2728,6 +2728,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       removeFromCart(productId, selectedOption);
       return;
     }
+    const existingItem = cart.find(
+      item => item.product.id === productId && (selectedOption === undefined || item.selectedOption === selectedOption)
+    );
     setCart(prev => {
       const next = prev.map(item =>
         item.product.id === productId && (selectedOption === undefined || item.selectedOption === selectedOption)
@@ -2742,6 +2745,29 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       } catch (e) {}
       return next;
     });
+    if (existingItem && existingItem.quantity !== quantity) {
+      const delta = quantity - existingItem.quantity;
+      const p = existingItem.product;
+      const primaryImg =
+        existingItem.variantImage ||
+        p.image ||
+        (Array.isArray(p.images) && p.images[0]
+          ? typeof p.images[0] === 'string'
+            ? p.images[0]
+            : (p.images[0] as any)?.url
+          : '');
+      trackCartEvent({
+        event_type: delta > 0 ? 'add_to_cart' : 'remove_from_cart',
+        product_id: String(p.id),
+        product_title: String(p.title || (p as any).name || 'Product'),
+        product_image: primaryImg,
+        quantity: Math.abs(delta),
+        price_usd: Number(p.price) || 0,
+        user_id: user?.isLoggedIn ? user.id || user.userId || user.googleId || null : null,
+        user_email: user?.isLoggedIn ? user.email || null : null,
+        session_token: user?.isLoggedIn ? user.sessionToken || null : null,
+      });
+    }
   };
 
   const removeFromCart = (productId: string, selectedOption?: string) => {
@@ -2785,7 +2811,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     addToast('Item removed from cart', 'info');
   };
 
-  const clearCart = () => {
+  const clearCart = (trackRemoval = false) => {
+    const itemsToLog = trackRemoval ? [...cart] : [];
     setCart([]);
     setPromoCode('');
     setPromoDiscountPercent(0);
@@ -2795,6 +2822,28 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         : 'db_guest_cart';
       localStorage.setItem(key, JSON.stringify([]));
     } catch (e) {}
+    itemsToLog.forEach((removed) => {
+      const p = removed.product;
+      const primaryImg =
+        removed.variantImage ||
+        p.image ||
+        (Array.isArray(p.images) && p.images[0]
+          ? typeof p.images[0] === 'string'
+            ? p.images[0]
+            : (p.images[0] as any)?.url
+          : '');
+      trackCartEvent({
+        event_type: 'remove_from_cart',
+        product_id: String(p.id),
+        product_title: String(p.title || (p as any).name || 'Product'),
+        product_image: primaryImg,
+        quantity: removed.quantity || 1,
+        price_usd: Number(p.price) || 0,
+        user_id: user?.isLoggedIn ? user.id || user.userId || user.googleId || null : null,
+        user_email: user?.isLoggedIn ? user.email || null : null,
+        session_token: user?.isLoggedIn ? user.sessionToken || null : null,
+      });
+    });
   };
 
   const applyPromoCode = (code: string): boolean => {

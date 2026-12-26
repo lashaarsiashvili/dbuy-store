@@ -82,6 +82,28 @@ export function getOrCreateAnonId(): string {
   }
 }
 
+/**
+ * Resolves the active session token across localStorage keys so iOS Safari / Android Chrome
+ * reliably transmit Bearer auth even when partitioned cookies are delayed or blocked.
+ */
+export function readClientSessionToken(explicitToken?: string | null): string {
+  if (typeof explicitToken === 'string' && explicitToken.trim()) {
+    return explicitToken.trim();
+  }
+  if (typeof window === 'undefined') return '';
+  try {
+    const direct = (localStorage.getItem('dbuy_session_token') || '').trim();
+    if (direct) return direct;
+    const rawAuth = localStorage.getItem('dbuy_auth_session_v1');
+    if (rawAuth) {
+      const parsed = JSON.parse(rawAuth);
+      const nested = parsed?.user?.sessionToken || parsed?.sessionToken;
+      if (typeof nested === 'string' && nested.trim()) return nested.trim();
+    }
+  } catch {}
+  return '';
+}
+
 export function sanitizeCartProductImage(raw: unknown): string {
   if (typeof raw !== 'string') return '';
   let url = raw.trim();
@@ -92,7 +114,7 @@ export function sanitizeCartProductImage(raw: unknown): string {
   }
   url = url.replace(/^https?:\/\/ais-(?:dev|pre)-[^/]+(\/uploads\/)/i, '$1');
   if (url.startsWith('/') || url.startsWith('https://') || url.startsWith('http://')) {
-    return url;
+    return url.slice(0, 500);
   }
   return '';
 }
@@ -111,27 +133,21 @@ export interface TrackCartEventPayload {
 
 /**
  * Fires a non-blocking cart event to `/api/analytics/cart-event` with `keepalive: true`.
- * Safe to invoke inside event handlers and React state callbacks — never throws.
+ * Keeps payload small (<1KB) so iOS Safari / Android Chrome never abort keepalive requests.
  */
 export function trackCartEvent(payload: TrackCartEventPayload): void {
   if (typeof window === 'undefined') return;
   try {
     const anon_id = getOrCreateAnonId();
-    const product_id = String(payload.product_id || '').trim();
-    const product_title = String(payload.product_title || 'Product').trim().slice(0, 240);
+    const product_id = String(payload.product_id || '').trim().slice(0, 160);
+    const product_title = String(payload.product_title || 'Product').trim().slice(0, 200);
     if (!product_id) return;
 
     const quantity = Math.max(1, Math.min(999, Math.round(Number(payload.quantity) || 1)));
     const price_usd = Math.max(0, Number(payload.price_usd) || 0);
     const product_image = sanitizeCartProductImage(payload.product_image);
 
-    let sessionToken = typeof payload.session_token === 'string' ? payload.session_token.trim() : '';
-    if (!sessionToken) {
-      try {
-        sessionToken = (localStorage.getItem('dbuy_session_token') || '').trim();
-      } catch {}
-    }
-
+    const sessionToken = readClientSessionToken(payload.session_token);
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'X-Requested-With': 'XMLHttpRequest',
@@ -148,8 +164,8 @@ export function trackCartEvent(payload: TrackCartEventPayload): void {
       quantity,
       price_usd,
       anon_id,
-      ...(payload.user_id ? { user_id: payload.user_id } : {}),
-      ...(payload.user_email ? { user_email: payload.user_email } : {}),
+      ...(payload.user_id ? { user_id: String(payload.user_id).slice(0, 160) } : {}),
+      ...(payload.user_email ? { user_email: String(payload.user_email).trim().toLowerCase().slice(0, 254) } : {}),
     });
 
     fetch('/api/analytics/cart-event', {
@@ -159,10 +175,12 @@ export function trackCartEvent(payload: TrackCartEventPayload): void {
       headers,
       body,
     })
-      .then(() => {
-        try {
-          window.dispatchEvent(new CustomEvent('dbuy-cart-activity-updated'));
-        } catch {}
+      .then((res) => {
+        if (res.ok) {
+          try {
+            window.dispatchEvent(new CustomEvent('dbuy-cart-activity-updated'));
+          } catch {}
+        }
       })
       .catch(() => {
         // Silently ignore analytics errors so cart UX is never affected
@@ -172,8 +190,69 @@ export function trackCartEvent(payload: TrackCartEventPayload): void {
   }
 }
 
+export interface TestCartEventResult {
+  httpStatus: number;
+  ok: boolean;
+  responseJson: any;
+  rawText: string;
+}
+
 /**
- * Formats an ISO UTC timestamp into Asia/Tbilisi (UTC+4), e.g. `26 Dec 2026, 16:05`.
+ * Sends a live diagnostic event to `POST /api/analytics/cart-event` and returns the raw HTTP status & JSON.
+ */
+export async function sendDiagnosticCartEvent(opts: {
+  product_id?: string;
+  product_title?: string;
+  product_image?: string;
+  price_usd?: number;
+  user_id?: string | null;
+  user_email?: string | null;
+  session_token?: string | null;
+}): Promise<TestCartEventResult> {
+  const anon_id = getOrCreateAnonId();
+  const sessionToken = readClientSessionToken(opts.session_token);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (sessionToken) {
+    headers['Authorization'] = `Bearer ${sessionToken}`;
+  }
+
+  const res = await fetch('/api/analytics/cart-event', {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+    body: JSON.stringify({
+      event_type: 'add_to_cart',
+      product_id: String(opts.product_id || 'test-d1-check').slice(0, 160),
+      product_title: String(opts.product_title || 'Test Cart Event (D1 Check)').slice(0, 200),
+      product_image: sanitizeCartProductImage(opts.product_image) || null,
+      quantity: 1,
+      price_usd: Math.max(0, Number(opts.price_usd ?? 9.99) || 9.99),
+      anon_id,
+      ...(opts.user_id ? { user_id: opts.user_id } : {}),
+      ...(opts.user_email ? { user_email: opts.user_email } : {}),
+    }),
+  });
+
+  const rawText = await res.text();
+  let responseJson: any = null;
+  try {
+    responseJson = JSON.parse(rawText);
+  } catch {
+    responseJson = null;
+  }
+  return {
+    httpStatus: res.status,
+    ok: res.ok,
+    responseJson,
+    rawText,
+  };
+}
+
+/**
+ * Formats an ISO UTC timestamp into Asia/Tbilisi (UTC+4), e.g. `26 Dec 2026, 16:20`.
  */
 export function formatTbilisiDateTime(iso: string | null | undefined): string {
   if (!iso) return '—';
@@ -199,4 +278,26 @@ export function formatShortGuestLabel(anonId: string | null | undefined): string
   if (!clean) return 'Guest #0000';
   const tail = clean.slice(-4).toLowerCase();
   return `Guest #${tail}`;
+}
+
+export function getCountryFlagFromCode(code: string | null | undefined): string {
+  const upper = String(code || '').trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(upper) || upper === 'XX' || upper === 'T1') return '🌐';
+  const base = 0x1f1e6;
+  return String.fromCodePoint(
+    base + (upper.charCodeAt(0) - 65),
+    base + (upper.charCodeAt(1) - 65)
+  );
+}
+
+export function getCountryNameFromCode(code: string | null | undefined): string {
+  const upper = String(code || '').trim().toUpperCase();
+  if (!upper || upper === 'UNKNOWN' || upper === 'XX' || upper === 'T1') return 'Unknown';
+  try {
+    if (/^[A-Z]{2}$/.test(upper) && typeof Intl !== 'undefined' && (Intl as any).DisplayNames) {
+      const label = new (Intl as any).DisplayNames(['en'], { type: 'region' }).of(upper);
+      if (label) return label;
+    }
+  } catch {}
+  return upper;
 }
