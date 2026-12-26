@@ -12,22 +12,17 @@ export const PRODUCT_FEED_HEADERS = [
   'id',
   'title',
   'description',
+  'availability',
   'link',
   'image_link',
-  'availability',
   'price',
   'condition',
   'brand',
 ] as const;
 
 export const DEFAULT_FEED_CURRENCY = 'USD';
-export const DEFAULT_FEED_GEL_RATE = 2.73;
 
 export interface ProductFeedOptions {
-  /** Exchange rate used only if currency is explicitly set to 'GEL' (unused for USD exports). */
-  gelRate?: number;
-  /** Currency code appended to decimal price (defaults to 'USD'). */
-  currency?: string;
   /** Whether to filter out inactive/draft/fake products (defaults to true). */
   onlyActive?: boolean;
   /** Optional predicate to filter fake studio products without creating circular imports. */
@@ -187,30 +182,21 @@ export function cleanFeedText(raw: unknown): string {
       const n = parseInt(hex, 16);
       return Number.isFinite(n) && n >= 32 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ';
     })
+    .replace(/[\u200B-\u200D\uFEFF\uFFFD]/g, '')
+    .replace(/\u00A0/g, ' ')
     .replace(/[\u0000-\u001F\u007F\u2028\u2029\r\n\t]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 /**
- * Formats product price as a decimal number with currency code (e.g., "48.00 USD").
- * Defaults strictly to USD using the product's canonical USD price (no GEL conversion).
- * Only converts to GEL if a caller explicitly passes currency = 'GEL'.
+ * Formats product price strictly in USD for Google Merchant Center (e.g., "48.00 USD", "3.00 USD").
+ * Never applies any GEL conversion multiplier.
  */
-export function formatFeedPrice(
-  rawPrice: unknown,
-  gelRate: number = DEFAULT_FEED_GEL_RATE,
-  currency: string = DEFAULT_FEED_CURRENCY
-): string {
+export function formatFeedPrice(rawPrice: unknown): string {
   const priceNum = Number(rawPrice);
   if (!Number.isFinite(priceNum) || priceNum <= 0) return '';
-  const code = String(currency || DEFAULT_FEED_CURRENCY).trim().toUpperCase() || DEFAULT_FEED_CURRENCY;
-  if (code === 'GEL') {
-    const rate = Number.isFinite(gelRate) && gelRate > 0 ? gelRate : DEFAULT_FEED_GEL_RATE;
-    const converted = Math.round(priceNum * rate * 100) / 100;
-    return `${converted.toFixed(2)} GEL`;
-  }
-  return `${priceNum.toFixed(2)} ${code}`;
+  return `${priceNum.toFixed(2)} ${DEFAULT_FEED_CURRENCY}`;
 }
 
 /**
@@ -235,14 +221,9 @@ export function buildProductsFeedCsv(
   options: ProductFeedOptions = {}
 ): ProductFeedResult {
   const {
-    gelRate = DEFAULT_FEED_GEL_RATE,
-    currency = DEFAULT_FEED_CURRENCY,
     onlyActive = true,
     isFakeProduct = defaultIsFakeProduct,
   } = options;
-
-  const normalizedCurrency =
-    String(currency || DEFAULT_FEED_CURRENCY).trim().toUpperCase() || DEFAULT_FEED_CURRENCY;
 
   const lines: string[] = [PRODUCT_FEED_HEADERS.join(',')];
   let exportedCount = 0;
@@ -266,11 +247,11 @@ export function buildProductsFeedCsv(
     const description = cleanFeedText(
       p.description_en || p.descriptionEn || p.description || p.descriptionKa || p.description_ka || title
     );
+    const availability = resolveAvailability(p);
     const link = resolveFeedProductLink(p);
     const imageLink = resolvePublicImageLink(p);
-    const availability = resolveAvailability(p);
     const canonicalUsdPrice = resolveCanonicalUsdPrice(p);
-    const price = formatFeedPrice(canonicalUsdPrice, gelRate, normalizedCurrency);
+    const price = formatFeedPrice(canonicalUsdPrice);
     const condition = 'new';
     const brand = cleanFeedText(resolveProductBrand(p)) || 'DBUY Store';
 
@@ -284,9 +265,9 @@ export function buildProductsFeedCsv(
       id,
       title,
       description,
+      availability,
       link,
       imageLink,
-      availability,
       price,
       condition,
       brand,
