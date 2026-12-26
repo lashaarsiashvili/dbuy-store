@@ -660,6 +660,7 @@
   ],
   "registeredUsers": {},
   "orders": [],
+  "entitlements": [],
   "theme": {
     "primaryColor": "#2563eb",
     "storeName": "DBUY Store",
