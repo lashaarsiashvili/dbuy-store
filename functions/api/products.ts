@@ -506,6 +506,29 @@ export const onRequest: PagesFunction<any> = async (context) => {
         }
       } catch {}
 
+      // Read-only merge of Google Merchant Center sync status for authenticated admins only
+      if (isAdminCaller) {
+        try {
+          const merchantKv = await env.DB.prepare("SELECT value FROM store_kv WHERE key = 'merchant_sync_state'").first();
+          if (merchantKv?.value) {
+            const merchantMap = typeof merchantKv.value === 'string' ? JSON.parse(merchantKv.value) : merchantKv.value;
+            if (merchantMap && typeof merchantMap === 'object' && !Array.isArray(merchantMap)) {
+              for (const prod of products) {
+                const syncEntry = merchantMap[String(prod.id)];
+                if (syncEntry && typeof syncEntry === 'object') {
+                  prod.merchant_sync_status =
+                    syncEntry.merchant_sync_status === 'synced' || syncEntry.merchant_sync_status === 'error'
+                      ? syncEntry.merchant_sync_status
+                      : 'idle';
+                  prod.merchant_last_synced_at = syncEntry.merchant_last_synced_at || null;
+                  prod.merchant_last_error = syncEntry.merchant_last_error || null;
+                }
+              }
+            }
+          }
+        } catch {}
+      }
+
       // Sort newest first
       products.sort((a: any, b: any) => {
         const tA = new Date(a.createdAt || 0).getTime();

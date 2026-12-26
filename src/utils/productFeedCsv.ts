@@ -20,12 +20,13 @@ export const PRODUCT_FEED_HEADERS = [
   'brand',
 ] as const;
 
+export const DEFAULT_FEED_CURRENCY = 'USD';
 export const DEFAULT_FEED_GEL_RATE = 2.73;
 
 export interface ProductFeedOptions {
-  /** Exchange rate used to convert USD catalog prices to GEL (defaults to 2.73). */
+  /** Exchange rate used only if currency is explicitly set to 'GEL' (unused for USD exports). */
   gelRate?: number;
-  /** Currency code appended to decimal price (defaults to 'GEL'). */
+  /** Currency code appended to decimal price (defaults to 'USD'). */
   currency?: string;
   /** Whether to filter out inactive/draft/fake products (defaults to true). */
   onlyActive?: boolean;
@@ -152,17 +153,58 @@ export function resolveAvailability(product: Partial<Product> | Record<string, a
 }
 
 /**
- * Formats product price as a decimal number with currency code (e.g., "89.00 GEL").
- * Catalog base prices are stored in USD and converted to GEL via gelRate.
+ * Resolves the canonical USD price from a product record.
+ * Picks the first positive finite numeric value among priceUsd, price_usd, and price.
+ */
+export function resolveCanonicalUsdPrice(
+  product: Partial<Product> | Record<string, any> | null | undefined
+): number | null {
+  if (!product || typeof product !== 'object') return null;
+  const p = product as Record<string, any>;
+  for (const candidate of [p.priceUsd, p.price_usd, p.price]) {
+    if (candidate === null || candidate === undefined || String(candidate).trim() === '') {
+      continue;
+    }
+    const parsed = Number(candidate);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Produces clean, single-line UTF-8 text suitable for Google Merchant Center CSV feeds.
+ */
+export function cleanFeedText(raw: unknown): string {
+  const collapsed = stripHtmlAndCollapse(raw === null || raw === undefined ? '' : String(raw));
+  return collapsed
+    .replace(/&#(\d+);/g, (_m, code) => {
+      const n = Number(code);
+      return Number.isFinite(n) && n >= 32 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ';
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => {
+      const n = parseInt(hex, 16);
+      return Number.isFinite(n) && n >= 32 && n <= 0x10ffff ? String.fromCodePoint(n) : ' ';
+    })
+    .replace(/[\u0000-\u001F\u007F\u2028\u2029\r\n\t]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Formats product price as a decimal number with currency code (e.g., "48.00 USD").
+ * Defaults strictly to USD using the product's canonical USD price (no GEL conversion).
+ * Only converts to GEL if a caller explicitly passes currency = 'GEL'.
  */
 export function formatFeedPrice(
   rawPrice: unknown,
   gelRate: number = DEFAULT_FEED_GEL_RATE,
-  currency: string = 'GEL'
+  currency: string = DEFAULT_FEED_CURRENCY
 ): string {
   const priceNum = Number(rawPrice);
   if (!Number.isFinite(priceNum) || priceNum <= 0) return '';
-  const code = String(currency || 'GEL').trim().toUpperCase();
+  const code = String(currency || DEFAULT_FEED_CURRENCY).trim().toUpperCase() || DEFAULT_FEED_CURRENCY;
   if (code === 'GEL') {
     const rate = Number.isFinite(gelRate) && gelRate > 0 ? gelRate : DEFAULT_FEED_GEL_RATE;
     const converted = Math.round(priceNum * rate * 100) / 100;
@@ -186,6 +228,7 @@ export function resolveFeedProductLink(product: Partial<Product> | Record<string
 
 /**
  * Generates the UTF-8 product feed CSV string and row counts.
+ * Defaults to canonical USD pricing (e.g. "48.00 USD") matching Google Merchant Center format.
  */
 export function buildProductsFeedCsv(
   products: Array<Partial<Product> | Record<string, any>>,
@@ -193,10 +236,13 @@ export function buildProductsFeedCsv(
 ): ProductFeedResult {
   const {
     gelRate = DEFAULT_FEED_GEL_RATE,
-    currency = 'GEL',
+    currency = DEFAULT_FEED_CURRENCY,
     onlyActive = true,
     isFakeProduct = defaultIsFakeProduct,
   } = options;
+
+  const normalizedCurrency =
+    String(currency || DEFAULT_FEED_CURRENCY).trim().toUpperCase() || DEFAULT_FEED_CURRENCY;
 
   const lines: string[] = [PRODUCT_FEED_HEADERS.join(',')];
   let exportedCount = 0;
@@ -216,16 +262,17 @@ export function buildProductsFeedCsv(
       continue;
     }
 
-    const title = stripHtmlAndCollapse(p.title_en || p.titleEn || p.title || p.name || '');
-    const description = stripHtmlAndCollapse(
+    const title = cleanFeedText(p.title_en || p.titleEn || p.title || p.name || '');
+    const description = cleanFeedText(
       p.description_en || p.descriptionEn || p.description || p.descriptionKa || p.description_ka || title
     );
     const link = resolveFeedProductLink(p);
     const imageLink = resolvePublicImageLink(p);
     const availability = resolveAvailability(p);
-    const price = formatFeedPrice(p.price, gelRate, currency);
+    const canonicalUsdPrice = resolveCanonicalUsdPrice(p);
+    const price = formatFeedPrice(canonicalUsdPrice, gelRate, normalizedCurrency);
     const condition = 'new';
-    const brand = stripHtmlAndCollapse(resolveProductBrand(p)) || 'DBUY Store';
+    const brand = cleanFeedText(resolveProductBrand(p)) || 'DBUY Store';
 
     if (!title || !link || !imageLink || !price) {
       skippedCount++;

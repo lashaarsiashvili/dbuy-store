@@ -36,11 +36,11 @@ function run() {
     }
   }
 
-  const currency = String(process.env.FEED_CURRENCY || 'GEL').trim().toUpperCase() || 'GEL';
-  const gelRate = resolveGelRate(dbTheme);
+  const currency = String(process.env.FEED_CURRENCY || 'USD').trim().toUpperCase() || 'USD';
+  const gelRate = currency === 'GEL' ? resolveGelRate(dbTheme) : undefined;
 
   const { csv, exportedCount, skippedCount } = buildProductsFeedCsv(products, {
-    gelRate,
+    ...(gelRate ? { gelRate } : {}),
     currency,
     onlyActive: true,
     isFakeProduct: isFakeStudioProduct,
@@ -54,7 +54,7 @@ function run() {
   fs.writeFileSync(publicCsvPath, csv, 'utf-8');
 
   console.log(
-    `[PRODUCTS CSV] Generated public/products.csv from ${sourceLabel} (${exportedCount} exported, ${skippedCount} skipped, currency=${currency}${currency === 'GEL' ? `, gelRate=${gelRate}` : ''}).`
+    `[PRODUCTS CSV] Generated public/products.csv from ${sourceLabel} (${exportedCount} exported, ${skippedCount} skipped, currency=${currency}${currency === 'GEL' && gelRate ? `, gelRate=${gelRate}` : ''}).`
   );
 
   const distDir = path.join(process.cwd(), 'dist');

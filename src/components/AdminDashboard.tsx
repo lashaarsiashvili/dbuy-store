@@ -7,7 +7,16 @@ import { getProductType } from '../utils/productType';
 import { generateProductFeatures, isGeorgianText } from '../utils/productFeatures';
 import { generateProductAdCopy } from '../utils/adCopyGenerator';
 import { generateCleanSlug, getCanonicalProductPath, getStoredCustomSlug } from '../utils/seo';
-import { buildProductsFeedCsv, DEFAULT_FEED_GEL_RATE } from '../utils/productFeedCsv';
+import { buildProductsFeedCsv } from '../utils/productFeedCsv';
+import {
+  loadLocalMerchantSyncMap,
+  saveLocalMerchantSyncMap,
+  fetchMerchantSyncStatus,
+  pushProductToMerchant,
+  resolveMerchantEntry,
+  formatMerchantSyncedTime,
+  type MerchantSyncEntry,
+} from '../utils/merchantSync';
 import { saveImageBackupIDB } from '../utils/imageStorage';
 import { CachedImage } from './CachedImage';
 import { AdminAnalytics } from './AdminAnalytics';
@@ -221,8 +230,7 @@ export const AdminDashboard: React.FC = () => {
 
   const handleDownloadProductsFeedCsv = () => {
     const { csv, exportedCount, skippedCount } = buildProductsFeedCsv(products, {
-      gelRate: theme?.gelRate && theme.gelRate > 0 ? theme.gelRate : DEFAULT_FEED_GEL_RATE,
-      currency: 'GEL',
+      currency: 'USD',
       onlyActive: true,
     });
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -346,6 +354,96 @@ export const AdminDashboard: React.FC = () => {
   useEffect(() => {
     productsRef.current = products;
   }, [products]);
+
+  // Google Merchant Center (Merchant API v1) manual sync state (NO auto-sync on save/edit)
+  const [merchantSyncMap, setMerchantSyncMap] = useState<Record<string, MerchantSyncEntry>>(() =>
+    loadLocalMerchantSyncMap()
+  );
+  const [merchantPushingIds, setMerchantPushingIds] = useState<Record<string, boolean>>({});
+  const [merchantApiConfigured, setMerchantApiConfigured] = useState<boolean | null>(null);
+  const [merchantMissingEnv, setMerchantMissingEnv] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    let cancelled = false;
+    (async () => {
+      const statusRes = await fetchMerchantSyncStatus(adminHeaders);
+      if (cancelled || !statusRes.ok) return;
+      setMerchantApiConfigured(statusRes.configured);
+      setMerchantMissingEnv(statusRes.missingEnvVars || []);
+      if (statusRes.states && Object.keys(statusRes.states).length > 0) {
+        setMerchantSyncMap((prev) => {
+          const next = { ...prev, ...statusRes.states };
+          saveLocalMerchantSyncMap(next);
+          return next;
+        });
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, adminHeaders]);
+
+  const handlePushProductToGoogle = useCallback(
+    async (prod: Product) => {
+      if (!prod?.id) return;
+      setMerchantPushingIds((prev) => ({ ...prev, [prod.id]: true }));
+      try {
+        const result = await pushProductToMerchant(prod, adminHeaders);
+        setMerchantSyncMap((prev) => {
+          const existing = prev[prod.id];
+          const nextEntry: MerchantSyncEntry = {
+            productId: prod.id,
+            merchant_sync_status: result.merchant_sync_status,
+            merchant_last_synced_at:
+              result.merchant_last_synced_at ??
+              (result.success ? new Date().toISOString() : existing?.merchant_last_synced_at ?? null),
+            merchant_last_error: result.merchant_last_error ?? null,
+            offer_id: result.offerId || prod.id,
+            ...(result.syncedPayloadSummary?.price
+              ? {
+                  amount_micros: result.syncedPayloadSummary.price.amountMicros,
+                  currency_code: 'USD' as const,
+                }
+              : existing?.amount_micros
+                ? {
+                    amount_micros: existing.amount_micros,
+                    currency_code: 'USD' as const,
+                  }
+                : {}),
+          };
+          const next = { ...prev, [prod.id]: nextEntry };
+          saveLocalMerchantSyncMap(next);
+          return next;
+        });
+
+        if (result.success) {
+          const priceLabel = Number.isFinite(Number(prod.price))
+            ? ` ($${Number(prod.price).toFixed(2)} USD)`
+            : ' (USD)';
+          addToast(
+            isKa
+              ? `პროდუქტი გაიგზავნა Google Merchant Center-ში${priceLabel}`
+              : `Sent to Google Merchant Center${priceLabel}`,
+            'success'
+          );
+        } else {
+          const errText = result.error || result.merchant_last_error || 'Failed to sync to Google Merchant Center.';
+          addToast(
+            isKa ? `Google სინქრონიზაციის შეცდომა: ${errText}` : `Google Merchant sync failed: ${errText}`,
+            'error'
+          );
+        }
+      } finally {
+        setMerchantPushingIds((prev) => {
+          const next = { ...prev };
+          delete next[prod.id];
+          return next;
+        });
+      }
+    },
+    [adminHeaders, addToast, isKa]
+  );
 
   const hydrateSupplierVaultFromD1 = useCallback(
     async (options?: { preserveSaveStatus?: boolean }): Promise<boolean> => {
@@ -4064,7 +4162,7 @@ export const AdminDashboard: React.FC = () => {
                     type="button"
                     onClick={handleDownloadProductsFeedCsv}
                     className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:hover:bg-emerald-950/70 dark:text-emerald-300 dark:border-emerald-800 text-xs font-bold flex items-center space-x-1.5 transition-colors cursor-pointer"
-                    title={isKa ? 'კატალოგის products.csv ფიდის ჩამოტვირთვა' : 'Download products.csv catalog feed'}
+                    title={isKa ? 'კატალოგის products.csv ფიდის ჩამოტვირთვა (USD)' : 'Download products.csv catalog feed (USD)'}
                   >
                     <Download className="w-3.5 h-3.5" />
                     <span>{isKa ? 'products.csv ჩამოტვირთვა' : 'Download products.csv'}</span>
@@ -4167,8 +4265,39 @@ export const AdminDashboard: React.FC = () => {
                             {prod.titleKa && (
                               <div className="text-[11px] text-slate-500 dark:text-gray-300 line-clamp-1">{prod.titleKa}</div>
                             )}
-                            <div className="text-[10px] text-slate-400 dark:text-gray-400 font-mono mt-0.5">
-                              ID: {prod.id}
+                            <div className="text-[10px] text-slate-400 dark:text-gray-400 font-mono mt-0.5 flex flex-wrap items-center gap-1.5">
+                              <span>ID: {prod.id}</span>
+                              {(() => {
+                                const mState = resolveMerchantEntry(prod, merchantSyncMap);
+                                const syncedTimeLabel = formatMerchantSyncedTime(mState.merchant_last_synced_at);
+                                if (mState.merchant_sync_status === 'synced') {
+                                  return (
+                                    <span
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-sans font-bold bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800"
+                                      title={
+                                        syncedTimeLabel
+                                          ? `Google Merchant Center: Synced (${syncedTimeLabel})`
+                                          : 'Google Merchant Center: Synced'
+                                      }
+                                    >
+                                      <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                                      <span>{isKa ? 'Google სინქი' : 'Google Synced'}</span>
+                                    </span>
+                                  );
+                                }
+                                if (mState.merchant_sync_status === 'error') {
+                                  return (
+                                    <span
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[9px] font-sans font-bold bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800 cursor-help"
+                                      title={mState.merchant_last_error || 'Google Merchant sync error'}
+                                    >
+                                      <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                                      <span>{isKa ? 'Google შეცდომა' : 'Google Error'}</span>
+                                    </span>
+                                  );
+                                }
+                                return null;
+                              })()}
                             </div>
                           </td>
                           <td className="p-4">
@@ -4284,6 +4413,58 @@ export const AdminDashboard: React.FC = () => {
                                   : (isKa ? 'გლობალზე გამოქვეყნება' : 'Publish Globally')}
                               </span>
                             </button>
+                            {(() => {
+                              const mState = resolveMerchantEntry(prod, merchantSyncMap);
+                              const isPushing = Boolean(merchantPushingIds[prod.id]);
+                              const isSynced = mState.merchant_sync_status === 'synced';
+                              const isError = mState.merchant_sync_status === 'error';
+                              const syncedLabel = formatMerchantSyncedTime(mState.merchant_last_synced_at);
+                              const tooltipParts = [
+                                isSynced
+                                  ? `Synced to Google Merchant Center${syncedLabel ? ` on ${syncedLabel}` : ''} (USD)`
+                                  : 'Manually send this product to Google Merchant Center (USD)',
+                              ];
+                              if (isError && mState.merchant_last_error) {
+                                tooltipParts.push(`Last error: ${mState.merchant_last_error}`);
+                              }
+                              if (merchantApiConfigured === false && merchantMissingEnv.length > 0) {
+                                tooltipParts.push(`Server setup needed: ${merchantMissingEnv.join(', ')}`);
+                              }
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={isPushing}
+                                  onClick={() => handlePushProductToGoogle(prod)}
+                                  className={`px-2.5 py-1.5 rounded-xl font-bold text-xs transition-all inline-flex items-center space-x-1 shadow-xs border ${
+                                    isPushing
+                                      ? 'opacity-70 cursor-wait bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border-slate-200 dark:border-slate-700'
+                                      : isSynced
+                                        ? 'cursor-pointer bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 border-emerald-300 dark:border-emerald-700'
+                                        : isError
+                                          ? 'cursor-pointer bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/60 border-red-300 dark:border-red-700'
+                                          : 'cursor-pointer bg-white dark:bg-slate-800 text-slate-700 dark:text-gray-200 hover:bg-blue-50 dark:hover:bg-blue-950/50 hover:text-blue-700 dark:hover:text-blue-300 border-slate-300 dark:border-slate-600'
+                                  }`}
+                                  title={tooltipParts.join(' — ')}
+                                >
+                                  {isPushing ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                  ) : isSynced ? (
+                                    <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                                  ) : isError ? (
+                                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                  ) : (
+                                    <Send className="w-3.5 h-3.5 shrink-0" />
+                                  )}
+                                  <span className="whitespace-nowrap">
+                                    {isPushing
+                                      ? (isKa ? 'იგზავნება...' : 'Sending...')
+                                      : isSynced
+                                        ? 'Re-sync'
+                                        : 'Send to Google'}
+                                  </span>
+                                </button>
+                              );
+                            })()}
                             <button
                               onClick={() => navigateToProduct(prod.id)}
                               className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 transition-colors cursor-pointer"

@@ -140,8 +140,12 @@ export interface Product {
   productOrigin?: 'US' | 'CN';
   sourcePlatform?: string;
   sourceUrl?: string;
+  brand?: string;
   specs?: string[];
   metadata?: Record<string, any>;
+  merchant_sync_status?: 'idle' | 'synced' | 'error';
+  merchant_last_synced_at?: string | null;
+  merchant_last_error?: string | null;
   created_at?: string;
   createdAt?: string;
   updated_at?: string;

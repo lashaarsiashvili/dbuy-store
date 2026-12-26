@@ -61,6 +61,11 @@ import {
   extractReviewsWithGeminiInteractions,
 } from './src/utils/importAiEnrichment';
 import type { ExtractedProductReview } from './src/types';
+import {
+  getMerchantConfig,
+  pushProductToGoogleMerchant,
+  type MerchantSyncRecord,
+} from './functions/_helpers/googleMerchant';
 
 dotenv.config();
 dns.setDefaultResultOrder('ipv4first');
@@ -11718,6 +11723,152 @@ app.post('/api/admin/kling-save-r2', async (req, res) => {
     });
   } catch (err: any) {
     return res.status(500).json({ success: false, error: err?.message || 'Failed to save video to R2' });
+  }
+});
+
+// =========================================================================
+// Google Merchant Center (Merchant API v1) Manual Sync Endpoints (Admin Only)
+// Protected by the verifyExpressAdmin middleware on /api/admin/* above.
+// Stores sync state in data/merchant_sync_state.json (never alters production D1/R2).
+// =========================================================================
+const MERCHANT_SYNC_FILE_PATH = path.join(process.cwd(), 'data', 'merchant_sync_state.json');
+
+function loadLocalMerchantSyncStateMap(): Record<string, MerchantSyncRecord> {
+  try {
+    if (!fs.existsSync(MERCHANT_SYNC_FILE_PATH)) return {};
+    const raw = fs.readFileSync(MERCHANT_SYNC_FILE_PATH, 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, MerchantSyncRecord>;
+    }
+  } catch {
+    // Non-blocking fallback
+  }
+  return {};
+}
+
+function saveLocalMerchantSyncStateEntry(entry: MerchantSyncRecord): void {
+  try {
+    const dir = path.dirname(MERCHANT_SYNC_FILE_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    const map = loadLocalMerchantSyncStateMap();
+    map[entry.productId] = {
+      ...map[entry.productId],
+      ...entry,
+    };
+    fs.writeFileSync(MERCHANT_SYNC_FILE_PATH, JSON.stringify(map, null, 2), 'utf-8');
+  } catch {
+    // Non-blocking local state write
+  }
+}
+
+app.get('/api/admin/merchant/status', (_req, res) => {
+  const config = getMerchantConfig(process.env);
+  const states = loadLocalMerchantSyncStateMap();
+  return res.json({
+    success: true,
+    configured: config.configured,
+    authMode: config.authMode,
+    accountIdConfigured: Boolean(config.accountId),
+    dataSourceConfigured: Boolean(config.dataSource),
+    missingEnvVars: config.missingEnvVars,
+    states,
+  });
+});
+
+app.post('/api/admin/merchant/push', async (req, res) => {
+  try {
+    const incomingProduct =
+      req.body?.product && typeof req.body.product === 'object' ? req.body.product : null;
+    const requestedId = String(req.body?.productId ?? incomingProduct?.id ?? '').trim();
+
+    if (!requestedId && !incomingProduct) {
+      return res.status(400).json({
+        success: false,
+        code: 'MISSING_PRODUCT',
+        error: 'Provide a product object or productId to sync.',
+        merchant_sync_status: 'error',
+        merchant_last_error: 'Provide a product object or productId to sync.',
+      });
+    }
+
+    let dbProduct: Record<string, any> | null = null;
+    try {
+      const dbPath = path.join(process.cwd(), 'data', 'store_database.json');
+      if (requestedId && fs.existsSync(dbPath)) {
+        const parsed = JSON.parse(fs.readFileSync(dbPath, 'utf-8'));
+        if (Array.isArray(parsed?.products)) {
+          dbProduct = parsed.products.find((p: any) => String(p?.id || '') === requestedId) || null;
+        }
+      }
+    } catch {
+      dbProduct = null;
+    }
+
+    const mergedProduct = {
+      ...(dbProduct || {}),
+      ...(incomingProduct || {}),
+      id: requestedId || dbProduct?.id || incomingProduct?.id,
+    };
+
+    const result = await pushProductToGoogleMerchant(mergedProduct, process.env);
+    const productId = result.productId || requestedId;
+    let lastSyncedAt = result.merchant_last_synced_at;
+
+    if (productId) {
+      const existing = loadLocalMerchantSyncStateMap();
+      const prev = existing[productId];
+      if (!result.success && prev?.merchant_last_synced_at) {
+        lastSyncedAt = prev.merchant_last_synced_at;
+      }
+      saveLocalMerchantSyncStateEntry({
+        productId,
+        merchant_sync_status: result.merchant_sync_status,
+        merchant_last_synced_at: lastSyncedAt,
+        merchant_last_error: result.merchant_last_error,
+        offer_id: result.offerId || productId,
+        ...(result.payload?.productAttributes?.price
+          ? {
+              amount_micros: result.payload.productAttributes.price.amountMicros,
+              currency_code: 'USD' as const,
+            }
+          : {}),
+      });
+    }
+
+    return res.status(result.success ? 200 : result.status).json({
+      success: result.success,
+      productId,
+      offerId: result.offerId || productId,
+      ...(result.code ? { code: result.code } : {}),
+      ...(result.error ? { error: result.error } : {}),
+      ...(result.details ? { details: result.details } : {}),
+      ...(result.merchantProductName ? { merchantProductName: result.merchantProductName } : {}),
+      merchant_sync_status: result.merchant_sync_status,
+      merchant_last_synced_at: lastSyncedAt,
+      merchant_last_error: result.merchant_last_error,
+      ...(result.payload
+        ? {
+            syncedPayloadSummary: {
+              offerId: result.payload.offerId,
+              contentLanguage: result.payload.contentLanguage,
+              feedLabel: result.payload.feedLabel,
+              availability: result.payload.productAttributes.availability,
+              brand: result.payload.productAttributes.brand,
+              price: result.payload.productAttributes.price,
+            },
+          }
+        : {}),
+    });
+  } catch (err: any) {
+    const message = err?.message || 'Unexpected server error pushing product to Google Merchant Center.';
+    return res.status(500).json({
+      success: false,
+      code: 'SERVER_ERROR',
+      error: message,
+      merchant_sync_status: 'error',
+      merchant_last_error: message,
+    });
   }
 });
 
