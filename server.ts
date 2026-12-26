@@ -7486,16 +7486,42 @@ app.post('/api/products', (req, res) => {
       res.status(400).json({ success: false, error: 'Product ID or array of products is required' });
       return;
     }
+    const normalizeSavedLocalProduct = (existing: any, incoming: any) => {
+      const merged = existing ? { ...existing, ...incoming } : { ...incoming };
+      const rawType = String(
+        incoming.type ?? incoming.productType ?? incoming.product_type ?? incoming.metadata?.type ?? existing?.type ?? existing?.metadata?.type ?? 'physical'
+      )
+        .trim()
+        .toLowerCase();
+      const nextType: 'physical' | 'digital' = rawType === 'digital' ? 'digital' : 'physical';
+      merged.type = nextType;
+      const mergedMeta = {
+        ...(existing?.metadata && typeof existing.metadata === 'object' ? existing.metadata : {}),
+        ...(incoming.metadata && typeof incoming.metadata === 'object' ? incoming.metadata : {}),
+        type: nextType,
+      };
+      if (nextType === 'physical') {
+        delete merged.digitalFile;
+        delete mergedMeta.digitalFile;
+      } else if (incoming.digitalFile && typeof incoming.digitalFile === 'object') {
+        merged.digitalFile = incoming.digitalFile;
+        mergedMeta.digitalFile = incoming.digitalFile;
+      }
+      merged.metadata = mergedMeta;
+      return merged;
+    };
+
     const idx = storeDb.products.findIndex((p: any) => p.id === body.id);
+    const savedProduct = normalizeSavedLocalProduct(idx >= 0 ? storeDb.products[idx] : null, body);
     if (idx >= 0) {
-      storeDb.products[idx] = { ...storeDb.products[idx], ...body };
+      storeDb.products[idx] = savedProduct;
     } else {
-      storeDb.products.unshift(body);
+      storeDb.products.unshift(savedProduct);
     }
     storeDb.lastUpdated = new Date().toISOString();
     saveStoreDatabase();
     syncCatalogToInitialProducts(storeDb.products);
-    res.json({ success: true, product: idx >= 0 ? storeDb.products[idx] : body });
+    res.json({ success: true, product: savedProduct });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to save product' });
   }
@@ -7509,15 +7535,37 @@ app.put('/api/products', (req, res) => {
       return;
     }
     const idx = storeDb.products.findIndex((p: any) => p.id === body.id);
+    const existing = idx >= 0 ? storeDb.products[idx] : null;
+    const merged = existing ? { ...existing, ...body } : { ...body };
+    const rawType = String(
+      body.type ?? body.productType ?? body.product_type ?? body.metadata?.type ?? existing?.type ?? existing?.metadata?.type ?? 'physical'
+    )
+      .trim()
+      .toLowerCase();
+    const nextType: 'physical' | 'digital' = rawType === 'digital' ? 'digital' : 'physical';
+    merged.type = nextType;
+    const mergedMeta = {
+      ...(existing?.metadata && typeof existing.metadata === 'object' ? existing.metadata : {}),
+      ...(body.metadata && typeof body.metadata === 'object' ? body.metadata : {}),
+      type: nextType,
+    };
+    if (nextType === 'physical') {
+      delete merged.digitalFile;
+      delete mergedMeta.digitalFile;
+    } else if (body.digitalFile && typeof body.digitalFile === 'object') {
+      merged.digitalFile = body.digitalFile;
+      mergedMeta.digitalFile = body.digitalFile;
+    }
+    merged.metadata = mergedMeta;
     if (idx >= 0) {
-      storeDb.products[idx] = { ...storeDb.products[idx], ...body };
+      storeDb.products[idx] = merged;
     } else {
-      storeDb.products.unshift(body);
+      storeDb.products.unshift(merged);
     }
     storeDb.lastUpdated = new Date().toISOString();
     saveStoreDatabase();
     syncCatalogToInitialProducts(storeDb.products);
-    res.json({ success: true, product: idx >= 0 ? storeDb.products[idx] : body });
+    res.json({ success: true, product: merged });
   } catch (err: any) {
     res.status(500).json({ success: false, error: err?.message || 'Failed to update product' });
   }

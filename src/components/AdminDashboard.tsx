@@ -2,7 +2,8 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useStore } from '../context/StoreContext';
 import { GeminiChat } from './GeminiChat';
 import { smartApiFetch } from '../lib/api';
-import { Product, Order, BillboardSlide, LogoOptionId, ProductVideo, ProductVariant, ExtractedProductReview } from '../types';
+import { Product, ProductType, DigitalFileMetadata, Order, BillboardSlide, LogoOptionId, ProductVideo, ProductVariant, ExtractedProductReview } from '../types';
+import { getProductType } from '../utils/productType';
 import { generateProductFeatures, isGeorgianText } from '../utils/productFeatures';
 import { generateProductAdCopy } from '../utils/adCopyGenerator';
 import { generateCleanSlug, getCanonicalProductPath, getStoredCustomSlug } from '../utils/seo';
@@ -1417,10 +1418,81 @@ export const AdminDashboard: React.FC = () => {
   const [youtubeTags, setYoutubeTags] = useState('');
   const [socialHashtags, setSocialHashtags] = useState('');
 
+  const PRODUCT_TYPE_DRAFT_STORAGE_KEY = 'dbuy_admin_product_type_drafts_v1';
+  const readProductTypeDraft = useCallback(
+    (sessionKey: string): { type: ProductType; userSelected: boolean; digitalFile?: DigitalFileMetadata | null; weightKg?: number } | null => {
+      try {
+        if (typeof sessionStorage === 'undefined' || !sessionKey) return null;
+        const raw = sessionStorage.getItem(PRODUCT_TYPE_DRAFT_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        const entry = parsed?.[sessionKey];
+        if (!entry || (entry.type !== 'digital' && entry.type !== 'physical')) return null;
+        return {
+          type: entry.type,
+          userSelected: Boolean(entry.userSelected),
+          ...(entry.digitalFile !== undefined ? { digitalFile: entry.digitalFile } : {}),
+          ...(typeof entry.weightKg === 'number' && Number.isFinite(entry.weightKg) && entry.weightKg > 0
+            ? { weightKg: entry.weightKg }
+            : {}),
+        };
+      } catch {
+        return null;
+      }
+    },
+    []
+  );
+
+  const writeProductTypeDraft = useCallback(
+    (
+      sessionKey: string | null,
+      draft: { type: ProductType; userSelected: boolean; digitalFile?: DigitalFileMetadata | null; weightKg?: number }
+    ) => {
+      try {
+        if (typeof sessionStorage === 'undefined' || !sessionKey) return;
+        const raw = sessionStorage.getItem(PRODUCT_TYPE_DRAFT_STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        parsed[sessionKey] = {
+          type: draft.type === 'digital' ? 'digital' : 'physical',
+          userSelected: Boolean(draft.userSelected),
+          ...(draft.digitalFile !== undefined ? { digitalFile: draft.digitalFile } : {}),
+          ...(typeof draft.weightKg === 'number' && Number.isFinite(draft.weightKg) && draft.weightKg > 0
+            ? { weightKg: draft.weightKg }
+            : {}),
+          updatedAt: Date.now(),
+        };
+        sessionStorage.setItem(PRODUCT_TYPE_DRAFT_STORAGE_KEY, JSON.stringify(parsed));
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    []
+  );
+
+  const clearProductTypeDraft = useCallback((sessionKey: string | null) => {
+    try {
+      if (typeof sessionStorage === 'undefined' || !sessionKey) return;
+      const raw = sessionStorage.getItem(PRODUCT_TYPE_DRAFT_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (parsed && sessionKey in parsed) {
+        delete parsed[sessionKey];
+        sessionStorage.setItem(PRODUCT_TYPE_DRAFT_STORAGE_KEY, JSON.stringify(parsed));
+      }
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const userSelectedTypeRef = useRef<ProductType | null>(null);
+  const initializedProductSessionRef = useRef<string | null>(null);
+  const isProductModalOpenRef = useRef<boolean>(false);
+  isProductModalOpenRef.current = isProductModalOpen;
+
   const [prodForm, setProdForm] = useState({
-    type: 'physical' as 'physical' | 'digital',
+    type: 'physical' as ProductType,
     weightKg: undefined as number | undefined,
-    digitalFile: null as import('../types').DigitalFileMetadata | null,
+    digitalFile: null as DigitalFileMetadata | null,
     title: '',
     titleKa: '',
     customSlug: '',
@@ -1447,6 +1519,48 @@ export const AdminDashboard: React.FC = () => {
     amazonRating: undefined as number | undefined,
     amazonReviewsCount: undefined as number | undefined,
   });
+
+  const handleSelectProductType = useCallback(
+    (nextType: ProductType) => {
+      const normalizedType: ProductType = nextType === 'digital' ? 'digital' : 'physical';
+      userSelectedTypeRef.current = normalizedType;
+      setProdForm((prev) => {
+        writeProductTypeDraft(initializedProductSessionRef.current, {
+          type: normalizedType,
+          userSelected: true,
+          digitalFile: prev.digitalFile,
+          weightKg: prev.weightKg,
+        });
+        if (prev.type === normalizedType) return prev;
+        return { ...prev, type: normalizedType };
+      });
+    },
+    [writeProductTypeDraft]
+  );
+
+  // Keep draft type & digitalFile synced while the modal is open without overwriting explicit user choice
+  useEffect(() => {
+    if (!isProductModalOpen || !initializedProductSessionRef.current) return;
+    const lockedType: ProductType = userSelectedTypeRef.current ?? (prodForm.type === 'digital' ? 'digital' : 'physical');
+    if (prodForm.type !== lockedType) {
+      setProdForm((prev) => (prev.type === lockedType ? prev : { ...prev, type: lockedType }));
+      return;
+    }
+    writeProductTypeDraft(initializedProductSessionRef.current, {
+      type: lockedType,
+      userSelected: userSelectedTypeRef.current !== null,
+      digitalFile: prodForm.digitalFile,
+      weightKg: prodForm.weightKg,
+    });
+  }, [isProductModalOpen, prodForm.type, prodForm.digitalFile, prodForm.weightKg, writeProductTypeDraft]);
+
+  const handleCloseProductModal = useCallback(() => {
+    clearProductTypeDraft(initializedProductSessionRef.current);
+    userSelectedTypeRef.current = null;
+    initializedProductSessionRef.current = null;
+    setIsProductModalOpen(false);
+    setEditingProduct(null);
+  }, [clearProductTypeDraft]);
 
   // Global Product Videos Handlers
   const handleAddYouTubeVideo = () => {
@@ -2408,6 +2522,9 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const handleOpenAddProduct = () => {
+    clearProductTypeDraft('new');
+    userSelectedTypeRef.current = null;
+    initializedProductSessionRef.current = 'new';
     setEditingProduct(null);
     setUploadedFileInfo(null);
     setImageInputMode('upload');
@@ -2492,7 +2609,13 @@ export const AdminDashboard: React.FC = () => {
     setYoutubeTags('');
     setSocialHashtags('');
 
+    clearProductTypeDraft('new');
+    userSelectedTypeRef.current = null;
+    initializedProductSessionRef.current = 'new';
     setProdForm({
+      type: 'physical',
+      weightKg: undefined,
+      digitalFile: null,
       title: cleanTitle,
       titleKa: '', // Strict rule 3: English only!
       customSlug: generateCleanSlug(cleanTitle),
@@ -2682,6 +2805,23 @@ export const AdminDashboard: React.FC = () => {
   };
 
   const handleOpenEditProduct = (prod: Product) => {
+    const sessionKey = `edit:${String(prod.id)}`;
+    // Guard: never re-initialize the form if it is already open for this same productId
+    if (isProductModalOpenRef.current && initializedProductSessionRef.current === sessionKey) {
+      return;
+    }
+
+    const existingDraft = readProductTypeDraft(sessionKey);
+    const serverType = getProductType(prod);
+    const initialType: ProductType =
+      existingDraft?.userSelected
+        ? existingDraft.type
+        : initializedProductSessionRef.current === sessionKey && userSelectedTypeRef.current
+          ? userSelectedTypeRef.current
+          : serverType;
+    userSelectedTypeRef.current = existingDraft?.userSelected ? existingDraft.type : null;
+    initializedProductSessionRef.current = sessionKey;
+
     setEditingProduct(prod);
     setUploadedFileInfo(prod.image?.startsWith('data:') ? { name: 'Uploaded Image', size: 'Local' } : null);
     setImageInputMode(prod.image?.startsWith('data:') ? 'upload' : 'url');
@@ -2808,15 +2948,21 @@ export const AdminDashboard: React.FC = () => {
     setYoutubeTags(storedYtTags);
     setSocialHashtags(storedSocialTags);
 
+    const serverDigitalFile = (prod.digitalFile || prod.metadata?.digitalFile) || null;
+    const initialDigitalFile =
+      existingDraft?.userSelected && existingDraft.digitalFile !== undefined
+        ? existingDraft.digitalFile
+        : serverDigitalFile;
+
     setProdForm({
-      type: (prod.type || prod.metadata?.type) === 'digital' ? 'digital' : 'physical',
+      type: initialType,
       weightKg:
         typeof prod.weightKg === 'number' && prod.weightKg > 0
           ? prod.weightKg
           : typeof prod.metadata?.weightKg === 'number' && prod.metadata.weightKg > 0
             ? prod.metadata.weightKg
             : undefined,
-      digitalFile: (prod.digitalFile || prod.metadata?.digitalFile) || null,
+      digitalFile: initialDigitalFile,
       title: prod.title_en || prod.title,
       titleKa: prod.title_ka || prod.titleKa || '',
       customSlug: getStoredCustomSlug(prod),
@@ -2935,15 +3081,20 @@ export const AdminDashboard: React.FC = () => {
         : undefined;
 
     try {
+      const effectiveType: ProductType =
+        userSelectedTypeRef.current ?? (prodForm.type === 'digital' ? 'digital' : 'physical');
+      const effectiveDigitalFile: DigitalFileMetadata | null =
+        effectiveType === 'digital' ? (prodForm.digitalFile || null) : null;
+
       const hasViralTags = Boolean(youtubeTags.trim() || socialHashtags.trim());
       const mergedMetadata: Record<string, any> = {
         ...(editingProduct?.metadata && typeof editingProduct.metadata === 'object' ? editingProduct.metadata : {}),
-        type: prodForm.type || 'physical',
-        ...(prodForm.type === 'physical' && typeof prodForm.weightKg === 'number' && prodForm.weightKg > 0
+        type: effectiveType,
+        ...(effectiveType === 'physical' && typeof prodForm.weightKg === 'number' && prodForm.weightKg > 0
           ? { weightKg: prodForm.weightKg }
           : {}),
-        ...(prodForm.type === 'digital' && prodForm.digitalFile
-          ? { digitalFile: prodForm.digitalFile }
+        ...(effectiveType === 'digital' && effectiveDigitalFile
+          ? { digitalFile: effectiveDigitalFile }
           : {}),
         ...(prodForm.sourcePlatform || prodForm.productOrigin
           ? {
@@ -2967,18 +3118,18 @@ export const AdminDashboard: React.FC = () => {
             }
           : {}),
       };
-      if (prodForm.type === 'physical') {
+      if (effectiveType === 'physical') {
         delete mergedMetadata.digitalFile;
       }
 
       const productPayload: Product = {
         id: editingProduct ? editingProduct.id : generatedNewId,
-        type: prodForm.type || 'physical',
-        ...(prodForm.type === 'physical' && typeof prodForm.weightKg === 'number' && prodForm.weightKg > 0
+        type: effectiveType,
+        ...(effectiveType === 'physical' && typeof prodForm.weightKg === 'number' && prodForm.weightKg > 0
           ? { weightKg: prodForm.weightKg }
           : {}),
-        ...(prodForm.type === 'digital' && prodForm.digitalFile
-          ? { digitalFile: prodForm.digitalFile }
+        ...(effectiveType === 'digital' && effectiveDigitalFile
+          ? { digitalFile: effectiveDigitalFile }
           : {}),
         title: prodForm.title || prodForm.titleKa || 'Product',
         titleKa: prodForm.titleKa,
@@ -3064,10 +3215,16 @@ export const AdminDashboard: React.FC = () => {
     }
 
     if (success) {
+      clearProductTypeDraft(initializedProductSessionRef.current);
+      userSelectedTypeRef.current = null;
+      initializedProductSessionRef.current = null;
       setIsProductModalOpen(false);
       setEditingProduct(null);
       setUploadedFileInfo(null);
       setProdForm({
+        type: 'physical',
+        weightKg: undefined,
+        digitalFile: null,
         title: '',
         titleKa: '',
         customSlug: '',
@@ -7123,6 +7280,7 @@ export const AdminDashboard: React.FC = () => {
         editingProduct={editingProduct}
         prodForm={prodForm}
         setProdForm={setProdForm}
+        onSelectProductType={handleSelectProductType}
         imageInputMode={imageInputMode}
         setImageInputMode={setImageInputMode}
         newImageUrl={newImageUrl}
@@ -7147,7 +7305,7 @@ export const AdminDashboard: React.FC = () => {
         setYoutubeTags={setYoutubeTags}
         socialHashtags={socialHashtags}
         setSocialHashtags={setSocialHashtags}
-        onClose={() => setIsProductModalOpen(false)}
+        onClose={handleCloseProductModal}
         onSubmit={handleSaveProduct}
         onOpenSocialShare={handleOpenSocialShare}
         onOpenYouTubeShorts={handleOpenYouTubeShorts}

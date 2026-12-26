@@ -105,6 +105,7 @@ interface AdminProductModalProps {
   editingProduct: Product | null;
   prodForm: ProductModalFormState;
   setProdForm: React.Dispatch<React.SetStateAction<ProductModalFormState>>;
+  onSelectProductType?: (type: ProductType) => void;
   imageInputMode: 'upload' | 'url';
   setImageInputMode: (mode: 'upload' | 'url') => void;
   newImageUrl: string;
@@ -170,6 +171,7 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
   editingProduct,
   prodForm,
   setProdForm,
+  onSelectProductType,
   imageInputMode,
   setImageInputMode,
   newImageUrl,
@@ -232,24 +234,46 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
     String(prodForm.digitalFile?.maxDownloads || DEFAULT_MAX_DOWNLOADS)
   );
   const digitalFileInputRef = React.useRef<HTMLInputElement>(null);
-
-  useEffect(() => {
-    setDigitalVersionInput(prodForm.digitalFile?.version || '1.0');
-    setDigitalMaxDownloadsInput(String(prodForm.digitalFile?.maxDownloads || DEFAULT_MAX_DOWNLOADS));
-  }, [prodForm.digitalFile?.version, prodForm.digitalFile?.maxDownloads, isOpen]);
+  const initializedSessionKeyRef = React.useRef<string | null>(null);
 
   const isDigitalSelected = prodForm.type === 'digital';
+
+  const handleSelectProductType = (nextType: ProductType) => {
+    if (onSelectProductType) {
+      onSelectProductType(nextType);
+    } else {
+      setProdForm((prev) => ({ ...prev, type: nextType }));
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      initializedSessionKeyRef.current = null;
+      return;
+    }
+    const sessionKey = editingProduct?.id ? `edit:${editingProduct.id}` : 'new';
+    if (initializedSessionKeyRef.current === sessionKey) {
+      return;
+    }
+    initializedSessionKeyRef.current = sessionKey;
+    setShowKaTitle(Boolean(prodForm.titleKa?.trim()));
+    setShowImportedSpecs(false);
+    setDigitalVersionInput(prodForm.digitalFile?.version || '1.0');
+    setDigitalMaxDownloadsInput(String(prodForm.digitalFile?.maxDownloads || DEFAULT_MAX_DOWNLOADS));
+  }, [isOpen, editingProduct?.id]);
 
   const handleDigitalZipSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
-    if (!isValidZipFile(file)) {
+    const zipCheck = isValidZipFile(file);
+    if (!zipCheck.valid) {
       onNotify(
-        isKa
-          ? 'მხოლოდ .zip ფორმატის ფაილებია დაშვებული.'
-          : 'Only valid .zip archive files are allowed.',
+        zipCheck.error ||
+          (isKa
+            ? 'მხოლოდ .zip ფორმატის ფაილებია დაშვებული.'
+            : 'Only valid .zip archive files are allowed.'),
         'error'
       );
       return;
@@ -278,6 +302,11 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
         version,
         maxDownloads,
       });
+      setDigitalVersionInput(uploaded.version || version);
+      setDigitalMaxDownloadsInput(String(uploaded.maxDownloads || maxDownloads));
+      if (onSelectProductType) {
+        onSelectProductType('digital');
+      }
       setProdForm((prev) => ({
         ...prev,
         type: 'digital',
@@ -295,13 +324,6 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
       setIsUploadingDigitalZip(false);
     }
   };
-
-  useEffect(() => {
-    if (isOpen) {
-      setShowKaTitle(Boolean(prodForm.titleKa?.trim()));
-      setShowImportedSpecs(false);
-    }
-  }, [isOpen, editingProduct?.id]);
 
   if (!isOpen) return null;
 
@@ -469,7 +491,7 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
                   type="text"
                   required
                   value={prodForm.title ?? ''}
-                  onChange={(e) => setProdForm({ ...prodForm, title: e.target.value })}
+                  onChange={(e) => setProdForm((prev) => ({ ...prev, title: e.target.value }))}
                   placeholder="Enter exact product title..."
                   className="w-full px-3.5 py-2.5 text-xs sm:text-sm bg-[#071a25] border border-[#94e0ff]/25 rounded-xl text-[#f8fcff] placeholder-[#6e98b3] focus:border-[#7dd3fc] focus:ring-2 focus:ring-[#38bdf8]/25 focus:outline-hidden"
                 />
@@ -483,7 +505,7 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
                   <input
                     type="text"
                     value={prodForm.titleKa ?? ''}
-                    onChange={(e) => setProdForm({ ...prodForm, titleKa: e.target.value })}
+                    onChange={(e) => setProdForm((prev) => ({ ...prev, titleKa: e.target.value }))}
                     placeholder="Optional Georgian title..."
                     className="w-full px-3.5 py-2 text-xs bg-[#071a25] border border-[#94e0ff]/20 rounded-xl text-[#f8fcff] placeholder-[#6e98b3] focus:border-[#7dd3fc] focus:ring-2 focus:ring-[#38bdf8]/25 focus:outline-hidden"
                   />
@@ -499,8 +521,10 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      const autoSlug = generateCleanSlug(prodForm.title || prodForm.titleKa || 'product');
-                      setProdForm({ ...prodForm, customSlug: autoSlug });
+                      setProdForm((prev) => ({
+                        ...prev,
+                        customSlug: generateCleanSlug(prev.title || prev.titleKa || 'product'),
+                      }));
                     }}
                     className="text-[11px] font-semibold text-[#7dd3fc] hover:text-[#bae6fd] flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
                   >
@@ -515,12 +539,13 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
                   <input
                     type="text"
                     value={prodForm.customSlug || ''}
-                    onChange={(e) =>
-                      setProdForm({
-                        ...prodForm,
-                        customSlug: e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
-                      })
-                    }
+                    onChange={(e) => {
+                      const nextSlug = e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-');
+                      setProdForm((prev) => ({
+                        ...prev,
+                        customSlug: nextSlug,
+                      }));
+                    }}
                     className="flex-1 min-w-0 text-xs font-mono bg-transparent text-[#f8fcff] focus:outline-hidden"
                   />
                 </div>
@@ -542,7 +567,7 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setProdForm((prev) => ({ ...prev, type: 'physical' }))}
+                  onClick={() => handleSelectProductType('physical')}
                   className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
                     !isDigitalSelected
                       ? 'bg-[#0284c7]/25 border-[#38bdf8] text-[#f8fcff] shadow-xs'
@@ -554,7 +579,7 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setProdForm((prev) => ({ ...prev, type: 'digital' }))}
+                  onClick={() => handleSelectProductType('digital')}
                   className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border text-xs font-bold transition-all cursor-pointer ${
                     isDigitalSelected
                       ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100 shadow-xs'
@@ -573,7 +598,10 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
                 <label className="block text-[11px] font-bold text-[#cce9f8] mb-1">Category *</label>
                 <select
                   value={normalizeProductCategory(prodForm.category, prodForm.title)}
-                  onChange={(e) => setProdForm({ ...prodForm, category: e.target.value as Product['category'] })}
+                  onChange={(e) => {
+                    const nextCategory = e.target.value as Product['category'];
+                    setProdForm((prev) => ({ ...prev, category: nextCategory }));
+                  }}
                   className="w-full px-3 py-2 text-xs bg-[#071a25] text-[#f8fcff] border border-[#94e0ff]/25 rounded-xl focus:border-[#7dd3fc] focus:outline-hidden cursor-pointer"
                 >
                   {ADMIN_PRODUCT_CATEGORIES.map((cat) => (
@@ -592,10 +620,10 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
                     role="switch"
                     aria-checked={Boolean(prodForm.badge)}
                     onClick={() =>
-                      setProdForm({
-                        ...prodForm,
-                        badge: prodForm.badge ? '' : activeCampaignBadge || 'Black Friday',
-                      })
+                      setProdForm((prev) => ({
+                        ...prev,
+                        badge: prev.badge ? '' : activeCampaignBadge || 'Black Friday',
+                      }))
                     }
                     className="inline-flex items-center gap-1.5 text-[11px] font-bold cursor-pointer whitespace-nowrap"
                   >
@@ -617,7 +645,10 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
                 </div>
                 <select
                   value={prodForm.badge ?? ''}
-                  onChange={(e) => setProdForm({ ...prodForm, badge: e.target.value })}
+                  onChange={(e) => {
+                    const nextBadge = e.target.value;
+                    setProdForm((prev) => ({ ...prev, badge: nextBadge }));
+                  }}
                   className="w-full px-3 py-2 text-xs bg-[#071a25] text-[#f8fcff] border border-[#94e0ff]/25 rounded-xl focus:border-[#7dd3fc] focus:outline-hidden cursor-pointer"
                 >
                   {EDIT_PRODUCT_BADGE_OPTIONS.map((opt) => (
@@ -635,9 +666,10 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
                   step="0.01"
                   required
                   value={prodForm.price === ('' as any) || prodForm.price === 0 ? '' : prodForm.price}
-                  onChange={(e) =>
-                    setProdForm({ ...prodForm, price: e.target.value === '' ? ('' as any) : Number(e.target.value) })
-                  }
+                  onChange={(e) => {
+                    const nextPrice = e.target.value === '' ? ('' as any) : Number(e.target.value);
+                    setProdForm((prev) => ({ ...prev, price: nextPrice }));
+                  }}
                   className="w-full px-3 py-2 text-xs font-semibold tabular-nums bg-[#071a25] text-[#f8fcff] border border-[#94e0ff]/25 rounded-xl focus:border-[#7dd3fc] focus:outline-hidden"
                 />
               </div>
@@ -652,12 +684,13 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
                       ? ''
                       : prodForm.origPrice
                   }
-                  onChange={(e) =>
-                    setProdForm({
-                      ...prodForm,
-                      origPrice: e.target.value === '' ? ('' as any) : Number(e.target.value),
-                    })
-                  }
+                  onChange={(e) => {
+                    const nextOrigPrice = e.target.value === '' ? ('' as any) : Number(e.target.value);
+                    setProdForm((prev) => ({
+                      ...prev,
+                      origPrice: nextOrigPrice,
+                    }));
+                  }}
                   className="w-full px-3 py-2 text-xs tabular-nums bg-[#071a25] text-[#cce9f8] border border-[#94e0ff]/25 rounded-xl focus:border-[#7dd3fc] focus:outline-hidden"
                 />
               </div>
@@ -668,9 +701,10 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
                   <input
                     type="number"
                     value={prodForm.stock === ('' as any) || prodForm.stock === undefined ? '' : prodForm.stock}
-                    onChange={(e) =>
-                      setProdForm({ ...prodForm, stock: e.target.value === '' ? ('' as any) : Number(e.target.value) })
-                    }
+                    onChange={(e) => {
+                      const nextStock = e.target.value === '' ? ('' as any) : Number(e.target.value);
+                      setProdForm((prev) => ({ ...prev, stock: nextStock }));
+                    }}
                     className="w-full px-3 py-2 text-xs tabular-nums bg-[#071a25] text-[#f8fcff] border border-[#94e0ff]/25 rounded-xl focus:border-[#7dd3fc] focus:outline-hidden"
                   />
                 </div>
@@ -683,9 +717,10 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
                     type="number"
                     placeholder={isKa ? 'ულიმიტო' : 'Unlimited'}
                     value={prodForm.stock === ('' as any) || prodForm.stock === undefined ? '' : prodForm.stock}
-                    onChange={(e) =>
-                      setProdForm({ ...prodForm, stock: e.target.value === '' ? ('' as any) : Number(e.target.value) })
-                    }
+                    onChange={(e) => {
+                      const nextStock = e.target.value === '' ? ('' as any) : Number(e.target.value);
+                      setProdForm((prev) => ({ ...prev, stock: nextStock }));
+                    }}
                     className="w-full px-3 py-2 text-xs tabular-nums bg-[#071a25] text-[#f8fcff] border border-[#94e0ff]/25 rounded-xl focus:border-[#7dd3fc] focus:outline-hidden"
                   />
                 </div>
@@ -704,12 +739,13 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
                     min="0"
                     placeholder="e.g. 0.45"
                     value={prodForm.weightKg ?? ''}
-                    onChange={(e) =>
-                      setProdForm({
-                        ...prodForm,
-                        weightKg: e.target.value === '' ? undefined : Number(e.target.value),
-                      })
-                    }
+                    onChange={(e) => {
+                      const nextWeight = e.target.value === '' ? undefined : Number(e.target.value);
+                      setProdForm((prev) => ({
+                        ...prev,
+                        weightKg: nextWeight,
+                      }));
+                    }}
                     className="w-full px-3 py-2 text-xs tabular-nums bg-[#071a25] text-[#f8fcff] border border-[#94e0ff]/25 rounded-xl focus:border-[#7dd3fc] focus:outline-hidden"
                   />
                 </div>
@@ -1159,7 +1195,10 @@ export const AdminProductModal: React.FC<AdminProductModalProps> = ({
               <textarea
                 rows={6}
                 value={prodForm.description ?? ''}
-                onChange={(e) => setProdForm({ ...prodForm, description: e.target.value })}
+                onChange={(e) => {
+                  const nextDesc = e.target.value;
+                  setProdForm((prev) => ({ ...prev, description: nextDesc }));
+                }}
                 placeholder="Refined editorial English product description (max 10 lines)..."
                 className="w-full px-3.5 py-2.5 text-xs sm:text-[13px] bg-[#071a25] text-[#f8fcff] placeholder-[#6e98b3] border border-[#94e0ff]/25 rounded-xl focus:border-[#7dd3fc] focus:ring-2 focus:ring-[#38bdf8]/25 focus:outline-hidden leading-relaxed"
               />

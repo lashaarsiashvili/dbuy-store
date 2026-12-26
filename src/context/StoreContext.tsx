@@ -1341,14 +1341,43 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setReviewSummaries(prev => ({ ...prev, ...nextSummaries }));
   };
 
+  const productsRef = useRef<Product[]>(products);
+  useEffect(() => {
+    productsRef.current = products;
+  }, [products]);
+  const recentlySavedProductsRef = useRef<Map<string, { product: Product; savedAt: number }>>(new Map());
+
   const refreshProducts = async (bypassCache = false) => {
+    const fetchStartedAt = Date.now();
     try {
       // Fetch ALL real products from Cloudflare D1 without artificial pagination caps
       const res = await ProductsManager.getProducts(undefined, undefined, bypassCache);
       if (res && Array.isArray(res.products) && res.products.length > 0) {
-        const merged = sanitizeProducts(res.products);
+        const now = Date.now();
+        // Prune stale saved entries older than 60s
+        for (const [key, entry] of recentlySavedProductsRef.current.entries()) {
+          if (now - entry.savedAt > 60000) {
+            recentlySavedProductsRef.current.delete(key);
+          }
+        }
+        const mergedRemote = sanitizeProducts(res.products).map((remoteProd) => {
+          const entry = recentlySavedProductsRef.current.get(String(remoteProd.id));
+          if (entry && (entry.savedAt >= fetchStartedAt || now - entry.savedAt < 15000)) {
+            return entry.product;
+          }
+          return remoteProd;
+        });
+        // Keep brand-new locally saved products that might not appear yet in a stale edge-cached GET
+        const remoteIds = new Set(mergedRemote.map((p) => String(p.id)));
+        const pendingNew: Product[] = [];
+        for (const [key, entry] of recentlySavedProductsRef.current.entries()) {
+          if (!remoteIds.has(key) && (entry.savedAt >= fetchStartedAt || now - entry.savedAt < 15000)) {
+            pendingNew.push(entry.product);
+          }
+        }
+        const merged = pendingNew.length > 0 ? [...pendingNew, ...mergedRemote] : mergedRemote;
         setProducts(merged);
-        const trueTotal = typeof res.total === 'number' && res.total > 0 ? res.total : merged.length;
+        const trueTotal = typeof res.total === 'number' && res.total > 0 ? Math.max(res.total, merged.length) : merged.length;
         setTotalProducts(trueTotal);
         try {
           localStorage.setItem('dbuy_products', JSON.stringify(merged));
@@ -1458,37 +1487,140 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return true;
   };
 
+  const getAdminMutationHeaders = (): Record<string, string> => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+      'X-Admin-Slug': adminSecretSlug || getStoredSecretSlug(),
+    };
+    const token =
+      user?.sessionToken ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') : '');
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    return headers;
+  };
+
+  const applySavedProductLocally = (savedProduct: Product, isNew = false) => {
+    const normalized = normalizeProductArrays(savedProduct);
+    if (normalized.type === 'physical') {
+      delete (normalized as any).digitalFile;
+      if (normalized.metadata && typeof normalized.metadata === 'object') {
+        normalized.metadata = { ...normalized.metadata, type: 'physical' };
+        delete normalized.metadata.digitalFile;
+      }
+    } else if (normalized.type === 'digital') {
+      if (normalized.metadata && typeof normalized.metadata === 'object') {
+        normalized.metadata = {
+          ...normalized.metadata,
+          type: 'digital',
+          ...(normalized.digitalFile ? { digitalFile: normalized.digitalFile } : {}),
+        };
+      }
+    }
+    lastLocalProductUpdateRef.current = Date.now();
+    recentlySavedProductsRef.current.set(String(normalized.id), {
+      product: normalized,
+      savedAt: Date.now(),
+    });
+    setProducts((prev) => {
+      const exists = prev.some((p) => String(p.id) === String(normalized.id));
+      const next = exists
+        ? prev.map((p) => (String(p.id) === String(normalized.id) ? normalized : p))
+        : isNew
+          ? [normalized, ...prev]
+          : prev;
+      try {
+        localStorage.setItem('dbuy_products', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
   const addProduct = async (prodData: Omit<Product, 'id'> & { id?: string }): Promise<boolean> => {
-    const newProd: Product = {
+    const nextType = prodData.type === 'digital' ? 'digital' : getProductType(prodData);
+    const baseMeta: Record<string, any> =
+      prodData.metadata && typeof prodData.metadata === 'object'
+        ? { ...prodData.metadata, type: nextType }
+        : { type: nextType };
+    if (nextType === 'physical') {
+      delete baseMeta.digitalFile;
+    } else if (prodData.digitalFile) {
+      baseMeta.digitalFile = prodData.digitalFile;
+    }
+
+    const newProd: Product = normalizeProductArrays({
       ...prodData,
       id: prodData.id || ('prod-' + Date.now()),
+      type: nextType,
+      metadata: baseMeta,
+      ...(nextType === 'digital' && prodData.digitalFile ? { digitalFile: prodData.digitalFile } : {}),
       rating: typeof prodData.rating === 'number' && Number.isFinite(prodData.rating) ? prodData.rating : 0,
       reviewsCount: typeof prodData.reviewsCount === 'number' && Number.isFinite(prodData.reviewsCount) ? prodData.reviewsCount : 0,
-    };
-    
-    const updated = [newProd, ...products.filter(p => p.id !== newProd.id)];
-    
+    });
+    if (nextType === 'physical') {
+      delete (newProd as any).digitalFile;
+    }
+
+    const previousSnapshot = [...productsRef.current];
     // 1. Update local state immediately for UI responsiveness
-    setProducts(updated);
-    localStorage.setItem('dbuy_products', JSON.stringify(updated));
+    applySavedProductLocally(newProd, true);
 
     // 2. Immediate persistent save to database via single-product API call
     try {
-      await fetch('/api/products', {
+      const res = await fetch('/api/products', {
         method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'X-Admin-Slug': adminSecretSlug || getStoredSecretSlug()
-        },
+        credentials: 'include',
+        headers: getAdminMutationHeaders(),
         body: JSON.stringify(newProd),
       });
+      const contentType = res.headers.get('content-type') || '';
+      const data: any = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
+
+      if (!res.ok || data?.success === false) {
+        if (data?.error && res.status !== 404 && res.status !== 405) {
+          recentlySavedProductsRef.current.delete(String(newProd.id));
+          setProducts(previousSnapshot);
+          try {
+            localStorage.setItem('dbuy_products', JSON.stringify(previousSnapshot));
+          } catch {}
+          addToast(String(data.error), 'error');
+          return false;
+        }
+        console.warn('[StoreContext] Single-product save returned non-OK without JSON error (static mode fallback):', res.status);
+      } else {
+        const serverSaved =
+          data?.product ||
+          (Array.isArray(data?.products)
+            ? data.products.find((p: any) => String(p.id) === String(newProd.id))
+            : null);
+        if (serverSaved && typeof serverSaved === 'object') {
+          const resolvedType =
+            serverSaved.type === 'digital' || serverSaved.type === 'physical'
+              ? serverSaved.type
+              : nextType;
+          const reconciled: Product = {
+            ...newProd,
+            ...serverSaved,
+            type: resolvedType,
+            metadata: {
+              ...(newProd.metadata && typeof newProd.metadata === 'object' ? newProd.metadata : {}),
+              ...(serverSaved.metadata && typeof serverSaved.metadata === 'object' ? serverSaved.metadata : {}),
+              type: resolvedType,
+            },
+          };
+          if (resolvedType === 'physical') {
+            delete (reconciled as any).digitalFile;
+            if (reconciled.metadata) delete reconciled.metadata.digitalFile;
+          }
+          applySavedProductLocally(reconciled, true);
+        }
+      }
     } catch (err) {
-      console.warn('[StoreContext] Immediate single-product save failed, falling back to bulk sync:', err);
+      console.warn('[StoreContext] Immediate single-product save network warning (kept locally):', err);
     }
 
-    // 3. Full sync to ensure everything is consistent
-    await saveProducts(updated);
-    
     addToast(language === 'ka' ? `პროდუქტი დაემატა!` : `Added to catalog!`, 'success');
     return true;
   };
@@ -1514,39 +1646,102 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Updates ONLY a single product's fields (without bulk-overwriting other catalog records)
   const patchProduct = async (productId: string, patch: Partial<Product>): Promise<boolean> => {
-    const existingProd = products.find((p) => String(p.id) === String(productId));
+    const existingProd =
+      productsRef.current.find((p) => String(p.id) === String(productId)) ||
+      products.find((p) => String(p.id) === String(productId));
     if (!existingProd) return false;
 
-    const mergedMeta =
-      patch.metadata && typeof patch.metadata === 'object'
-        ? { ...(existingProd.metadata && typeof existingProd.metadata === 'object' ? existingProd.metadata : {}), ...patch.metadata }
-        : existingProd.metadata;
+    const nextType =
+      patch.type === 'digital' || patch.type === 'physical'
+        ? patch.type
+        : getProductType(existingProd);
+
+    const mergedMeta: Record<string, any> = {
+      ...(existingProd.metadata && typeof existingProd.metadata === 'object' ? existingProd.metadata : {}),
+      ...(patch.metadata && typeof patch.metadata === 'object' ? patch.metadata : {}),
+      type: nextType,
+    };
+    if (nextType === 'physical') {
+      delete mergedMeta.digitalFile;
+    } else if (patch.digitalFile !== undefined) {
+      if (patch.digitalFile) {
+        mergedMeta.digitalFile = patch.digitalFile;
+      } else {
+        delete mergedMeta.digitalFile;
+      }
+    }
 
     const mergedProduct = normalizeProductArrays({
       ...existingProd,
       ...patch,
-      ...(mergedMeta !== undefined ? { metadata: mergedMeta } : {}),
+      type: nextType,
+      metadata: mergedMeta,
     });
+    if (nextType === 'physical') {
+      delete (mergedProduct as any).digitalFile;
+    } else if ('digitalFile' in patch && !patch.digitalFile) {
+      delete (mergedProduct as any).digitalFile;
+    }
 
-    setProducts((prev) => {
-      const next = prev.map((p) => (String(p.id) === String(productId) ? mergedProduct : p));
-      try {
-        localStorage.setItem('dbuy_products', JSON.stringify(next));
-      } catch {}
-      return next;
-    });
+    applySavedProductLocally(mergedProduct, false);
 
     try {
-      await fetch('/api/products', {
+      const res = await fetch('/api/products', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Admin-Slug': adminSecretSlug || getStoredSecretSlug(),
-        },
+        credentials: 'include',
+        headers: getAdminMutationHeaders(),
         body: JSON.stringify(mergedProduct),
       });
+      const contentType = res.headers.get('content-type') || '';
+      const data: any = contentType.includes('application/json') ? await res.json().catch(() => null) : null;
+
+      if (!res.ok || data?.success === false) {
+        if (data?.error && res.status !== 404 && res.status !== 405) {
+          recentlySavedProductsRef.current.set(String(productId), {
+            product: existingProd,
+            savedAt: Date.now(),
+          });
+          setProducts((prev) => {
+            const next = prev.map((p) => (String(p.id) === String(productId) ? existingProd : p));
+            try {
+              localStorage.setItem('dbuy_products', JSON.stringify(next));
+            } catch {}
+            return next;
+          });
+          addToast(String(data.error), 'error');
+          return false;
+        }
+        console.warn('[StoreContext] Single-product patch returned non-OK without JSON error (static mode fallback):', res.status);
+      } else {
+        const serverSaved =
+          data?.product ||
+          (Array.isArray(data?.products)
+            ? data.products.find((p: any) => String(p.id) === String(productId))
+            : null);
+        if (serverSaved && typeof serverSaved === 'object') {
+          const resolvedType =
+            serverSaved.type === 'digital' || serverSaved.type === 'physical'
+              ? serverSaved.type
+              : nextType;
+          const reconciled: Product = {
+            ...mergedProduct,
+            ...serverSaved,
+            type: resolvedType,
+            metadata: {
+              ...(mergedProduct.metadata && typeof mergedProduct.metadata === 'object' ? mergedProduct.metadata : {}),
+              ...(serverSaved.metadata && typeof serverSaved.metadata === 'object' ? serverSaved.metadata : {}),
+              type: resolvedType,
+            },
+          };
+          if (resolvedType === 'physical') {
+            delete (reconciled as any).digitalFile;
+            if (reconciled.metadata) delete reconciled.metadata.digitalFile;
+          }
+          applySavedProductLocally(reconciled, false);
+        }
+      }
     } catch (err) {
-      console.warn('[StoreContext] Single-product patch sync failed:', err);
+      console.warn('[StoreContext] Single-product patch sync warning (kept locally):', err);
     }
 
     return true;

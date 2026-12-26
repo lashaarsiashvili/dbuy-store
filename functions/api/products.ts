@@ -573,19 +573,22 @@ export const onRequest: PagesFunction<any> = async (context) => {
           ? Math.round(amazonCountValRaw)
           : 0;
 
-        const productTypeVal: 'physical' | 'digital' =
-          String(product.type || product.productType || 'physical').trim().toLowerCase() === 'digital'
-            ? 'digital'
-            : 'physical';
-        const weightKgRaw = Number(product.weightKg ?? product.weight_kg ?? 0);
-        const weightKgVal = Number.isFinite(weightKgRaw) && weightKgRaw > 0 ? weightKgRaw : undefined;
-
         let mergedMeta: Record<string, any> = {};
         if (product.metadata && typeof product.metadata === 'object') {
           mergedMeta = { ...product.metadata };
         } else if (typeof product.metadata === 'string' && product.metadata.trim()) {
           try { mergedMeta = JSON.parse(product.metadata); } catch {}
         }
+
+        const productTypeVal: 'physical' | 'digital' =
+          String(product.type ?? product.productType ?? product.product_type ?? mergedMeta.type ?? 'physical')
+            .trim()
+            .toLowerCase() === 'digital'
+            ? 'digital'
+            : 'physical';
+        const weightKgRaw = Number(product.weightKg ?? product.weight_kg ?? mergedMeta.weightKg ?? 0);
+        const weightKgVal = Number.isFinite(weightKgRaw) && weightKgRaw > 0 ? weightKgRaw : undefined;
+
         mergedMeta.type = productTypeVal;
         if (weightKgVal !== undefined) mergedMeta.weightKg = weightKgVal;
         if (productTypeVal === 'digital' && product.digitalFile && typeof product.digitalFile === 'object') {
