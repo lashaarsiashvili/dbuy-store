@@ -25,6 +25,7 @@ import {
 } from "../utils/deliveryEstimate";
 import { calculateCartTotals } from "../utils/promotions";
 import {
+  hasDigitalItemsInCart,
   isDigitalOnlyCart,
   isDigitalOnlyOrder,
   isDigitalOrderItem,
@@ -180,6 +181,7 @@ export const CheckoutModal: React.FC = () => {
 
   const cartTotals = calculateCartTotals(cart, promoCode, promoDiscountPercent, promotionConfig);
   const digitalOnlyCart = isDigitalOnlyCart(cart);
+  const hasDigitalItems = hasDigitalItemsInCart(cart);
   const discountAmountUSD = cartTotals.discount;
   const isFreeShipping = cartTotals.shipping === 0;
   const shippingAmountUSD = cartTotals.shipping;
@@ -844,13 +846,12 @@ export const CheckoutModal: React.FC = () => {
                                 </span>
                               </p>
                             ) : (
-                              <p className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                              <p className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1 leading-snug">
                                 <Truck className="w-3 h-3 shrink-0" />
-                                <span className="truncate">
-                                  {t("delivery.estimatedToCountry", {
-                                    country: `${activeCountryFlag} ${localizedActiveCountry}`,
-                                    range: itemEst.rangeLabel,
-                                  })}
+                                <span>
+                                  {language === "ka"
+                                    ? `სავარაუდო მიწოდება: ${itemEst.rangeLabel} სამუშაო დღე`
+                                    : `Estimated delivery: ${itemEst.rangeLabel} business days`}
                                 </span>
                               </p>
                             )}
@@ -904,22 +905,42 @@ export const CheckoutModal: React.FC = () => {
                     </span>
                   </div>
                 </div>
+                {hasDigitalItems && (
+                  <div className="p-2.5 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200/80 dark:border-indigo-800/70 text-[11px] text-indigo-900 dark:text-indigo-200 flex items-start gap-2 leading-relaxed">
+                    <FileArchive className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                    <span>
+                      {language === "ka"
+                        ? "ციფრული .ZIP გარანტია: ფიზიკური მიწოდება არ სჭირდება. ჩამოტვირთვა იხსნება გადახდისთანავე — თუ ფაილი დაზიანებულია ან არ იხსნება, უზრუნველვყოფთ ჩანაცვლებას ან თანხის სრულ დაბრუნებას."
+                        : "Digital ZIP Guarantee: No physical shipping required. Downloads unlock after payment confirmation — if a file is damaged or won't open, contact us for a replacement or full refund."}
+                    </span>
+                  </div>
+                )}
               </div>
 
                {/* Google Pay Row */}
-               <div className="grid grid-cols-1 gap-4">
-                 {/* Google Pay - Official Brand Mark Pill */}
-                 <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-transparent dark:bg-slate-900 p-2.5 overflow-hidden">
-                   <button
-                     type="button"
-                     onClick={handleGooglePay}
-                     style={{ backgroundColor: '#ffffff', borderColor: '#3C4043' }}
-                     className="gpay-official-pill gpay-capsule-badge payment-badge-light bg-[#ffffff] dark:bg-[#ffffff] hover:bg-gray-50 text-[#3C4043] border-2 border-[#3C4043] h-12 w-full rounded-full px-6 py-2.5 flex items-center justify-center transition-all cursor-pointer select-none shadow-2xs active:scale-[0.99]"
-                     aria-label="Google Pay"
-                   >
-                     <GooglePayVector className="h-6 w-auto" isDark={false} />
-                   </button>
+               <div className="space-y-2">
+                 <div className="grid grid-cols-1 gap-4">
+                   {/* Google Pay - Official Brand Mark Pill */}
+                   <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-transparent dark:bg-slate-900 p-2.5 overflow-hidden">
+                     <button
+                       type="button"
+                       onClick={handleGooglePay}
+                       style={{ backgroundColor: '#ffffff', borderColor: '#3C4043' }}
+                       className="gpay-official-pill gpay-capsule-badge payment-badge-light bg-[#ffffff] dark:bg-[#ffffff] hover:bg-gray-50 text-[#3C4043] border-2 border-[#3C4043] h-12 w-full rounded-full px-6 py-2.5 flex items-center justify-center transition-all cursor-pointer select-none shadow-2xs active:scale-[0.99]"
+                       aria-label="Google Pay"
+                     >
+                       <GooglePayVector className="h-6 w-auto" isDark={false} />
+                     </button>
+                   </div>
                  </div>
+                 <p className="flex items-center justify-center gap-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                   <Lock className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                   <span>
+                     {language === "ka"
+                       ? "ბარათის მონაცემები არასოდეს ინახება ჩვენს საიტზე"
+                       : "Card details are never stored on our site"}
+                   </span>
+                 </p>
                </div>
 
                {/* PayPal Secure Checkout Below */}

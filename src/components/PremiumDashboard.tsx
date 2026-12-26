@@ -163,6 +163,10 @@ function extractProductIdFromPath(path?: string | null): string {
 const CLIENT_ANALYTICS_CACHE_TTL_MS = 60_000;
 const clientAnalyticsCache = new Map<string, { expiresAt: number; data: any }>();
 
+export function clearClientAnalyticsCache(): void {
+  clientAnalyticsCache.clear();
+}
+
 function sanitizeThumbnailUrl(raw?: unknown): string {
   if (typeof raw !== 'string') return '';
   let url = raw.trim();
@@ -281,7 +285,11 @@ export default function PremiumDashboard() {
     const fetchActiveNow = async () => {
       if (document.hidden) return;
       try {
-        const res = await fetch('/api/analytics');
+        const res = await fetch('/api/analytics?nocache=1', {
+          credentials: 'include',
+          cache: 'no-store',
+          headers: { 'Cache-Control': 'no-store' },
+        });
         if (res.ok) {
           const d = await res.json();
           if (isMounted) setActiveNowCount(Number(d.liveNow || 0));
@@ -323,9 +331,41 @@ export default function PremiumDashboard() {
   const [lastSyncedAt, setLastSyncedAt] = useState<string>(() => new Date().toLocaleTimeString());
 
   const storeContext = useStore();
-  const adminSecretSlug = storeContext?.adminSecretSlug || 'lasha-admin-x98';
+  const adminSecretSlug = storeContext?.adminSecretSlug || '';
+  const storeUser = storeContext?.user;
+  const isAdmin = Boolean(storeContext?.isAdmin);
+  const authVersion = Number(storeContext?.authVersion || 0);
   const storeProducts = storeContext?.products || [];
   const storeOrders = storeContext?.orders || [];
+
+  const sessionToken =
+    storeUser?.sessionToken ||
+    (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') || '' : '');
+  const tokenTail = sessionToken ? sessionToken.slice(-8) : 'anon';
+  const sessionCacheKey = `${storeUser?.id || 'guest'}|${storeUser?.email || 'anon'}|${isAdmin ? 'admin' : 'user'}|${authVersion}|${tokenTail}`;
+  const prevSessionCacheKeyRef = React.useRef<string>(sessionCacheKey);
+
+  useEffect(() => {
+    if (prevSessionCacheKeyRef.current !== sessionCacheKey) {
+      prevSessionCacheKeyRef.current = sessionCacheKey;
+      clientAnalyticsCache.clear();
+      setHasApiData(false);
+      setRealStats(null);
+      setApiChartData([]);
+      setApiProducts([]);
+      setApiCountries([]);
+      setApiSources([]);
+      setApiError(null);
+    }
+  }, [sessionCacheKey]);
+
+  useEffect(() => {
+    const handleAuthChanged = () => {
+      clientAnalyticsCache.clear();
+    };
+    window.addEventListener('dbuy-auth-changed', handleAuthChanged);
+    return () => window.removeEventListener('dbuy-auth-changed', handleAuthChanged);
+  }, []);
 
   const filterOptions = [
     { id: 'today', label: 'Today' },
@@ -440,7 +480,7 @@ export default function PremiumDashboard() {
 
   const fetchDashboardStats = useCallback(
     async (silent = false, forceRefresh = false) => {
-      const cacheKey = `${dateFilter}|${customStartDate}|${customEndDate}|${STORE_TZ_OFFSET_MINUTES}`;
+      const cacheKey = `${sessionCacheKey}|${dateFilter}|${customStartDate}|${customEndDate}|${STORE_TZ_OFFSET_MINUTES}`;
 
       if (forceRefresh) {
         clientAnalyticsCache.clear();
@@ -470,15 +510,27 @@ export default function PremiumDashboard() {
       setLocalPhEvents(loadLocalPostHogEvents());
 
       try {
-        const slugToSend = adminSecretSlug || 'lasha-admin-x98';
-        const refreshQuery = forceRefresh ? `&refresh=true&_t=${Date.now()}` : '';
-        const queryUrl = `/api/admin/dashboard-stats?dateRange=${encodeURIComponent(dateFilter)}&startDate=${encodeURIComponent(customStartDate)}&endDate=${encodeURIComponent(customEndDate)}&tzOffset=${STORE_TZ_OFFSET_MINUTES}&adminSlug=${encodeURIComponent(slugToSend)}${refreshQuery}`;
+        const slugToSend = adminSecretSlug || (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_admin_secret_slug') || '' : '');
+        const activeToken =
+          storeUser?.sessionToken ||
+          (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') || '' : '');
+        const headers: Record<string, string> = {
+          'Cache-Control': 'no-store',
+        };
+        if (slugToSend) {
+          headers['X-Admin-Slug'] = slugToSend;
+        }
+        if (activeToken) {
+          headers['Authorization'] = `Bearer ${activeToken}`;
+        }
+
+        const refreshQuery = forceRefresh ? `&refresh=true&_t=${Date.now()}` : `&_t=${Date.now()}`;
+        const queryUrl = `/api/admin/dashboard-stats?dateRange=${encodeURIComponent(dateFilter)}&startDate=${encodeURIComponent(customStartDate)}&endDate=${encodeURIComponent(customEndDate)}&tzOffset=${STORE_TZ_OFFSET_MINUTES}${refreshQuery}`;
         const response = await fetch(queryUrl, {
-          headers: {
-            'X-Admin-Slug': slugToSend,
-            'x-admin-slug': slugToSend,
-          },
-          cache: forceRefresh ? 'no-store' : 'default',
+          method: 'GET',
+          credentials: 'include',
+          cache: 'no-store',
+          headers,
         });
 
         if (response.ok) {
@@ -511,15 +563,15 @@ export default function PremiumDashboard() {
         setIsRefreshing(false);
       }
     },
-    [dateFilter, customStartDate, customEndDate, adminSecretSlug]
+    [sessionCacheKey, dateFilter, customStartDate, customEndDate, adminSecretSlug, storeUser?.sessionToken]
   );
 
-  // Initial fetch + 60-second refresh aligned with server cache + local event listener
+  // Initial fetch + immediate re-fetch on auth/session change + 60s refresh
   useEffect(() => {
-    fetchDashboardStats(false, false);
+    fetchDashboardStats(false, true);
 
     const pollInterval = setInterval(() => {
-      fetchDashboardStats(true, false);
+      fetchDashboardStats(true, true);
     }, CLIENT_ANALYTICS_CACHE_TTL_MS);
 
     const handleLiveEvent = () => {
@@ -527,13 +579,20 @@ export default function PremiumDashboard() {
       setLastSyncedAt(new Date().toLocaleTimeString());
     };
 
+    const handleAuthRefresh = () => {
+      clientAnalyticsCache.clear();
+      fetchDashboardStats(false, true);
+    };
+
     window.addEventListener('posthog-live-update', handleLiveEvent);
     window.addEventListener('storage', handleLiveEvent);
+    window.addEventListener('dbuy-auth-changed', handleAuthRefresh);
 
     return () => {
       clearInterval(pollInterval);
       window.removeEventListener('posthog-live-update', handleLiveEvent);
       window.removeEventListener('storage', handleLiveEvent);
+      window.removeEventListener('dbuy-auth-changed', handleAuthRefresh);
     };
   }, [fetchDashboardStats]);
 

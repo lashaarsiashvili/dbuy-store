@@ -20,6 +20,7 @@ import {
   Sun,
   Moon,
   MapPin,
+  Headphones,
 } from 'lucide-react';
 import { ALL_COUNTRIES } from '../data/countries';
 import { languagesList } from './LanguageSelector';
@@ -814,8 +815,13 @@ export const Header: React.FC = () => {
           </div>
 
           {/* Right Trust Promises */}
-          <div className="hidden md:flex items-center gap-6 shrink-0 text-[12.5px] font-medium text-[#334155] dark:text-slate-300">
-            <div className="flex items-center gap-2 whitespace-nowrap">
+          <div className="hidden md:flex items-center gap-4 lg:gap-5 shrink-0 text-[12px] lg:text-[12.5px] font-medium text-[#334155] dark:text-slate-300">
+            <div className="flex items-center gap-1.5 whitespace-nowrap">
+              <Headphones className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <span>{language === 'ka' ? 'პასუხი <1 სთ-ში • რეალური მხარდაჭერა' : 'Replies in <1h • Real Support'}</span>
+            </div>
+            <span className="hidden xl:inline text-slate-200 dark:text-slate-700">|</span>
+            <div className="hidden xl:flex items-center gap-1.5 whitespace-nowrap">
               <Truck className="w-4 h-4 text-[#475569] dark:text-slate-400 shrink-0" />
               <span>Free Shipping on Orders Over $50</span>
             </div>

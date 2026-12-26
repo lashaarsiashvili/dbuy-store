@@ -10,7 +10,15 @@ function isProductActive(p: any): boolean {
   if (status === 'draft' || status === 'inactive' || status === 'archived' || status === 'deleted' || status === 'hidden') {
     return false;
   }
-  if (p.is_active === 0 || p.is_active === false || p.isActive === false) {
+  if (
+    p.is_active === 0 ||
+    p.is_active === false ||
+    p.isActive === false ||
+    p.is_published === 0 ||
+    p.is_published === false ||
+    p.published === 0 ||
+    p.published === false
+  ) {
     return false;
   }
   return true;
@@ -61,6 +69,8 @@ export function generateSitemapXML(products: any[]): string {
 
   for (const p of activeProducts) {
     const loc = getCanonicalProductUrl(p);
+    if (!loc || loc === `${CANONICAL_ORIGIN}/` || loc.includes('?') || loc.includes('#')) continue;
+    if (loc.includes('/b/') || loc.endsWith('/product/') || loc.endsWith('/product')) continue;
     const lastmod = toLastModDate(p);
     urls.push({
       loc,
@@ -72,6 +82,9 @@ export function generateSitemapXML(products: any[]): string {
 
   const seen = new Set<string>();
   const uniqueUrls = urls.filter((u) => {
+    if (!u.loc.startsWith(CANONICAL_ORIGIN)) return false;
+    if (u.loc.includes('?') || u.loc.includes('#')) return false;
+    if (u.loc.includes('/b/') || u.loc.endsWith('/product/') || u.loc.endsWith('/product')) return false;
     if (seen.has(u.loc)) return false;
     seen.add(u.loc);
     return true;

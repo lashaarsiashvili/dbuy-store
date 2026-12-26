@@ -385,7 +385,7 @@ export function getProductTitle(product: Product | null | undefined): string {
 
 /**
  * Matches a product ID (or slug fallback) strictly against the live catalog
- * and returns its exact canonical store URL (`/product/<id>/<slug>` or `/b/<custom_slug>`).
+ * and returns its exact canonical store URL (`/product/<id>/<slug>` or `/product/<id>`).
  */
 export function resolveCampaignProduct(
   idOrSlug: string | null | undefined,

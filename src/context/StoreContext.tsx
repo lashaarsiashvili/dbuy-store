@@ -303,6 +303,7 @@ interface StoreContextType {
 
   // User Authentication
   user: User;
+  authVersion: number;
   adminPassword?: string;
   adminSecretSlug: string;
   updateAdminSecretSlug: (newSlug: string) => boolean;
@@ -1466,23 +1467,22 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     localStorage.setItem('dbuy_products', JSON.stringify(sanitizedProducts));
 
     try {
-      // CRITICAL: Include admin secret slug for authentication
+      // CRITICAL: Include credentials, no-store, Bearer session token, and admin secret slug for authentication
+      const mutationHeaders = getAdminMutationHeaders();
       const storeRes = await fetch('/api/store/products', {
         method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'X-Admin-Slug': adminSecretSlug || getStoredSecretSlug()
-        },
+        credentials: 'include',
+        cache: 'no-store',
+        headers: mutationHeaders,
         body: JSON.stringify({ products: sanitizedProducts }),
       });
       
       // Also sync to individual products API for redundancy and better D1 indexing
       const prodRes = await fetch('/api/products', {
         method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'X-Admin-Slug': adminSecretSlug || getStoredSecretSlug()
-        },
+        credentials: 'include',
+        cache: 'no-store',
+        headers: mutationHeaders,
         body: JSON.stringify({ products: sanitizedProducts }),
       }).catch(() => null);
 
@@ -1845,8 +1845,30 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const [adminPassword, setAdminPassword] = useState<string>('h_001f10c9bd0fb314');
   const [user, setUser] = useState<User>(() => loadSession() || defaultUser);
+  const [authVersion, setAuthVersion] = useState<number>(0);
 
   const isAdmin = user.isLoggedIn && (user.role === 'admin' || user.email?.toLowerCase().trim() === 'lashaarsiashvili@gmail.com');
+
+  const clearAuthDerivedCaches = (resetAdminLists = true) => {
+    try {
+      localStorage.removeItem('dbuy_registered_users');
+      localStorage.removeItem('dbuy_product_views_map');
+      if (resetAdminLists) {
+        localStorage.removeItem('dbuy_orders');
+      }
+    } catch {}
+    if (resetAdminLists) {
+      setOrders([]);
+      setEntitlements([]);
+      setRegisteredUsers([]);
+      setUsersHydrated(false);
+      setUsersError(null);
+      setUsersLastSyncedAt(null);
+    }
+    try {
+      window.dispatchEvent(new CustomEvent('dbuy-auth-changed'));
+    } catch {}
+  };
 
   const refreshAuthSession = async (): Promise<boolean> => {
     try {
@@ -1887,13 +1909,21 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ? 'admin'
           : 'customer';
 
+      const nextEmail = String(data.user.email).toLowerCase().trim();
+      let authChanged = false;
       setUser((prev) => {
+        const prevEmail = String(prev.email || '').toLowerCase().trim();
+        authChanged =
+          !prev.isLoggedIn ||
+          prevEmail !== nextEmail ||
+          prev.role !== resolvedRole ||
+          prev.sessionToken !== (resolvedToken || prev.sessionToken);
         const nextUser: User = {
           ...prev,
           id: data.user.id || prev.id,
           userId: data.user.userId || data.user.id || prev.userId,
           googleId: data.user.googleId || prev.googleId,
-          email: String(data.user.email).toLowerCase().trim(),
+          email: nextEmail,
           name: data.user.name || prev.name || 'User',
           picture: data.user.picture || prev.picture,
           isLoggedIn: true,
@@ -1905,6 +1935,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         saveSession(nextUser);
         return nextUser;
       });
+      if (authChanged) {
+        clearAuthDerivedCaches(false);
+        setAuthVersion((v) => v + 1);
+      }
       return true;
     } catch {
       return false;
@@ -1919,9 +1953,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }
       } catch {}
     }
-    if (user?.isLoggedIn || currentPage === 'admin') {
-      void refreshAuthSession();
-    }
+    // Always check fresh server session (supports cookie-backed login & reloads without localStorage)
+    void refreshAuthSession();
   }, []);
 
   const [cart, setCart] = useState<CartItem[]>(() => {
@@ -2138,7 +2171,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (user?.isLoggedIn || token) {
       refreshEntitlements();
     }
-  }, [user?.isLoggedIn, user?.sessionToken, adminSecretSlug, refreshEntitlements]);
+  }, [user?.isLoggedIn, user?.id, user?.email, user?.sessionToken, isAdmin, authVersion, adminSecretSlug, refreshEntitlements]);
 
   useEffect(() => {
     try {
@@ -2215,8 +2248,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   useEffect(() => {
     if (!isAdmin) return;
-    void refreshRegisteredUsers();
-  }, [isAdmin, user?.sessionToken, adminSecretSlug]);
+    void refreshRegisteredUsers(true);
+  }, [isAdmin, user?.id, user?.email, user?.sessionToken, authVersion, adminSecretSlug]);
 
   const upsertRegisteredUser = (userData: { email: string; name: string; authProvider?: string; [key: string]: any }) => {
     setRegisteredUsers(prev => {
@@ -2346,6 +2379,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }).catch(() => {});
     }
 
+    const prevEmail = String(user?.email || '').toLowerCase().trim();
+    const isSwitchingAccount = Boolean(prevEmail && prevEmail !== cleanEmail);
+    clearAuthDerivedCaches(isSwitchingAccount);
+
     const newUser: User = { 
       id: resolvedUserId,
       userId: resolvedUserId,
@@ -2361,6 +2398,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
     setUser(newUser);
     saveSession(newUser);
+    setAuthVersion((v) => v + 1);
+    try {
+      window.dispatchEvent(new CustomEvent('dbuy-auth-changed'));
+    } catch {}
 
     // 1. Load user's scoped cart from db_cart_${cleanEmail}
     const userCartKey = `db_cart_${cleanEmail}`;
@@ -2551,6 +2592,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     try {
       localStorage.removeItem('dbuy_session_token');
     } catch (e) {}
+    clearAuthDerivedCaches(true);
+    setAuthVersion((v) => v + 1);
     // Strictly isolate data: reset in-memory cart and wishlist to prevent cross-account leakage
     setCart([]);
     setWishlist([]);
@@ -3917,7 +3960,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         theme, updateTheme, resetTheme, isDarkMode, toggleDarkMode, setIsDarkMode,
         billboards, isLoadingBillboards, billboardIntervalSeconds, updateBillboard, addBillboard, addBillboardServer,
         deleteBillboard, resetBillboards, setBillboardIntervalSeconds,
-        user, adminPassword, adminSecretSlug, updateAdminSecretSlug,
+        user, authVersion, adminPassword, adminSecretSlug, updateAdminSecretSlug,
         generateRandomAdminSlug, getAdminUrl, copyAdminUrl,
         loginUser, loginWithGoogleProfile, refreshAuthSession, demoLogin, logoutUser,
         registerUser, changeAdminPassword, changeUserPassword, resetUserPassword,

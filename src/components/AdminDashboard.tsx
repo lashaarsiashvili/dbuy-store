@@ -1670,7 +1670,11 @@ export const AdminDashboard: React.FC = () => {
 
   const fetchProductViews = useCallback(async () => {
     try {
-      const res = await fetch('/api/analytics');
+      const res = await fetch('/api/analytics?nocache=1', {
+        credentials: 'include',
+        cache: 'no-store',
+        headers: { 'Cache-Control': 'no-store' },
+      });
       if (res.ok) {
         const data = await res.json();
         const map: Record<string, number> = {};
@@ -3270,13 +3274,18 @@ export const AdminDashboard: React.FC = () => {
         localStorage.getItem('admin_slug') || 
         'dashboard';
 
-      await fetch(`/api/products?id=${id}`, {
+      const sessionToken =
+        user?.sessionToken ||
+        (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') || '' : '');
+      await fetch(`/api/products?id=${encodeURIComponent(id)}`, {
         method: 'DELETE',
+        credentials: 'include',
+        cache: 'no-store',
         headers: {
           'X-Admin-Slug': adminSlug,
-          'Authorization': `Bearer ${adminSlug}`,
-          'x-admin-key': adminSlug
-        }
+          'x-admin-key': adminSlug,
+          ...(sessionToken ? { Authorization: `Bearer ${sessionToken}` } : {}),
+        },
       });
     } catch (err: any) {
       console.warn('API delete notice:', err);

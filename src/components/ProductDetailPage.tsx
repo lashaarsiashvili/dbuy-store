@@ -48,6 +48,7 @@ import {
   Maximize2,
   X,
   FileArchive,
+  Headphones,
 } from 'lucide-react';
 
 // Safe JSON Parsing utility for D1 data strings or native arrays
@@ -882,6 +883,13 @@ export const ProductDetailPage: React.FC = () => {
                     ? { hasRating: true, rating: reviewsState.avgRating, count: reviewsState.count }
                     : resolveProductRating(product, { reviewSummary: reviewSummaries[String(product.id)] });
                 if (!headerResolved.hasRating) {
+                  if (isDigital) {
+                    return (
+                      <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                        {language === 'ka' ? 'ციფრული შაბლონი' : 'Digital Template'}
+                      </span>
+                    );
+                  }
                   return (
                     <span className="text-xs font-semibold text-slate-400 dark:text-slate-500">
                       {language === 'ka' ? 'ჯერ შეფასებები არ არის' : 'No reviews yet'}
@@ -1093,6 +1101,23 @@ export const ProductDetailPage: React.FC = () => {
               >
                 <span>{language === 'ka' ? 'ახლავე ყიდვა' : 'BUY NOW'}</span>
               </button>
+
+              {/* Compact Human Support Note */}
+              <div className="flex items-center justify-center gap-1.5 text-xs text-slate-600 dark:text-slate-400 pt-0.5">
+                <Headphones className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>
+                  {language === 'ka'
+                    ? 'გაქვთ შეკითხვა? პირდაპირი ადამიანური მხარდაჭერა • პასუხი <1 სთ-ში.'
+                    : 'Questions? Real human support — replies in <1h.'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCurrentPage('contact')}
+                  className="font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  {language === 'ka' ? 'კონტაქტი' : 'Contact'}
+                </button>
+              </div>
             </div>
 
             {/* Secured Transaction Trust Box */}
@@ -1272,6 +1297,62 @@ export const ProductDetailPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* About DBuy Trust Strip */}
+      <section
+        aria-label={language === 'ka' ? 'DBuy-ის შესახებ' : 'About DBuy'}
+        className="mt-10 rounded-2xl bg-slate-50 dark:bg-slate-900/80 border border-slate-200/80 dark:border-slate-800 p-5 sm:p-6"
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1 max-w-md">
+            <h2 className="text-sm sm:text-base font-extrabold text-slate-900 dark:text-white tracking-tight">
+              {language === 'ka' ? 'DBuy-ის შესახებ' : 'About DBuy'}
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              {language === 'ka'
+                ? 'DBuy არის დამოუკიდებელი ონლაინ მაღაზია პირდაპირი ადამიანური მხარდაჭერით, დაშიფრული გადახდებით და გამჭვირვალე ჩანაცვლების გარანტიით.'
+                : 'DBuy is an independent storefront focused on curated tech, instant digital templates, encrypted checkout, and responsive human support.'}
+            </p>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 lg:gap-4 shrink-0">
+            <div className="flex items-center gap-2.5 text-xs">
+              <Headphones className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <div>
+                <p className="font-bold text-slate-900 dark:text-slate-100 leading-tight">
+                  {language === 'ka' ? 'რეალური მხარდაჭერა' : 'Real Support'}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {language === 'ka' ? 'პასუხი <1 სთ-ში' : 'Replies in <1h'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2.5 text-xs">
+              <Lock className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+              <div>
+                <p className="font-bold text-slate-900 dark:text-slate-100 leading-tight">
+                  {language === 'ka' ? 'დაცული გადახდა' : 'Encrypted Checkout'}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {language === 'ka' ? 'ბარათი არ ინახება' : 'Card details never stored'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2.5 text-xs">
+              <ShieldCheck className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+              <div>
+                <p className="font-bold text-slate-900 dark:text-slate-100 leading-tight">
+                  {language === 'ka' ? 'დაცული შეკვეთები' : 'Protected Orders'}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isDigital
+                    ? (language === 'ka' ? 'მყისიერი .ZIP გარანტია' : 'ZIP file refund guarantee')
+                    : (language === 'ka' ? '7-დღიანი ჩანაცვლება' : '7-day replacement')}
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
 
       {/* Customer Reviews Section */}
       <ProductReviewsSection 

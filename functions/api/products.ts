@@ -30,6 +30,7 @@ function jsonResponse(
       'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
       'Pragma': 'no-cache',
       'Expires': '0',
+      'Vary': 'Authorization, Cookie, Origin',
       ...extraHeaders,
     },
   });
@@ -262,13 +263,20 @@ export const onRequest: PagesFunction<any> = async (context) => {
         total = results.length;
       }
 
-      // Fallback: If products relational table returned empty, check store_kv
-      if (results.length === 0) {
-        try {
-          const kvRes = await env.DB.prepare("SELECT value FROM store_kv WHERE key = 'products'").first();
-          if (kvRes && kvRes.value) {
-            const parsed = typeof kvRes.value === 'string' ? JSON.parse(kvRes.value) : kvRes.value;
-            if (Array.isArray(parsed) && parsed.length > 0) {
+      // Load store_kv['products'] fallback map so digital metadata (type, digitalFile, weightKg)
+      // survives even when the relational D1 products table omits optional columns.
+      const kvProductMetaMap = new Map<string, any>();
+      try {
+        const kvRes = await env.DB.prepare("SELECT value FROM store_kv WHERE key = 'products'").first();
+        if (kvRes && kvRes.value) {
+          const parsed = typeof kvRes.value === 'string' ? JSON.parse(kvRes.value) : kvRes.value;
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            for (const item of parsed) {
+              if (item && item.id !== undefined && item.id !== null) {
+                kvProductMetaMap.set(String(item.id), item);
+              }
+            }
+            if (results.length === 0) {
               results = parsed;
               total = results.length;
               if (limit !== null && !isNaN(limit)) {
@@ -276,10 +284,11 @@ export const onRequest: PagesFunction<any> = async (context) => {
               }
             }
           }
-        } catch (e) {}
-      }
+        }
+      } catch (e) {}
 
       const products = results.map((p: any) => {
+        const kvFallback = kvProductMetaMap.get(String(p.id)) || null;
         let imagesArr: string[] = [];
         if (p.images_json || p.images) {
           try {
@@ -324,7 +333,18 @@ export const onRequest: PagesFunction<any> = async (context) => {
         if (p.metadata && typeof p.metadata === 'string') {
           try { parsedMeta = JSON.parse(p.metadata); } catch {}
         } else if (p.metadata && typeof p.metadata === 'object') {
-          parsedMeta = p.metadata;
+          parsedMeta = { ...p.metadata };
+        }
+        if (kvFallback?.metadata) {
+          let kvMeta: Record<string, any> | null = null;
+          if (typeof kvFallback.metadata === 'string') {
+            try { kvMeta = JSON.parse(kvFallback.metadata); } catch {}
+          } else if (typeof kvFallback.metadata === 'object') {
+            kvMeta = kvFallback.metadata;
+          }
+          if (kvMeta) {
+            parsedMeta = { ...kvMeta, ...(parsedMeta || {}) };
+          }
         }
 
         const savedAmazonRatingRaw = Number(
@@ -337,13 +357,28 @@ export const onRequest: PagesFunction<any> = async (context) => {
         const storedReviewsCountRaw = Number(p.reviewsCount ?? p.reviews_count ?? p.review_count ?? 0);
 
         const rawTypeVal = String(
-          p.type ?? p.product_type ?? p.productType ?? parsedMeta?.type ?? 'physical'
+          p.type ??
+            p.product_type ??
+            p.productType ??
+            parsedMeta?.type ??
+            kvFallback?.type ??
+            kvFallback?.product_type ??
+            kvFallback?.productType ??
+            kvFallback?.metadata?.type ??
+            'physical'
         )
           .trim()
           .toLowerCase();
         const productType: 'physical' | 'digital' = rawTypeVal === 'digital' ? 'digital' : 'physical';
 
-        let rawDigitalFile = p.digitalFile ?? p.digital_file ?? parsedMeta?.digitalFile ?? null;
+        let rawDigitalFile =
+          p.digitalFile ??
+          p.digital_file ??
+          parsedMeta?.digitalFile ??
+          kvFallback?.digitalFile ??
+          kvFallback?.digital_file ??
+          kvFallback?.metadata?.digitalFile ??
+          null;
         if (typeof rawDigitalFile === 'string') {
           try { rawDigitalFile = JSON.parse(rawDigitalFile); } catch { rawDigitalFile = null; }
         }
@@ -593,12 +628,31 @@ export const onRequest: PagesFunction<any> = async (context) => {
           existingRowForMerge = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(id).first();
         } catch {}
 
+        // Also inspect store_kv['products'] so optional digital metadata is never lost when table lacks columns
+        let existingKvForMerge: any = null;
+        try {
+          const kvRow: any = await env.DB.prepare("SELECT value FROM store_kv WHERE key = 'products'").first().catch(() => null);
+          if (kvRow?.value) {
+            const parsedKv = typeof kvRow.value === 'string' ? JSON.parse(kvRow.value) : kvRow.value;
+            if (Array.isArray(parsedKv)) {
+              existingKvForMerge = parsedKv.find((item: any) => String(item?.id) === String(id)) || null;
+            }
+          }
+        } catch {}
+
         let existingMeta: Record<string, any> = {};
+        if (existingKvForMerge?.metadata) {
+          if (typeof existingKvForMerge.metadata === 'string' && existingKvForMerge.metadata.trim()) {
+            try { existingMeta = { ...JSON.parse(existingKvForMerge.metadata) }; } catch {}
+          } else if (typeof existingKvForMerge.metadata === 'object') {
+            existingMeta = { ...existingKvForMerge.metadata };
+          }
+        }
         if (existingRowForMerge?.metadata) {
           if (typeof existingRowForMerge.metadata === 'string' && existingRowForMerge.metadata.trim()) {
-            try { existingMeta = JSON.parse(existingRowForMerge.metadata); } catch {}
+            try { existingMeta = { ...existingMeta, ...JSON.parse(existingRowForMerge.metadata) }; } catch {}
           } else if (typeof existingRowForMerge.metadata === 'object') {
-            existingMeta = { ...existingRowForMerge.metadata };
+            existingMeta = { ...existingMeta, ...existingRowForMerge.metadata };
           }
         }
 
@@ -618,7 +672,10 @@ export const onRequest: PagesFunction<any> = async (context) => {
           existingRowForMerge?.type ??
           existingRowForMerge?.product_type ??
           existingRowForMerge?.productType ??
-          existingMeta?.type;
+          existingMeta?.type ??
+          existingKvForMerge?.type ??
+          existingKvForMerge?.product_type ??
+          existingKvForMerge?.productType;
         const resolvedRawType = String(incomingRawType ?? existingRawType ?? 'physical')
           .trim()
           .toLowerCase();
@@ -642,6 +699,8 @@ export const onRequest: PagesFunction<any> = async (context) => {
             existingRowForMerge?.digitalFile ??
             existingRowForMerge?.digital_file ??
             existingMeta?.digitalFile ??
+            existingKvForMerge?.digitalFile ??
+            existingKvForMerge?.digital_file ??
             null;
           if (typeof existingDigitalFile === 'string') {
             try { existingDigitalFile = JSON.parse(existingDigitalFile); } catch { existingDigitalFile = null; }
@@ -862,15 +921,66 @@ export const onRequest: PagesFunction<any> = async (context) => {
         }
       } catch {}
 
-      // Also keep store_kv synced if table exists
+      // Keep store_kv['products'] synced WITHOUT dropping type/digitalFile/metadata,
+      // and bump store_kv['last_updated'] so /api/store/sync?since=... invalidates immediately.
       try {
-        const allQuery = await env.DB.prepare('SELECT * FROM products').all();
+        const existingKvMap = new Map<string, any>();
+        const prevKvRow: any = await env.DB.prepare("SELECT value FROM store_kv WHERE key = 'products'").first().catch(() => null);
+        if (prevKvRow?.value) {
+          const parsedPrev = typeof prevKvRow.value === 'string' ? JSON.parse(prevKvRow.value) : prevKvRow.value;
+          if (Array.isArray(parsedPrev)) {
+            for (const item of parsedPrev) {
+              if (item && item.id !== undefined && item.id !== null) {
+                existingKvMap.set(String(item.id), item);
+              }
+            }
+          }
+        }
+        const savedById = new Map<string, any>(savedProducts.map((sp: any) => [String(sp.id), sp]));
+
+        const allQuery = await env.DB.prepare('SELECT * FROM products').all().catch(() => ({ results: [] }));
+        const mergedKvProducts: any[] = [];
+        const seenIds = new Set<string>();
+
         if (Array.isArray(allQuery?.results) && allQuery.results.length > 0) {
+          for (const row of allQuery.results) {
+            const rid = String(row.id);
+            seenIds.add(rid);
+            const saved = savedById.get(rid);
+            const prevKv = existingKvMap.get(rid);
+            if (saved) {
+              mergedKvProducts.push({ ...row, ...saved });
+            } else if (prevKv) {
+              const prevType = prevKv.type ?? prevKv.metadata?.type;
+              mergedKvProducts.push({
+                ...row,
+                ...(row.type == null && prevType ? { type: prevType } : {}),
+                ...(row.digitalFile == null && row.digital_file == null && prevKv.digitalFile ? { digitalFile: prevKv.digitalFile } : {}),
+                ...(row.weightKg == null && row.weight_kg == null && prevKv.weightKg !== undefined ? { weightKg: prevKv.weightKg } : {}),
+                ...(row.metadata == null && prevKv.metadata ? { metadata: prevKv.metadata } : {}),
+              });
+            } else {
+              mergedKvProducts.push(row);
+            }
+          }
+        }
+        for (const sp of savedProducts) {
+          const sid = String(sp.id);
+          if (!seenIds.has(sid)) {
+            mergedKvProducts.unshift(sp);
+          }
+        }
+
+        if (mergedKvProducts.length > 0) {
           await env.DB.prepare(`
             INSERT INTO store_kv (key, value) VALUES ('products', ?)
             ON CONFLICT(key) DO UPDATE SET value = excluded.value
-          `).bind(JSON.stringify(allQuery.results)).run().catch(() => {});
+          `).bind(JSON.stringify(mergedKvProducts)).run().catch(() => {});
         }
+        await env.DB.prepare(`
+          INSERT INTO store_kv (key, value) VALUES ('last_updated', ?)
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        `).bind(new Date().toISOString()).run().catch(() => {});
       } catch (kvErr) {
         // Optional store_kv table
       }
@@ -908,6 +1018,23 @@ export const onRequest: PagesFunction<any> = async (context) => {
       }
 
       await env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id).run();
+      try {
+        const prevKvRow: any = await env.DB.prepare("SELECT value FROM store_kv WHERE key = 'products'").first().catch(() => null);
+        if (prevKvRow?.value) {
+          const parsedPrev = typeof prevKvRow.value === 'string' ? JSON.parse(prevKvRow.value) : prevKvRow.value;
+          if (Array.isArray(parsedPrev)) {
+            const filtered = parsedPrev.filter((p: any) => String(p?.id) !== String(id));
+            await env.DB.prepare(`
+              INSERT INTO store_kv (key, value) VALUES ('products', ?)
+              ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            `).bind(JSON.stringify(filtered)).run().catch(() => {});
+          }
+        }
+        await env.DB.prepare(`
+          INSERT INTO store_kv (key, value) VALUES ('last_updated', ?)
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        `).bind(new Date().toISOString()).run().catch(() => {});
+      } catch {}
       return jsonResponse({ success: true, deletedId: id }, 200, false, authCorsHeaders);
     }
 

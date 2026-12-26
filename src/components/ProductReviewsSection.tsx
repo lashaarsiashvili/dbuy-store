@@ -8,6 +8,7 @@ import {
   Calendar,
   LogIn,
   ShieldCheck,
+  Headphones,
 } from 'lucide-react';
 import { analytics } from './AdminAnalyticsDashboard';
 import { smartApiFetch } from '../lib/api';
@@ -485,7 +486,7 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
   currentUser = null,
   onReviewsUpdated,
 }) => {
-  const { setIsAuthModalOpen, setActiveAuthTab, addToast, language } = useStore();
+  const { setIsAuthModalOpen, setActiveAuthTab, addToast, language, setCurrentPage } = useStore();
   const isKa = language === 'ka';
 
   const [reviews, setReviews] = useState<Review[]>([]);
@@ -631,8 +632,8 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
                       ? `სულ ${formatReviewCountExact(totalDisplayCount)} შეფასება`
                       : `Based on ${formatReviewCountExact(totalDisplayCount)} ${totalDisplayCount === 1 ? 'verified review' : 'customer reviews'}`
                     : isKa
-                    ? 'ჯერ შეფასებები არ არის'
-                    : 'No customer reviews yet'}
+                    ? 'ახალი განთავსება — დადასტურებული გამყიდველი'
+                    : 'New listing — Verified Seller'}
                 </p>
               </div>
             </div>
@@ -868,15 +869,32 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
             })}
           </div>
         ) : (
-          <div className="py-8 px-4 rounded-2xl bg-white/[0.02] border border-dashed border-white/10 text-center space-y-1">
-            <p className="text-sm font-semibold text-slate-300">
-              {isKa ? 'ამ პროდუქტზე შეფასებები ჯერ არ არის' : 'No customer reviews yet'}
-            </p>
-            <p className="text-xs text-slate-500">
-              {isKa
-                ? 'იყავით პირველი, ვინც გააზიარებს შთაბეჭდილებას.'
-                : 'Be the first customer to review this product.'}
-            </p>
+          <div className="py-6 px-5 rounded-2xl bg-white/[0.04] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3.5 text-left">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+                <ShieldCheck className="w-5 h-5 text-emerald-400" />
+              </div>
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-white">
+                  {isKa
+                    ? 'დადასტურებული გამყიდველი • პირდაპირი მხარდაჭერა და 15-წმ დემო'
+                    : 'Verified Seller • Direct Support & 15s Demo Available'}
+                </p>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  {isKa
+                    ? 'პასუხი <1 სთ-ში რეალური მხარდაჭერის გუნდისგან. გსურთ ყიდვამდე მოკლე 15-წამიანი დემო? მოგვწერეთ და გამოგიგზავნით.'
+                    : 'Direct human support replies in <1h. Want to preview a quick 15s demo or ask a question before purchasing? Reach out directly.'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCurrentPage('contact')}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-bold text-white transition-colors shrink-0 whitespace-nowrap cursor-pointer"
+            >
+              <Headphones className="w-3.5 h-3.5 text-emerald-400" />
+              <span>{isKa ? 'დემოს მოთხოვნა' : 'Request 15s Demo'}</span>
+            </button>
           </div>
         )}
       </div>

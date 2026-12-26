@@ -42,6 +42,7 @@ const CORS_HEADERS = {
   'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
   'Pragma': 'no-cache',
   'Expires': '0',
+  'Vary': 'Authorization, Cookie, Origin',
 };
 
 const DEFAULT_THEME = {
@@ -709,9 +710,28 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
       let products: any[] = [];
       try {
+        const kvRaw = JSON.parse(await dbGet(db, 'products') || '[]');
+        const kvMap = new Map<string, any>();
+        if (Array.isArray(kvRaw)) {
+          for (const item of kvRaw) {
+            if (item && item.id !== undefined && item.id !== null) {
+              kvMap.set(String(item.id), item);
+            }
+          }
+        }
         const { results } = await db.prepare('SELECT * FROM products ORDER BY created_at DESC').all();
         if (results && results.length > 0) {
           products = results.map((row: any) => {
+            const kvFallback = kvMap.get(String(row.id)) || null;
+            const enrichedRow = kvFallback
+              ? {
+                  ...row,
+                  ...(row.type == null && row.product_type == null && row.productType == null && kvFallback.type ? { type: kvFallback.type } : {}),
+                  ...(row.digitalFile == null && row.digital_file == null && kvFallback.digitalFile ? { digitalFile: kvFallback.digitalFile } : {}),
+                  ...(row.weightKg == null && row.weight_kg == null && kvFallback.weightKg !== undefined ? { weightKg: kvFallback.weightKg } : {}),
+                  ...(row.metadata == null && kvFallback.metadata ? { metadata: kvFallback.metadata } : {}),
+                }
+              : row;
             let imagesArr: string[] = [];
             if (row.images) {
               try {
@@ -731,7 +751,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             if (row.variants) {
               try { variantsArr = typeof row.variants === 'string' ? JSON.parse(row.variants) : row.variants; } catch { variantsArr = []; }
             }
-            const { type, digitalFile, weightKg, metadata } = extractPublicDigitalFields(row, isAuthorizedAdmin);
+            const { type, digitalFile, weightKg, metadata } = extractPublicDigitalFields(enrichedRow, isAuthorizedAdmin);
             return {
               id: String(row.id),
               type,
@@ -817,7 +837,26 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         }
 
         if (results && results.length > 0) {
+          const kvRaw = JSON.parse(await dbGet(db, 'products') || '[]');
+          const kvMap = new Map<string, any>();
+          if (Array.isArray(kvRaw)) {
+            for (const item of kvRaw) {
+              if (item && item.id !== undefined && item.id !== null) {
+                kvMap.set(String(item.id), item);
+              }
+            }
+          }
           const formatted = results.map((row: any) => {
+            const kvFallback = kvMap.get(String(row.id)) || null;
+            const enrichedRow = kvFallback
+              ? {
+                  ...row,
+                  ...(row.type == null && row.product_type == null && row.productType == null && kvFallback.type ? { type: kvFallback.type } : {}),
+                  ...(row.digitalFile == null && row.digital_file == null && kvFallback.digitalFile ? { digitalFile: kvFallback.digitalFile } : {}),
+                  ...(row.weightKg == null && row.weight_kg == null && kvFallback.weightKg !== undefined ? { weightKg: kvFallback.weightKg } : {}),
+                  ...(row.metadata == null && kvFallback.metadata ? { metadata: kvFallback.metadata } : {}),
+                }
+              : row;
             let imagesArr: string[] = [];
             if (row.images) {
               try { imagesArr = typeof row.images === 'string' ? JSON.parse(row.images) : row.images; } catch { imagesArr = []; }
@@ -836,7 +875,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             const primaryImg = imagesArr[0] || row.image || row.imageUrl || row.image_path || '';
             const titleVal = row.title || row.name || 'Product';
             const nameVal = row.name || row.title || 'Product';
-            const { type, digitalFile, weightKg, metadata } = extractPublicDigitalFields(row, isAuthorizedAdmin);
+            const { type, digitalFile, weightKg, metadata } = extractPublicDigitalFields(enrichedRow, isAuthorizedAdmin);
 
             return {
               id: String(row.id),

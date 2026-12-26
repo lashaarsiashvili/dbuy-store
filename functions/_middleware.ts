@@ -46,6 +46,11 @@ export const onRequest: PagesFunction<{ DB?: D1Database }> = async (context) => 
     return Response.redirect(new URL('/', url.origin).toString(), 301);
   }
 
+  // 1c. Permanently redirect empty /product or /product/ to the canonical catalog page
+  if (lowerPath === '/product' || lowerPath === '/product/') {
+    return Response.redirect('https://www.dbuystore.com/category/all', 301);
+  }
+
   // 2. Delegate /api/* with JSON error boundary so uncaught function crashes never emit HTML 502
   if (pathname.startsWith('/api/')) {
     try {

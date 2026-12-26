@@ -11,6 +11,7 @@ import {
   injectProductNotFoundResponse,
   injectProductOpenGraphResponse,
 } from '../_helpers/seo';
+import { CANONICAL_ORIGIN } from '../../src/utils/seo';
 
 interface Env {
   DB?: any;
@@ -19,13 +20,6 @@ interface Env {
 export const onRequest: PagesFunction<Env> = async (context) => {
   const { request, env, params } = context;
   const url = new URL(request.url);
-
-  const response = await context.next();
-  const contentType = response.headers.get('content-type') || '';
-
-  if (contentType && !contentType.includes('text/html')) {
-    return response;
-  }
 
   let productId = '';
   if (params.path) {
@@ -41,8 +35,21 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     productId = segments[1] || '';
   }
 
-  if (!productId) {
-    return injectProductNotFoundResponse(response);
+  if (!productId || !productId.trim()) {
+    return new Response(null, {
+      status: 301,
+      headers: {
+        Location: `${CANONICAL_ORIGIN}/category/all`,
+        'Cache-Control': 'public, max-age=3600',
+      },
+    });
+  }
+
+  const response = await context.next();
+  const contentType = response.headers.get('content-type') || '';
+
+  if (contentType && !contentType.includes('text/html')) {
+    return response;
   }
 
   try {

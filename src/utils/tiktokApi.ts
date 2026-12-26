@@ -99,7 +99,7 @@ export function buildTikTokProductCaption(
   const hook = buildLifestyleProductHook(title, highlights, variantIndex, isKa);
   const shortSummary = highlights.slice(0, 2).map((item) => `✓ ${item}`).join('\n');
   const priceLine = buildLuxurySocialPricingLine(product, isKa);
-  const productUrl = `https://www.dbuystore.com/b/${product.id}`;
+  const productUrl = `https://www.dbuystore.com/product/${encodeURIComponent(String(product.id))}`;
 
   const raw = isKa
     ? `${title}\n\n` +

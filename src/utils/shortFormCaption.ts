@@ -366,10 +366,7 @@ export function buildCompactReelsCaption(
   const pool = isKa ? hooksKa[vibe] : hooksEn[vibe];
   const line1 = pool[variant % pool.length];
 
-  const productUrl =
-    platform === 'yt_shorts'
-      ? `https://www.dbuystore.com/product/${product.id}`
-      : `https://www.dbuystore.com/b/${product.id}`;
+  const productUrl = `https://www.dbuystore.com/product/${encodeURIComponent(String(product.id))}`;
 
   let line2: string;
   if (platform === 'tiktok' && !options.includeDirectLink) {

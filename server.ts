@@ -828,8 +828,9 @@ app.get('/api/admin/dashboard-stats', (req, res) => {
     const cacheKey = `${range}|${minTime}|${maxTime}|${tzOffsetMinutes}`;
     if (!bypassCache) {
       const cached = devDashboardStatsCache.get(cacheKey);
-      if (cached && Date.now() < cached.expiresAt) {
-        res.setHeader('Cache-Control', 'private, max-age=60');
+      if (false && cached && Date.now() < cached.expiresAt) {
+        res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate, max-age=0');
+        res.setHeader('Vary', 'Authorization, Cookie, Origin');
         res.setHeader('X-Analytics-Cache', 'HIT');
         res.json(cached.payload);
         return;
@@ -1091,7 +1092,10 @@ app.get('/api/admin/dashboard-stats', (req, res) => {
     }
     devDashboardStatsCache.set(cacheKey, { expiresAt: Date.now() + 60_000, payload });
 
-    res.setHeader('Cache-Control', bypassCache ? 'no-store' : 'private, max-age=60');
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    res.setHeader('Vary', 'Authorization, Cookie, Origin');
     res.setHeader('X-Analytics-Cache', bypassCache ? 'BYPASS' : 'MISS');
     res.json(payload);
   } catch (err: any) {
@@ -7648,6 +7652,7 @@ app.get('/api/products', (req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
+    res.setHeader('Vary', 'Authorization, Cookie, Origin');
 
     const limitParam = req.query.limit as string;
     const offsetParam = req.query.offset as string;
@@ -9117,7 +9122,9 @@ app.patch('/api/admin/supplier-vault', handleExpressSupplierVaultUpsert);
 
 app.get('/api/admin/users', (req, res) => {
   try {
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Vary', 'Authorization, Cookie, Origin');
     if (!verifyExpressAdmin(req)) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
     }
@@ -9130,7 +9137,8 @@ app.get('/api/admin/users', (req, res) => {
 
 function handleExpressAdminUserUpsert(req: express.Request, res: express.Response) {
   try {
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Vary', 'Authorization, Cookie, Origin');
     if (!verifyExpressAdmin(req)) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
     }
@@ -9187,7 +9195,8 @@ app.patch('/api/admin/users', handleExpressAdminUserUpsert);
 
 app.delete('/api/admin/users', (req, res) => {
   try {
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Vary', 'Authorization, Cookie, Origin');
     if (!verifyExpressAdmin(req)) {
       return res.status(403).json({ success: false, error: 'Unauthorized: Admin access required' });
     }
@@ -9215,7 +9224,9 @@ app.delete('/api/admin/users', (req, res) => {
 
 app.get('/api/auth/session', (req, res) => {
   try {
-    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Vary', 'Authorization, Cookie, Origin');
     const authHeader = (req.headers.authorization as string | undefined) || '';
     const token = authHeader.replace(/^Bearer\s+/i, '').trim() || extractExpressSessionCookie(req);
     if (!token) {

@@ -112,7 +112,10 @@ export async function onRequestGet(context: any) {
       }), {
         headers: {
           ...CORS_HEADERS,
-          'Cache-Control': bypassCache ? 'no-store' : 'private, max-age=60',
+          'Cache-Control': 'private, no-store, no-cache, must-revalidate, max-age=0',
+          'Pragma': 'no-cache',
+          'Expires': '0',
+          'Vary': 'Authorization, Cookie, Origin',
         }
       });
     }
@@ -126,7 +129,12 @@ export async function onRequestGet(context: any) {
       topProducts: [],
       product_views: {},
     }), {
-      headers: CORS_HEADERS
+      headers: {
+        ...CORS_HEADERS,
+        'Cache-Control': 'private, no-store, no-cache, must-revalidate, max-age=0',
+        'Pragma': 'no-cache',
+        'Vary': 'Authorization, Cookie, Origin',
+      }
     });
   } catch (err: any) {
     console.error('Error in GET /api/analytics:', err);
@@ -140,7 +148,12 @@ export async function onRequestGet(context: any) {
       topProducts: [], 
       product_views: {} 
     }), {
-      headers: CORS_HEADERS
+      headers: {
+        ...CORS_HEADERS,
+        'Cache-Control': 'private, no-store, no-cache, must-revalidate, max-age=0',
+        'Pragma': 'no-cache',
+        'Vary': 'Authorization, Cookie, Origin',
+      }
     });
   }
 }

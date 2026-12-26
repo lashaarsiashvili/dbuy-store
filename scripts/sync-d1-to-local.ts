@@ -69,8 +69,36 @@ async function syncD1ToLocal() {
       const title = p.title || p.name || 'Unnamed Product';
       const imagePath = p.image && p.image.trim() ? p.image : getAppropriateFallbackImage(title);
       
+      let parsedMeta: Record<string, any> = {};
+      if (p.metadata) {
+        if (typeof p.metadata === 'string') {
+          try { parsedMeta = JSON.parse(p.metadata); } catch { parsedMeta = {}; }
+        } else if (typeof p.metadata === 'object') {
+          parsedMeta = { ...p.metadata };
+        }
+      }
+      const rawType = String(p.type ?? p.product_type ?? p.productType ?? parsedMeta.type ?? 'physical').trim().toLowerCase();
+      const productType: 'physical' | 'digital' = rawType === 'digital' ? 'digital' : 'physical';
+      let digitalFile: any = p.digitalFile ?? p.digital_file ?? parsedMeta.digitalFile ?? null;
+      if (typeof digitalFile === 'string') {
+        try { digitalFile = JSON.parse(digitalFile); } catch { digitalFile = null; }
+      }
+      parsedMeta.type = productType;
+      if (productType === 'digital' && digitalFile && typeof digitalFile === 'object') {
+        parsedMeta.digitalFile = digitalFile;
+        delete parsedMeta.weightKg;
+      } else if (productType === 'physical') {
+        delete parsedMeta.digitalFile;
+      }
+      const weightKgRaw = Number(p.weightKg ?? p.weight_kg ?? parsedMeta.weightKg ?? 0);
+      const weightKg = productType === 'physical' && Number.isFinite(weightKgRaw) && weightKgRaw > 0 ? weightKgRaw : undefined;
+
       return {
         id: p.id,
+        type: productType,
+        ...(productType === 'digital' && digitalFile && typeof digitalFile === 'object' ? { digitalFile } : {}),
+        ...(weightKg !== undefined ? { weightKg } : {}),
+        metadata: parsedMeta,
         name: p.name || title,
         title: title,
         titleKa: p.titleKa || p.name_ka || title,

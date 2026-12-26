@@ -19,8 +19,9 @@ export function getOrderCorsHeaders(request: Request): Record<string, string> {
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Slug, X-Admin-Key, X-Requested-With',
-    'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0',
-    Vary: 'Origin',
+    'Cache-Control': 'private, no-cache, no-store, must-revalidate, max-age=0',
+    Pragma: 'no-cache',
+    Vary: 'Origin, Authorization, Cookie',
   };
 }
 

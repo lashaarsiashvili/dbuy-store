@@ -104,6 +104,30 @@ export const onRequest = async (context: {
         .bind(decodedId, normalizedSlug)
         .run();
 
+      // Keep store_kv['products'] and last_updated in sync on delete
+      try {
+        const kvRow: any = await env.DB.prepare("SELECT value FROM store_kv WHERE key = 'products'").first().catch(() => null);
+        if (kvRow?.value) {
+          const parsedKv = typeof kvRow.value === 'string' ? JSON.parse(kvRow.value) : kvRow.value;
+          if (Array.isArray(parsedKv)) {
+            const filtered = parsedKv.filter((p: any) => {
+              if (!p) return false;
+              const pid = String(p.id || '').trim();
+              const pslug = normalizeSlug(String(p.slug || p.customSlug || ''));
+              return pid !== decodedId && (!normalizedSlug || pslug !== normalizedSlug);
+            });
+            await env.DB.prepare(`
+              INSERT INTO store_kv (key, value) VALUES ('products', ?)
+              ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            `).bind(JSON.stringify(filtered)).run().catch(() => {});
+          }
+        }
+        await env.DB.prepare(`
+          INSERT INTO store_kv (key, value) VALUES ('last_updated', ?)
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value
+        `).bind(new Date().toISOString()).run().catch(() => {});
+      } catch {}
+
       return new Response(
         JSON.stringify({ success: true, deleted: decodedId, result: res }),
         { status: 200, headers: authCorsHeaders }
@@ -144,14 +168,44 @@ export const onRequest = async (context: {
         parsedMeta = { ...p.metadata };
       }
     }
+
+    // Fallback to store_kv['products'] metadata if D1 products row lacks type/digital_file/metadata columns
+    let kvProductFallback: any = null;
+    if (p.type == null && p.product_type == null && p.productType == null && parsedMeta?.type == null) {
+      try {
+        const kvRow: any = await env.DB.prepare("SELECT value FROM store_kv WHERE key = 'products'").first().catch(() => null);
+        if (kvRow?.value) {
+          const parsedKv = typeof kvRow.value === 'string' ? JSON.parse(kvRow.value) : kvRow.value;
+          if (Array.isArray(parsedKv)) {
+            kvProductFallback = parsedKv.find((item: any) => String(item?.id) === String(p.id)) || null;
+            if (kvProductFallback?.metadata && typeof kvProductFallback.metadata === 'object') {
+              parsedMeta = { ...kvProductFallback.metadata, ...parsedMeta };
+            }
+          }
+        }
+      } catch {}
+    }
+
     const rawTypeVal = String(
-      p.type ?? p.product_type ?? p.productType ?? parsedMeta?.type ?? 'physical'
+      p.type ??
+        p.product_type ??
+        p.productType ??
+        parsedMeta?.type ??
+        kvProductFallback?.type ??
+        kvProductFallback?.metadata?.type ??
+        'physical'
     )
       .trim()
       .toLowerCase();
     const productType: 'physical' | 'digital' = rawTypeVal === 'digital' ? 'digital' : 'physical';
 
-    let rawDigitalFile = p.digitalFile ?? p.digital_file ?? parsedMeta?.digitalFile ?? null;
+    let rawDigitalFile =
+      p.digitalFile ??
+      p.digital_file ??
+      parsedMeta?.digitalFile ??
+      kvProductFallback?.digitalFile ??
+      kvProductFallback?.metadata?.digitalFile ??
+      null;
     if (typeof rawDigitalFile === 'string') {
       try { rawDigitalFile = JSON.parse(rawDigitalFile); } catch { rawDigitalFile = null; }
     }
@@ -178,7 +232,7 @@ export const onRequest = async (context: {
       delete parsedMeta.digitalFile;
     }
 
-    const weightRaw = Number(p.weightKg ?? p.weight_kg ?? parsedMeta?.weightKg ?? 0);
+    const weightRaw = Number(p.weightKg ?? p.weight_kg ?? parsedMeta?.weightKg ?? kvProductFallback?.weightKg ?? 0);
     const weightKg =
       productType === 'physical' && Number.isFinite(weightRaw) && weightRaw > 0
         ? weightRaw
@@ -210,6 +264,7 @@ export const onRequest = async (context: {
           'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
           'Pragma': 'no-cache',
           'Expires': '0',
+          Vary: 'Authorization, Cookie, Origin',
         },
       }
     );

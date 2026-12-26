@@ -785,15 +785,18 @@ export const onRequest: PagesFunction<any> = async (context) => {
   const window = resolveDateWindow(range, startDate, endDate, tzOffsetMinutes);
   const cacheKey = `${window.range}|${window.startSql}|${window.endSql}|${window.tzOffsetMinutes}`;
 
-  // Serve short 60s in-memory cached summary unless user explicitly clicked "Sync Now"
-  if (!bypassCache) {
+  // Always query fresh authenticated stats so login/account switch never shows stale cached data.
+  if (false && !bypassCache) {
     const cached = statsResponseCache.get(cacheKey);
     if (cached && Date.now() < cached.expiresAt) {
       return new Response(JSON.stringify(cached.payload), {
         headers: {
           ...corsHeaders,
           'Content-Type': 'application/json',
-          'Cache-Control': 'private, max-age=60',
+          'Cache-Control': 'private, no-store, no-cache, must-revalidate, max-age=0',
+          Pragma: 'no-cache',
+          Expires: '0',
+          Vary: 'Authorization, Cookie, Origin',
           'X-Analytics-Cache': 'HIT',
         },
       });
@@ -1493,8 +1496,11 @@ export const onRequest: PagesFunction<any> = async (context) => {
       headers: {
         ...corsHeaders,
         'Content-Type': 'application/json',
-        'Cache-Control': bypassCache ? 'no-store' : 'private, max-age=60',
-        'X-Analytics-Cache': bypassCache ? 'BYPASS' : 'MISS',
+        'Cache-Control': 'private, no-store, no-cache, must-revalidate, max-age=0',
+        Pragma: 'no-cache',
+        Expires: '0',
+        Vary: 'Authorization, Cookie, Origin',
+        'X-Analytics-Cache': 'BYPASS',
       },
     });
   } catch (err: any) {

@@ -517,6 +517,13 @@ export const QuickViewModal: React.FC = () => {
                     reviewSummary: reviewSummaries[String(quickViewProduct.id)],
                   });
                   if (!quickRating.hasRating) {
+                    if (isDigital) {
+                      return (
+                        <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                          {language === 'ka' ? 'ციფრული შაბლონი' : 'Digital Template'}
+                        </span>
+                      );
+                    }
                     return (
                       <span className="text-xs font-semibold text-slate-400 dark:text-slate-500">
                         {language === 'ka' ? 'ჯერ შეფასებები არ არის' : 'No reviews yet'}

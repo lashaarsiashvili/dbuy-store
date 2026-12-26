@@ -21,10 +21,18 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
   const authHeader = request.headers.get('Authorization') || '';
   const token = authHeader.replace(/^Bearer\s+/i, '').trim() || extractSessionTokenCookie(request);
 
+  const noStoreAuthHeaders = {
+    ...corsHeaders,
+    'Content-Type': 'application/json',
+    'Cache-Control': 'private, no-store, no-cache, must-revalidate, max-age=0',
+    Pragma: 'no-cache',
+    Vary: 'Authorization, Cookie, Origin',
+  };
+
   if (!token) {
     return new Response(JSON.stringify({ success: false, authenticated: false }), {
       status: 401,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      headers: noStoreAuthHeaders,
     });
   }
 
@@ -32,7 +40,7 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
   if (!db || typeof db.prepare !== 'function') {
     return new Response(JSON.stringify({ success: false, authenticated: false }), {
       status: 200,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      headers: noStoreAuthHeaders,
     });
   }
 
@@ -84,7 +92,7 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
     if (!userRow || !rawEmail) {
       return new Response(JSON.stringify({ success: false, authenticated: false }), {
         status: 401,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+        headers: noStoreAuthHeaders,
       });
     }
 
@@ -123,13 +131,13 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
       }),
       {
         status: 200,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+        headers: noStoreAuthHeaders,
       }
     );
   } catch (err: any) {
     return new Response(JSON.stringify({ success: false, error: err?.message || 'Session check failed' }), {
       status: 500,
-      headers: { ...corsHeaders, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      headers: noStoreAuthHeaders,
     });
   }
 };

@@ -241,6 +241,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
                   {resolvedRating.count > 0 ? ` (${formatReviewCountExact(resolvedRating.count)})` : ''}
                 </span>
               </>
+            ) : isDigital ? (
+              <span className="text-[11px] font-semibold text-indigo-600/80 dark:text-indigo-400/90 tracking-tight">
+                {language === 'ka' ? 'ციფრული შაბლონი' : 'Digital Template'}
+              </span>
             ) : (
               <span className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
                 {language === 'ka' ? 'ჯერ შეფასებები არ არის' : 'No reviews yet'}

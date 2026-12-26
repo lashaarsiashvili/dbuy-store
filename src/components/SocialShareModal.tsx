@@ -112,7 +112,7 @@ const buildHighConvertingAdCopy = (product: Product, variantIndex = 0) => {
   const hook = buildLifestyleProductHook(title, highlights, variantIndex, false);
   const bulletBlock = highlights.map((item) => `✓ ${item}`).join('\n');
   const priceLine = buildLuxurySocialPricingLine(product, false);
-  const productUrl = `https://www.dbuystore.com/b/${product.id}`;
+  const productUrl = `https://www.dbuystore.com/product/${encodeURIComponent(String(product.id))}`;
 
   return (
     `${hook}\n\n` +
@@ -618,7 +618,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
         page_handle: '@Dbuystore',
         store_domain: 'dbuystore.com',
         product_title: product.title || 'Featured Essential',
-        product_url: `https://www.dbuystore.com/b/${product.id}`,
+        product_url: `https://www.dbuystore.com/product/${encodeURIComponent(String(product.id))}`,
         offer_or_notes: fbOfferNotes.trim() || undefined,
         product_price: typeof product.price === 'number' ? product.price : Number(product.price) || undefined,
         product_orig_price:
@@ -844,8 +844,8 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
   };
 
   const directBioProductUrl = product
-    ? `https://dbuystore.com/b/${encodeURIComponent((product.customSlug && product.customSlug.trim()) ? product.customSlug.trim() : product.id)}`
-    : 'https://dbuystore.com/bio';
+    ? `https://www.dbuystore.com/product/${encodeURIComponent(String(product.id))}${(product.customSlug && product.customSlug.trim() && product.customSlug.trim() !== String(product.id)) ? `/${encodeURIComponent(product.customSlug.trim())}` : ''}`
+    : 'https://www.dbuystore.com/bio';
 
   const handleCopyDirectProductLink = async () => {
     const success = await copyTextSafely(directBioProductUrl);
@@ -964,7 +964,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
         page_handle: '@Dbuystore',
         store_domain: 'dbuystore.com',
         product_title: product.title || 'Featured Essential',
-        product_url: `https://www.dbuystore.com/b/${product.id}`,
+        product_url: `https://www.dbuystore.com/product/${encodeURIComponent(String(product.id))}`,
         product_price: typeof product.price === 'number' ? product.price : Number(product.price) || undefined,
         product_orig_price:
           typeof (product as any).origPrice === 'number'
@@ -1139,7 +1139,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
       setButtonText(isKa ? '⏳ მიმდინარეობს ატვირთვა...' : '⏳ Publishing to Facebook...');
       setStatusAlert(null);
 
-      const productLink = `https://www.dbuystore.com/b/${product.id}`;
+      const productLink = `https://www.dbuystore.com/product/${encodeURIComponent(String(product.id))}`;
       const adMessage = caption.includes(productLink)
         ? caption
         : `${caption}\n\n👉 Shop now: ${productLink}`;
@@ -1181,7 +1181,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
         setButtonColor('#1877F2');
       }
     } catch {
-      const productLink = `https://www.dbuystore.com/b/${product.id}`;
+      const productLink = `https://www.dbuystore.com/product/${encodeURIComponent(String(product.id))}`;
       await copyTextSafely(caption, textareaRef.current);
       window.open(`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(productLink)}&quote=${encodeURIComponent(caption)}`, '_blank', 'width=620,height=600');
       const msg = isKa ? 'Facebook გაიხსნა!' : 'Opened Facebook composer!';
@@ -1216,7 +1216,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
         addToast(isKa ? '✅ ტექსტი დაკოპირდა!' : '✅ Ad Text Copied!', 'success');
       }
 
-      const productShareUrl = `https://www.dbuystore.com/b/${product.id}`;
+      const productShareUrl = `https://www.dbuystore.com/product/${encodeURIComponent(String(product.id))}`;
       const activePageId = (pageId && pageId !== 'me') ? pageId : FB_PAGE_ID;
 
       const res = await publishFacebookPublish({
@@ -1806,7 +1806,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
                   <div className="flex-1 min-w-0">
                     <div className="text-[11px] uppercase tracking-wider text-blue-600 dark:text-blue-400 font-black">dbuystore.com</div>
                     <div className="text-sm font-bold truncate text-slate-900 dark:text-white">{product.title}</div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 truncate">https://www.dbuystore.com/b/{product.id}</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 truncate">https://www.dbuystore.com/product/{product.id}</div>
                   </div>
                 </div>
               )}
@@ -2194,7 +2194,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
                         if (postMode === 'gallery') {
                           downloadPhotosAndOpenFacebook();
                         } else {
-                          const productLink = `https://www.dbuystore.com/b/${product.id}`;
+                          const productLink = `https://www.dbuystore.com/product/${encodeURIComponent(String(product.id))}`;
                           window.open(`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(productLink)}&quote=${encodeURIComponent(caption)}`, '_blank');
                         }
                       }}
@@ -2856,7 +2856,7 @@ export const SocialShareModal: React.FC<SocialShareModalProps> = ({ product, isO
                   </div>
                   <div className="text-sm font-bold truncate text-slate-900 dark:text-white">{product.title}</div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                    https://www.dbuystore.com/b/{product.id}
+                    https://www.dbuystore.com/product/{product.id}
                   </div>
                 </div>
               </div>

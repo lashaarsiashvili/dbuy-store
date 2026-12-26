@@ -95,17 +95,29 @@ export const ProductsManager = {
   },
 
   // ახალი პროდუქტის დამატება D1 ბაზაში
-  async addProduct(newProduct: Partial<Product>): Promise<any> {
+  async addProduct(newProduct: Partial<Product>, extraHeaders: Record<string, string> = {}): Promise<any> {
     try {
       const productToSave = {
         ...newProduct,
         id: newProduct.id || 'prod_' + Date.now(),
         createdAt: newProduct.createdAt || new Date().toISOString()
       };
+      const token =
+        typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') || '' : '';
+      const adminSlug =
+        typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_admin_secret_slug') || '' : '';
 
       const response = await fetch(API_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(adminSlug ? { 'X-Admin-Slug': adminSlug } : {}),
+          ...extraHeaders,
+        },
         body: JSON.stringify(productToSave) 
       });
 
@@ -121,17 +133,29 @@ export const ProductsManager = {
   },
 
   // პროდუქტის რედაქტირება
-  async updateProduct(id: string, updatedFields: Partial<Product>): Promise<any> {
+  async updateProduct(id: string, updatedFields: Partial<Product>, extraHeaders: Record<string, string> = {}): Promise<any> {
     try {
       const payload = {
         ...updatedFields,
         id,
         updatedAt: new Date().toISOString()
       };
+      const token =
+        typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') || '' : '';
+      const adminSlug =
+        typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_admin_secret_slug') || '' : '';
 
       const response = await fetch(API_URL, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(adminSlug ? { 'X-Admin-Slug': adminSlug } : {}),
+          ...extraHeaders,
+        },
         body: JSON.stringify(payload)
       });
 
@@ -147,11 +171,24 @@ export const ProductsManager = {
   },
 
   // პროდუქტის წაშლა
-  async deleteProduct(id: string): Promise<any> {
+  async deleteProduct(id: string, extraHeaders: Record<string, string> = {}): Promise<any> {
     try {
+      const token =
+        typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') || '' : '';
+      const adminSlug =
+        typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_admin_secret_slug') || '' : '';
+
       const response = await fetch(`${API_URL}?id=${encodeURIComponent(id)}`, {
         method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(adminSlug ? { 'X-Admin-Slug': adminSlug } : {}),
+          ...extraHeaders,
+        },
         body: JSON.stringify({ id })
       });
 

@@ -158,8 +158,10 @@ export const InstagramBioPage: React.FC = () => {
     e.preventDefault();
     navigateToProduct(productId);
     if (typeof window !== 'undefined') {
-      const targetBioUrl = `/b/${encodeURIComponent(productSlug || productId)}`;
-      window.history.replaceState({ page: 'product', productId }, '', targetBioUrl);
+      const targetUrl = productSlug && productSlug !== productId
+        ? `/product/${encodeURIComponent(productId)}/${encodeURIComponent(productSlug)}`
+        : `/product/${encodeURIComponent(productId)}`;
+      window.history.replaceState({ page: 'product', productId }, '', targetUrl);
     }
   };
 
@@ -282,7 +284,9 @@ export const InstagramBioPage: React.FC = () => {
         ) : (
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-5">
             {filteredItems.map((item) => {
-              const targetHref = `/b/${encodeURIComponent(item.productSlug || item.productId)}`;
+              const targetHref = item.productSlug && item.productSlug !== item.productId
+                ? `/product/${encodeURIComponent(item.productId)}/${encodeURIComponent(item.productSlug)}`
+                : `/product/${encodeURIComponent(item.productId)}`;
               return (
                 <a
                   key={item.id}

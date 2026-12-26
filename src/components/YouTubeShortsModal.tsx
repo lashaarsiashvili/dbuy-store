@@ -677,7 +677,7 @@ export const YouTubeShortsModal: React.FC<YouTubeShortsModalProps> = ({
                 {product.title}
               </div>
               <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                https://www.dbuystore.com/b/{product.id}
+                https://www.dbuystore.com/product/{product.id}
               </div>
             </div>
           </div>

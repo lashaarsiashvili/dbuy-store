@@ -106,6 +106,8 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     // Include active products using exact canonical product URLs
     for (const product of activeProducts) {
       const loc = getCanonicalProductUrl(product);
+      if (!loc || loc === `${CANONICAL_ORIGIN}/` || loc.includes('?') || loc.includes('#')) continue;
+      if (loc.includes('/b/') || loc.endsWith('/product/') || loc.endsWith('/product')) continue;
       const lastmod = toLastModDate(product);
       urls.push({
         loc,
@@ -115,9 +117,12 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
       });
     }
 
-    // Deduplicate URLs cleanly
+    // Deduplicate and strictly validate canonical URLs
     const seen = new Set<string>();
     const uniqueUrls = urls.filter((entry) => {
+      if (!entry.loc.startsWith(CANONICAL_ORIGIN)) return false;
+      if (entry.loc.includes('?') || entry.loc.includes('#')) return false;
+      if (entry.loc.includes('/b/') || entry.loc.endsWith('/product/') || entry.loc.endsWith('/product')) return false;
       if (seen.has(entry.loc)) return false;
       seen.add(entry.loc);
       return true;

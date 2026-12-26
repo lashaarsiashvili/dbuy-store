@@ -70,22 +70,21 @@ export function getStoredCustomSlug(product: Partial<Product> | Record<string, a
 
 /**
  * Returns the canonical path (without domain) for a product.
- * Keeps existing custom slugs (/b/:slug) and existing /product/:id/:slug paths intact.
+ * Always emits canonical /product/:id/:slug (or /product/:id) paths so legacy /b/:slug
+ * URLs can permanently 301-redirect here without looping.
  */
 export function getCanonicalProductPath(product: Partial<Product> | Record<string, any>): string {
   const p = product as Record<string, any>;
   const id = String(p.id || '').trim();
-  const customSlug = getStoredCustomSlug(p);
-  if (customSlug) {
-    return `/b/${encodeURIComponent(customSlug)}`;
-  }
+  if (!id) return '/';
 
+  const customSlug = getStoredCustomSlug(p);
   const rawTitle = String(p.title_en || p.titleEn || p.title || p.name || '').trim();
-  const slug = generateLegacySlug(rawTitle);
-  if (id && slug) {
+  const slug = customSlug || generateLegacySlug(rawTitle);
+  if (slug) {
     return `/product/${encodeURIComponent(id)}/${encodeURIComponent(slug)}`;
   }
-  return id ? `/product/${encodeURIComponent(id)}` : '/';
+  return `/product/${encodeURIComponent(id)}`;
 }
 
 export function getCanonicalProductUrl(product: Partial<Product> | Record<string, any>): string {

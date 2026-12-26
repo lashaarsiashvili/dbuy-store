@@ -188,7 +188,7 @@
               var img = matched.image || (matched.images && matched.images[0]) || '';
               var storedSlug = (matched.customSlug && matched.customSlug !== matched.id) ? matched.customSlug : '';
               var slug = storedSlug || legacySlugify(matched.title);
-              var canonicalUrl = canonicalOrigin + (storedSlug ? ('/b/' + encodeURIComponent(storedSlug)) : (slug ? ('/product/' + encodeURIComponent(matched.id) + '/' + encodeURIComponent(slug)) : ('/product/' + encodeURIComponent(matched.id))));
+              var canonicalUrl = canonicalOrigin + (slug ? ('/product/' + encodeURIComponent(matched.id) + '/' + encodeURIComponent(slug)) : ('/product/' + encodeURIComponent(matched.id)));
 
               window.__updateOpenGraphTags({
                 title: headline,

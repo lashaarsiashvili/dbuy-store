@@ -7,6 +7,7 @@ import { ADMIN_PRODUCT_CATEGORIES, matchesCategory, normalizeProductCategory } f
 import { Product } from '../types';
 import { resolveProductRating } from '../utils/productRating';
 import { isProductOnSale } from '../utils/promotions';
+import { isDigitalProduct } from '../utils/productType';
 import {
   ArrowRight,
   Star,
@@ -16,6 +17,7 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
+  FileArchive,
 } from 'lucide-react';
 
 type FeaturedTab = 'new' | 'featured' | 'bestsellers' | 'top-rated';
@@ -37,10 +39,10 @@ export const ProductGrid: React.FC = () => {
     productPage,
     setProductPage,
     totalPages: storeTotalPages,
-    totalProducts,
     pageSize: storePageSize,
     reviewSummaries,
     promotionConfig,
+    language,
   } = useStore();
 
   const [activeTab, setActiveTab] = useState<FeaturedTab>('new');
@@ -369,6 +371,16 @@ export const ProductGrid: React.FC = () => {
     return filteredList.slice(start, start + pageSize);
   }, [filteredList, productPage, pageSize]);
 
+  const physicalGridProducts = useMemo(
+    () => paginatedGridProducts.filter((p) => !isDigitalProduct(p)),
+    [paginatedGridProducts]
+  );
+
+  const digitalGridProducts = useMemo(
+    () => paginatedGridProducts.filter((p) => isDigitalProduct(p)),
+    [paginatedGridProducts]
+  );
+
   return (
     <div className="w-full bg-[#F7F8FA] dark:bg-slate-950 text-[#0F172A] dark:text-slate-100">
       {/* =========================================================
@@ -387,9 +399,6 @@ export const ProductGrid: React.FC = () => {
                 <h2 className="text-[24px] sm:text-[26px] font-extrabold tracking-tight text-[#0F172A] dark:text-white leading-tight">
                   Featured Products
                 </h2>
-                <span className="px-2.5 py-0.5 rounded-full bg-slate-200/80 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-bold tabular-nums">
-                  {filteredList.length}
-                </span>
                 {(searchQuery || (selectedCategory && selectedCategory !== 'all') || (activeHomepageCategory && activeHomepageCategory !== 'all')) && (
                   <button
                     type="button"
@@ -452,20 +461,59 @@ export const ProductGrid: React.FC = () => {
           {/* 6-Column Product Cards Grid and Pagination */}
           {filteredList.length > 0 ? (
             <div className="space-y-6">
-              <div
-                id="product-grid-container"
-                className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5 lg:gap-4 w-full"
-              >
-                {paginatedGridProducts.map((product, idx) => (
-                  <ProductCard key={product.id} product={product} index={idx} />
-                ))}
-              </div>
+              {physicalGridProducts.length > 0 && (
+                <div
+                  id="product-grid-container"
+                  className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5 lg:gap-4 w-full"
+                >
+                  {physicalGridProducts.map((product, idx) => (
+                    <ProductCard key={product.id} product={product} index={idx} />
+                  ))}
+                </div>
+              )}
+
+              {digitalGridProducts.length > 0 && (
+                <div
+                  id="digital-templates-section"
+                  className={
+                    physicalGridProducts.length > 0
+                      ? 'pt-6 border-t border-slate-200/70 dark:border-slate-800 space-y-4'
+                      : 'space-y-4'
+                  }
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <h3 className="text-[18px] sm:text-[20px] font-extrabold tracking-tight text-[#0F172A] dark:text-white leading-tight">
+                        {language === 'ka' ? 'ციფრული შაბლონები' : 'Digital Templates'}
+                      </h3>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/70 whitespace-nowrap">
+                        <FileArchive className="w-3 h-3 shrink-0" />
+                        <span>{language === 'ka' ? 'მყისიერი .ZIP ჩამოტვირთვა' : 'Instant ZIP Download'}</span>
+                      </span>
+                    </div>
+                    <p className="text-[12.5px] text-[#64748B] dark:text-slate-400">
+                      {language === 'ka'
+                        ? 'მიწოდების მისამართის გარეშე • იხსნება გადახდისთანავე'
+                        : 'No shipping address required • Unlocks immediately after checkout'}
+                    </p>
+                  </div>
+
+                  <div
+                    id={physicalGridProducts.length === 0 ? 'product-grid-container' : 'digital-product-grid-container'}
+                    className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5 lg:gap-4 w-full"
+                  >
+                    {digitalGridProducts.map((product, idx) => (
+                      <ProductCard key={product.id} product={product} index={idx} />
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Clean Frontend & Backend Pagination Controls (Rendered only when totalPages > 1) */}
               {totalPages > 1 && (
                 <div className="flex flex-col sm:flex-row items-center justify-between gap-4 mt-8 pt-6 border-t border-slate-200/60 dark:border-slate-800">
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Showing page <span className="font-bold text-slate-700 dark:text-slate-200">{productPage}</span> of <span className="font-bold text-slate-700 dark:text-slate-200">{Math.max(1, totalPages)}</span> ({totalProducts} total catalog products)
+                    Showing page <span className="font-bold text-slate-700 dark:text-slate-200">{productPage}</span> of <span className="font-bold text-slate-700 dark:text-slate-200">{Math.max(1, totalPages)}</span>
                   </p>
 
                   <div className="flex items-center gap-1.5 flex-wrap justify-center">
@@ -772,7 +820,9 @@ export const ProductGrid: React.FC = () => {
                   Verified Global Suppliers
                 </span>
                 <span className="text-[12px] text-[#64748B] dark:text-slate-400 mt-0.5">
-                  24/7 customer support
+                  {language === 'ka'
+                    ? 'პირდაპირი ადამიანური მხარდაჭერა • პასუხი <1 სთ-ში'
+                    : 'Direct human support • Replies in <1h'}
                 </span>
               </div>
             </div>

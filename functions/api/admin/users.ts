@@ -6,6 +6,7 @@
 
 import {
   verifyAdminRequest,
+  verifyAdminRequestDetailed,
   getOrderCorsHeaders,
   ensureUsersRegistrationColumns,
 } from '../../_helpers/ordersDb';
@@ -23,9 +24,10 @@ function jsonResponse(data: any, corsHeaders: Record<string, string>, status = 2
     headers: {
       ...corsHeaders,
       'Content-Type': 'application/json',
-      'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+      'Cache-Control': 'private, no-store, no-cache, must-revalidate, max-age=0',
       Pragma: 'no-cache',
       Expires: '0',
+      Vary: 'Authorization, Cookie, Origin',
     },
   });
 }
@@ -112,9 +114,9 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
   const { request, env } = context;
   const corsHeaders = getOrderCorsHeaders(request);
 
-  const isAdmin = await verifyAdminRequest(request, env);
-  if (!isAdmin) {
-    return jsonResponse({ success: false, error: 'Unauthorized: Admin access required' }, corsHeaders, 403);
+  const auth = await verifyAdminRequestDetailed(request, env);
+  if (!auth.authorized) {
+    return jsonResponse({ success: false, error: auth.reason || 'Unauthorized: Admin access required' }, corsHeaders, auth.status);
   }
 
   const db = env?.DB;
