@@ -729,6 +729,246 @@ app.post('/api/event', (req, res) => {
   }
 });
 
+// Append-only local sandbox Cart Activity Log (isolated in local storeDb, never touches production D1/R2)
+interface LocalCartEvent {
+  id: string;
+  event_type: 'add_to_cart' | 'remove_from_cart';
+  actor_type: 'google' | 'guest';
+  user_id: string | null;
+  user_email: string | null;
+  anon_id: string;
+  product_id: string;
+  product_title: string;
+  product_image: string | null;
+  quantity: number;
+  price_usd: number;
+  created_at: string;
+}
+
+const liveCartEvents: LocalCartEvent[] = Array.isArray((storeDb as any).cartEvents)
+  ? (storeDb as any).cartEvents
+  : [];
+
+function resolveExpressCartActor(req: express.Request): {
+  actorType: 'google' | 'guest';
+  userId: string | null;
+  userEmail: string | null;
+} {
+  const authHeader = (req.headers.authorization as string | undefined) || '';
+  const token = authHeader.replace(/^Bearer\s+/i, '').trim() || extractExpressSessionCookie(req);
+  if (!token) return { actorType: 'guest', userId: null, userEmail: null };
+
+  let matchedUser: any = null;
+  const sess = storeDb.userSessions?.[token];
+  if (sess && (!sess.expiresAt || new Date(sess.expiresAt).getTime() > Date.now())) {
+    matchedUser =
+      storeDb.users?.[sess.userId] ||
+      (sess.email ? storeDb.registeredUsers?.[String(sess.email).toLowerCase()] : null);
+  }
+  if (!matchedUser) {
+    matchedUser =
+      Object.values(storeDb.users || {}).find((u: any) => u?.sessionToken === token) ||
+      Object.values(storeDb.registeredUsers || {}).find((u: any) => u?.sessionToken === token) ||
+      null;
+  }
+  if (matchedUser?.email) {
+    const email = String(matchedUser.email).trim().toLowerCase();
+    return {
+      actorType: 'google',
+      userId: String(
+        matchedUser.id ||
+          matchedUser.userId ||
+          matchedUser.googleId ||
+          `usr_${email.replace(/[^a-z0-9]/gi, '_')}`
+      ),
+      userEmail: email,
+    };
+  }
+  return { actorType: 'guest', userId: null, userEmail: null };
+}
+
+function getExpressCartRangeBounds(range: string): { startMs: number | null; endMs: number | null } {
+  const norm = String(range || 'all').trim().toLowerCase();
+  if (norm === 'all' || norm === 'all_time') return { startMs: null, endMs: null };
+  const dayMs = 86_400_000;
+  const tbilisiOffsetMs = 4 * 60 * 60_000;
+  const nowLocal = new Date(Date.now() + tbilisiOffsetMs);
+  const startOfTodayMs =
+    Date.UTC(nowLocal.getUTCFullYear(), nowLocal.getUTCMonth(), nowLocal.getUTCDate(), 0, 0, 0, 0) -
+    tbilisiOffsetMs;
+  const endMs = startOfTodayMs + dayMs;
+  if (norm === 'today' || norm === '1d') return { startMs: startOfTodayMs, endMs };
+  if (norm === '7d' || norm === 'last7d') return { startMs: startOfTodayMs - 6 * dayMs, endMs };
+  if (norm === '30d' || norm === 'last30d') return { startMs: startOfTodayMs - 29 * dayMs, endMs };
+  return { startMs: null, endMs: null };
+}
+
+app.post('/api/analytics/cart-event', (req, res) => {
+  try {
+    const body = req.body || {};
+    const rawEventType = String(body.event_type || '').trim().toLowerCase();
+    if (rawEventType !== 'add_to_cart' && rawEventType !== 'remove_from_cart') {
+      res.status(400).json({ success: false, error: 'Invalid event_type' });
+      return;
+    }
+    const productId = String(body.product_id || '').trim().slice(0, 160);
+    if (!productId) {
+      res.status(400).json({ success: false, error: 'product_id is required' });
+      return;
+    }
+    const productTitle = String(body.product_title || 'Product').trim().slice(0, 240) || 'Product';
+    let productImage: string | null = null;
+    if (typeof body.product_image === 'string' && body.product_image.trim()) {
+      let cleanUrl = body.product_image.trim();
+      const lower = cleanUrl.toLowerCase();
+      if (!lower.startsWith('javascript:') && !lower.startsWith('vbscript:') && !lower.startsWith('data:')) {
+        cleanUrl = cleanUrl.replace(/^https?:\/\/ais-(?:dev|pre)-[^/]+(\/uploads\/)/i, '$1');
+        if (cleanUrl.startsWith('/') || cleanUrl.startsWith('https://') || cleanUrl.startsWith('http://')) {
+          productImage = cleanUrl.slice(0, 1000);
+        }
+      }
+    }
+    const rawQty = Number(body.quantity ?? 1);
+    const quantity = Number.isFinite(rawQty) ? Math.max(1, Math.min(999, Math.round(rawQty))) : 1;
+    const rawPrice = Number(body.price_usd);
+    if (!Number.isFinite(rawPrice) || rawPrice < 0 || rawPrice > 1_000_000) {
+      res.status(400).json({ success: false, error: 'Valid price_usd is required' });
+      return;
+    }
+    const anonId = String(body.anon_id || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+    if (!anonId) {
+      res.status(400).json({ success: false, error: 'anon_id is required' });
+      return;
+    }
+
+    const sessionActor = resolveExpressCartActor(req);
+    const event: LocalCartEvent = {
+      id: `ce_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
+      event_type: rawEventType,
+      actor_type: sessionActor.actorType,
+      user_id: sessionActor.userId,
+      user_email: sessionActor.userEmail,
+      anon_id: anonId,
+      product_id: productId,
+      product_title: productTitle,
+      product_image: productImage,
+      quantity,
+      price_usd: Number(rawPrice.toFixed(2)),
+      created_at: new Date().toISOString(),
+    };
+
+    liveCartEvents.unshift(event);
+    if (liveCartEvents.length > 5000) liveCartEvents.length = 5000;
+    (storeDb as any).cartEvents = liveCartEvents;
+    saveStoreDatabase();
+
+    res.status(201).json({
+      success: true,
+      id: event.id,
+      event_type: event.event_type,
+      actor_type: event.actor_type,
+      created_at: event.created_at,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to record cart event' });
+  }
+});
+
+app.get('/api/admin/analytics/cart-activity', (req, res) => {
+  try {
+    const rawRange = String(req.query.range || 'all').trim().toLowerCase();
+    const range =
+      rawRange === 'today' || rawRange === '1d'
+        ? 'today'
+        : rawRange === '7d' || rawRange === 'last7d'
+          ? '7d'
+          : rawRange === '30d' || rawRange === 'last30d'
+            ? '30d'
+            : 'all';
+    const rawFilter = String(req.query.filter || 'all').trim().toLowerCase();
+    const filter =
+      rawFilter === 'google' || rawFilter === 'google_users'
+        ? 'google'
+        : rawFilter === 'guest' || rawFilter === 'guests'
+          ? 'guest'
+          : rawFilter === 'removed' || rawFilter === 'removed_later'
+            ? 'removed'
+            : 'all';
+    const limitRaw = Number(req.query.limit || 250);
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(500, Math.round(limitRaw))) : 250;
+
+    const { startMs, endMs } = getExpressCartRangeBounds(range);
+    const inRange = liveCartEvents.filter((ev) => {
+      if (startMs === null || endMs === null) return true;
+      const ms = Date.parse(ev.created_at);
+      return Number.isFinite(ms) && ms >= startMs && ms < endMs;
+    });
+
+    const uniquePeople = new Set<string>();
+    const googleUsers = new Set<string>();
+    const guestUsers = new Set<string>();
+    let totalAddEvents = 0;
+    let removedCount = 0;
+    const latestRemovalByKey = new Map<string, string>();
+
+    for (const ev of inRange) {
+      const personKey = (ev.user_id && ev.user_id.trim()) || ev.anon_id;
+      uniquePeople.add(personKey);
+      if (ev.actor_type === 'google') {
+        googleUsers.add((ev.user_id && ev.user_id.trim()) || ev.user_email || ev.anon_id);
+      } else {
+        guestUsers.add(ev.anon_id);
+      }
+      if (ev.event_type === 'add_to_cart') {
+        totalAddEvents += 1;
+      } else if (ev.event_type === 'remove_from_cart') {
+        removedCount += 1;
+        const rk = `${personKey}::${ev.product_id}`;
+        const prev = latestRemovalByKey.get(rk);
+        if (!prev || ev.created_at > prev) latestRemovalByKey.set(rk, ev.created_at);
+      }
+    }
+
+    const filtered = inRange
+      .filter((ev) => {
+        if (filter === 'google') return ev.actor_type === 'google';
+        if (filter === 'guest') return ev.actor_type === 'guest';
+        if (filter === 'removed') return ev.event_type === 'remove_from_cart';
+        return true;
+      })
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .slice(0, limit)
+      .map((ev) => {
+        if (ev.event_type === 'add_to_cart') {
+          const personKey = (ev.user_id && ev.user_id.trim()) || ev.anon_id;
+          const removedAt = latestRemovalByKey.get(`${personKey}::${ev.product_id}`);
+          if (removedAt && removedAt >= ev.created_at) {
+            return { ...ev, removed_later: true };
+          }
+        }
+        return ev;
+      });
+
+    res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate, max-age=0');
+    res.json({
+      success: true,
+      range,
+      filter,
+      summary: {
+        totalAddEvents,
+        uniquePeopleCount: uniquePeople.size,
+        googleUsersCount: googleUsers.size,
+        guestUsersCount: guestUsers.size,
+        removedCount,
+      },
+      events: filtered,
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, error: err?.message || 'Failed to load cart activity' });
+  }
+});
+
 const devDashboardStatsCache = new Map<string, { expiresAt: number; payload: any }>();
 
 app.get('/api/admin/dashboard-stats', (req, res) => {
@@ -1049,6 +1289,14 @@ app.get('/api/admin/dashboard-stats', (req, res) => {
       )
       .slice(0, 50);
 
+    const cart_events_add_count = liveCartEvents.filter((ev) => {
+      if (ev.event_type !== 'add_to_cart') return false;
+      if (isAllTime) return true;
+      const ms = Date.parse(ev.created_at);
+      return Number.isFinite(ms) && ms >= minTime && ms < maxTime;
+    }).length;
+    total_add_to_cart = Math.max(cart_events_add_count, total_add_to_cart);
+
     const payload = {
       success: true,
       timestamp: new Date().toISOString(),
@@ -1083,6 +1331,7 @@ app.get('/api/admin/dashboard-stats', (req, res) => {
         total_views,
         total_visitors,
         total_add_to_cart,
+        cart_events_add_count,
         conversion_rate,
       },
       chartData,

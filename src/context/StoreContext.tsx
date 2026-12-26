@@ -58,6 +58,7 @@ import {
   filterOutAdminLogs
 } from '../utils/analytics';
 import { analytics } from '../components/AdminAnalyticsDashboard';
+import { getOrCreateAnonId, trackCartEvent } from '../utils/cartActivity';
 import { verifyPassword, hashPasswordSync } from '../utils/security';
 import { ensurePersistentAbsoluteUrl } from '../utils/imageUtils';
 import { normalizeProductArrays, parseImages } from '../utils/productParsing';
@@ -584,6 +585,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   });
 
   useEffect(() => {
+    getOrCreateAnonId();
     let isMounted = true;
     try {
       if (typeof localStorage !== 'undefined' && localStorage.getItem('dbuy_visitor_country_override')) {
@@ -2699,6 +2701,25 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       prev.map(p => (p.id === product.id ? { ...p, cartAdds: (p.cartAdds ?? 0) + quantity } : p))
     );
     analytics.trackAddToCart(product.id, isAdmin);
+    const primaryImg =
+      variantImage ||
+      cartProduct.image ||
+      (Array.isArray(cartProduct.images) && cartProduct.images[0]
+        ? typeof cartProduct.images[0] === 'string'
+          ? cartProduct.images[0]
+          : (cartProduct.images[0] as any)?.url
+        : '');
+    trackCartEvent({
+      event_type: 'add_to_cart',
+      product_id: String(cartProduct.id),
+      product_title: String(cartProduct.title || (cartProduct as any).name || 'Product'),
+      product_image: primaryImg,
+      quantity,
+      price_usd: Number(cartProduct.price) || 0,
+      user_id: user?.isLoggedIn ? user.id || user.userId || user.googleId || null : null,
+      user_email: user?.isLoggedIn ? user.email || null : null,
+      session_token: user?.isLoggedIn ? user.sessionToken || null : null,
+    });
     addToast(language === 'ka' ? `დაემატა კალათაში!` : `Added to cart!`, 'success');
   };
 
@@ -2724,6 +2745,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const removeFromCart = (productId: string, selectedOption?: string) => {
+    const removedItems = cart.filter(
+      item => item.product.id === productId && (selectedOption === undefined || item.selectedOption === selectedOption)
+    );
     setCart(prev => {
       const next = prev.filter(item =>
         !(item.product.id === productId && (selectedOption === undefined || item.selectedOption === selectedOption))
@@ -2735,6 +2759,28 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         localStorage.setItem(key, JSON.stringify(next));
       } catch (e) {}
       return next;
+    });
+    removedItems.forEach((removed) => {
+      const p = removed.product;
+      const primaryImg =
+        removed.variantImage ||
+        p.image ||
+        (Array.isArray(p.images) && p.images[0]
+          ? typeof p.images[0] === 'string'
+            ? p.images[0]
+            : (p.images[0] as any)?.url
+          : '');
+      trackCartEvent({
+        event_type: 'remove_from_cart',
+        product_id: String(p.id),
+        product_title: String(p.title || (p as any).name || 'Product'),
+        product_image: primaryImg,
+        quantity: removed.quantity || 1,
+        price_usd: Number(p.price) || 0,
+        user_id: user?.isLoggedIn ? user.id || user.userId || user.googleId || null : null,
+        user_email: user?.isLoggedIn ? user.email || null : null,
+        session_token: user?.isLoggedIn ? user.sessionToken || null : null,
+      });
     });
     addToast('Item removed from cart', 'info');
   };

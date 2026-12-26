@@ -1,0 +1,401 @@
+// Safe additive D1 helper for append-only `cart_events` activity log.
+// STRICT SAFETY: Only creates/reads/appends to the `cart_events` table.
+// Never modifies, deletes, or drops existing products, orders, billboards, users, analytics, or R2 media.
+
+import { extractSessionTokenCookie, isAdminEmail } from './ordersDb';
+
+export type CartEventType = 'add_to_cart' | 'remove_from_cart';
+export type CartActorType = 'google' | 'guest';
+export type CartActivityRange = 'today' | '7d' | '30d' | 'all';
+export type CartActivityFilter = 'all' | 'google' | 'guest' | 'removed';
+
+export interface CartEventRow {
+  id: string;
+  event_type: CartEventType;
+  actor_type: CartActorType;
+  user_id: string | null;
+  user_email: string | null;
+  anon_id: string;
+  product_id: string;
+  product_title: string;
+  product_image: string | null;
+  quantity: number;
+  price_usd: number;
+  created_at: string;
+  removed_later?: boolean;
+}
+
+export interface CartActivitySummary {
+  totalAddEvents: number;
+  uniquePeopleCount: number;
+  googleUsersCount: number;
+  guestUsersCount: number;
+  removedCount: number;
+}
+
+const DAY_MS = 86_400_000;
+const TBILISI_OFFSET_MS = 4 * 60 * 60_000; // UTC+4 (Asia/Tbilisi)
+
+let cartEventsTableInitialized = false;
+
+export async function ensureCartEventsTable(db: any): Promise<boolean> {
+  if (!db || typeof db.prepare !== 'function') return false;
+  if (cartEventsTableInitialized) return true;
+  try {
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS cart_events (
+        id TEXT PRIMARY KEY,
+        event_type TEXT NOT NULL CHECK (event_type IN ('add_to_cart', 'remove_from_cart')),
+        actor_type TEXT NOT NULL CHECK (actor_type IN ('google', 'guest')),
+        user_id TEXT NULL,
+        user_email TEXT NULL,
+        anon_id TEXT NOT NULL,
+        product_id TEXT NOT NULL,
+        product_title TEXT NOT NULL,
+        product_image TEXT NULL,
+        quantity INTEGER DEFAULT 1,
+        price_usd REAL NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_cart_events_created_at ON cart_events(created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_cart_events_type_created ON cart_events(event_type, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_cart_events_actor_created ON cart_events(actor_type, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_cart_events_product_id ON cart_events(product_id);
+    `);
+    cartEventsTableInitialized = true;
+    return true;
+  } catch (err) {
+    console.warn('[cartEventsDb] ensureCartEventsTable warning:', err);
+    return false;
+  }
+}
+
+export function sanitizeCartImageUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let url = raw.trim();
+  if (!url) return null;
+  const lower = url.toLowerCase();
+  if (
+    lower.startsWith('javascript:') ||
+    lower.startsWith('vbscript:') ||
+    lower.startsWith('data:')
+  ) {
+    return null;
+  }
+  // Keep image URLs relative to /uploads/... so preview origins never leak into D1
+  url = url.replace(/^https?:\/\/ais-(?:dev|pre)-[^/]+(\/uploads\/)/i, '$1');
+  if (url.startsWith('/') || url.startsWith('https://') || url.startsWith('http://')) {
+    return url.slice(0, 1000);
+  }
+  return null;
+}
+
+export function sanitizeAnonId(raw: unknown): string {
+  const cleaned = String(raw || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleaned) return '';
+  return cleaned.slice(0, 128);
+}
+
+export function normalizeCartActivityRange(raw: unknown): CartActivityRange {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'today' || val === '1d') return 'today';
+  if (val === '7d' || val === 'last7d') return '7d';
+  if (val === '30d' || val === 'last30d') return '30d';
+  return 'all';
+}
+
+export function normalizeCartActivityFilter(raw: unknown): CartActivityFilter {
+  const val = String(raw || '').trim().toLowerCase();
+  if (val === 'google' || val === 'google_users') return 'google';
+  if (val === 'guest' || val === 'guests') return 'guest';
+  if (val === 'removed' || val === 'removed_later') return 'removed';
+  return 'all';
+}
+
+/**
+ * Computes UTC ISO bounds aligned to Asia/Tbilisi (UTC+4) calendar days.
+ */
+export function resolveCartRangeBounds(range: CartActivityRange): {
+  startIso: string | null;
+  endIso: string | null;
+} {
+  if (range === 'all') {
+    return { startIso: null, endIso: null };
+  }
+  const nowLocal = new Date(Date.now() + TBILISI_OFFSET_MS);
+  const startOfTodayMs =
+    Date.UTC(
+      nowLocal.getUTCFullYear(),
+      nowLocal.getUTCMonth(),
+      nowLocal.getUTCDate(),
+      0,
+      0,
+      0,
+      0
+    ) - TBILISI_OFFSET_MS;
+
+  const endMs = startOfTodayMs + DAY_MS;
+  let startMs = startOfTodayMs;
+  if (range === '7d') {
+    startMs = startOfTodayMs - 6 * DAY_MS;
+  } else if (range === '30d') {
+    startMs = startOfTodayMs - 29 * DAY_MS;
+  }
+  return {
+    startIso: new Date(startMs).toISOString(),
+    endIso: new Date(endMs).toISOString(),
+  };
+}
+
+export async function resolveCartSessionActor(
+  request: Request,
+  db: any
+): Promise<{
+  actorType: CartActorType;
+  userId: string | null;
+  userEmail: string | null;
+  isAdmin: boolean;
+}> {
+  const authHeader = request.headers.get('Authorization') || '';
+  const headerToken = authHeader.replace(/^Bearer\s+/i, '').trim();
+  const cookieToken = extractSessionTokenCookie(request);
+  const candidateTokens = Array.from(new Set([headerToken, cookieToken].filter(Boolean)));
+
+  if (!db || typeof db.prepare !== 'function' || candidateTokens.length === 0) {
+    return { actorType: 'guest', userId: null, userEmail: null, isAdmin: false };
+  }
+
+  for (const token of candidateTokens) {
+    try {
+      const sessionRow: any = await db
+        .prepare(
+          `SELECT s.user_id AS session_user_id, s.email AS session_email,
+                  u.id AS user_id, u.email AS user_email, u.role AS user_role, u.google_id AS google_id
+           FROM user_sessions s
+           LEFT JOIN users u ON u.id = s.user_id OR lower(u.email) = lower(s.email)
+           WHERE s.session_token = ?
+             AND (s.expires_at IS NULL OR datetime(s.expires_at) > datetime('now'))
+           LIMIT 1`
+        )
+        .bind(token)
+        .first()
+        .catch(() => null);
+
+      const resolvedEmail = String(
+        sessionRow?.user_email || sessionRow?.session_email || ''
+      )
+        .trim()
+        .toLowerCase();
+      if (sessionRow && resolvedEmail) {
+        const resolvedId = String(
+          sessionRow.user_id ||
+            sessionRow.session_user_id ||
+            sessionRow.google_id ||
+            `usr_${resolvedEmail.replace(/[^a-z0-9]/gi, '_')}`
+        ).trim();
+        return {
+          actorType: 'google',
+          userId: resolvedId,
+          userEmail: resolvedEmail,
+          isAdmin: String(sessionRow.user_role || '').toLowerCase() === 'admin' || isAdminEmail(resolvedEmail, {}),
+        };
+      }
+
+      const directUser: any = await db
+        .prepare('SELECT id, email, role, google_id FROM users WHERE session_token = ? LIMIT 1')
+        .bind(token)
+        .first()
+        .catch(() => null);
+      if (directUser?.email) {
+        const email = String(directUser.email).trim().toLowerCase();
+        return {
+          actorType: 'google',
+          userId: String(directUser.id || directUser.google_id || `usr_${email.replace(/[^a-z0-9]/gi, '_')}`),
+          userEmail: email,
+          isAdmin: String(directUser.role || '').toLowerCase() === 'admin' || isAdminEmail(email, {}),
+        };
+      }
+
+      const kvUsersRow: any = await db
+        .prepare("SELECT value FROM store_kv WHERE key = 'registered_users'")
+        .first()
+        .catch(() => null);
+      if (kvUsersRow?.value) {
+        try {
+          const parsedUsers = JSON.parse(kvUsersRow.value);
+          if (parsedUsers && typeof parsedUsers === 'object') {
+            for (const u of Object.values(parsedUsers) as any[]) {
+              if (u && u.sessionToken && String(u.sessionToken) === token && u.email) {
+                const email = String(u.email).trim().toLowerCase();
+                return {
+                  actorType: 'google',
+                  userId: String(u.id || u.userId || u.googleId || `usr_${email.replace(/[^a-z0-9]/gi, '_')}`),
+                  userEmail: email,
+                  isAdmin: String(u.role || '').toLowerCase() === 'admin' || isAdminEmail(email, {}),
+                };
+              }
+            }
+          }
+        } catch {}
+      }
+    } catch {
+      // Fall through to next token or guest
+    }
+  }
+
+  return { actorType: 'guest', userId: null, userEmail: null, isAdmin: false };
+}
+
+export async function countCartAddEventsInWindow(
+  db: any,
+  startIso: string | null,
+  endIso: string | null
+): Promise<{ exists: boolean; count: number }> {
+  if (!db || typeof db.prepare !== 'function') {
+    return { exists: false, count: 0 };
+  }
+  try {
+    const ready = await ensureCartEventsTable(db);
+    if (!ready) return { exists: false, count: 0 };
+
+    if (startIso && endIso) {
+      const row: any = await db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM cart_events
+           WHERE event_type = 'add_to_cart'
+             AND created_at >= ?
+             AND created_at < ?`
+        )
+        .bind(startIso, endIso)
+        .first();
+      return { exists: true, count: Number(row?.cnt) || 0 };
+    }
+
+    const row: any = await db
+      .prepare(`SELECT COUNT(*) AS cnt FROM cart_events WHERE event_type = 'add_to_cart'`)
+      .first();
+    return { exists: true, count: Number(row?.cnt) || 0 };
+  } catch {
+    return { exists: false, count: 0 };
+  }
+}
+
+export async function queryCartActivityFromD1(
+  db: any,
+  range: CartActivityRange,
+  filter: CartActivityFilter,
+  limit = 250
+): Promise<{ summary: CartActivitySummary; events: CartEventRow[] }> {
+  const emptySummary: CartActivitySummary = {
+    totalAddEvents: 0,
+    uniquePeopleCount: 0,
+    googleUsersCount: 0,
+    guestUsersCount: 0,
+    removedCount: 0,
+  };
+
+  if (!db || typeof db.prepare !== 'function') {
+    return { summary: emptySummary, events: [] };
+  }
+
+  await ensureCartEventsTable(db);
+  const { startIso, endIso } = resolveCartRangeBounds(range);
+  const safeLimit = Math.max(1, Math.min(500, Math.round(Number(limit) || 250)));
+
+  const rangeClauses: string[] = [];
+  const rangeBinds: string[] = [];
+  if (startIso && endIso) {
+    rangeClauses.push('created_at >= ?', 'created_at < ?');
+    rangeBinds.push(startIso, endIso);
+  }
+  const rangeWhere = rangeClauses.length > 0 ? `WHERE ${rangeClauses.join(' AND ')}` : '';
+
+  const summaryRow: any = await db
+    .prepare(
+      `SELECT
+         COUNT(CASE WHEN event_type = 'add_to_cart' THEN 1 END) AS total_add_events,
+         COUNT(DISTINCT COALESCE(NULLIF(TRIM(user_id), ''), anon_id)) AS unique_people_count,
+         COUNT(DISTINCT CASE WHEN actor_type = 'google' THEN COALESCE(NULLIF(TRIM(user_id), ''), NULLIF(TRIM(user_email), '')) END) AS google_users_count,
+         COUNT(DISTINCT CASE WHEN actor_type = 'guest' THEN anon_id END) AS guest_users_count,
+         COUNT(CASE WHEN event_type = 'remove_from_cart' THEN 1 END) AS removed_count
+       FROM cart_events
+       ${rangeWhere}`
+    )
+    .bind(...rangeBinds)
+    .first()
+    .catch(() => null);
+
+  const summary: CartActivitySummary = {
+    totalAddEvents: Number(summaryRow?.total_add_events) || 0,
+    uniquePeopleCount: Number(summaryRow?.unique_people_count) || 0,
+    googleUsersCount: Number(summaryRow?.google_users_count) || 0,
+    guestUsersCount: Number(summaryRow?.guest_users_count) || 0,
+    removedCount: Number(summaryRow?.removed_count) || 0,
+  };
+
+  const eventClauses = [...rangeClauses];
+  const eventBinds: (string | number)[] = [...rangeBinds];
+  if (filter === 'google') {
+    eventClauses.push("actor_type = 'google'");
+  } else if (filter === 'guest') {
+    eventClauses.push("actor_type = 'guest'");
+  } else if (filter === 'removed') {
+    eventClauses.push("event_type = 'remove_from_cart'");
+  }
+  const eventWhere = eventClauses.length > 0 ? `WHERE ${eventClauses.join(' AND ')}` : '';
+
+  const listRes = await db
+    .prepare(
+      `SELECT id, event_type, actor_type, user_id, user_email, anon_id,
+              product_id, product_title, product_image, quantity, price_usd, created_at
+       FROM cart_events
+       ${eventWhere}
+       ORDER BY created_at DESC
+       LIMIT ?`
+    )
+    .bind(...eventBinds, safeLimit)
+    .all()
+    .catch(() => ({ results: [] }));
+
+  const rawRows: CartEventRow[] = Array.isArray(listRes?.results)
+    ? listRes.results.map((r: any) => ({
+        id: String(r.id || ''),
+        event_type: r.event_type === 'remove_from_cart' ? 'remove_from_cart' : 'add_to_cart',
+        actor_type: r.actor_type === 'google' ? 'google' : 'guest',
+        user_id: r.user_id ? String(r.user_id) : null,
+        user_email: r.user_email ? String(r.user_email) : null,
+        anon_id: String(r.anon_id || ''),
+        product_id: String(r.product_id || ''),
+        product_title: String(r.product_title || 'Product'),
+        product_image: sanitizeCartImageUrl(r.product_image),
+        quantity: Math.max(1, Number(r.quantity) || 1),
+        price_usd: Math.max(0, Number(r.price_usd) || 0),
+        created_at: String(r.created_at || ''),
+      }))
+    : [];
+
+  // Annotate add_to_cart rows if the same person later removed the same product
+  const latestRemovalByKey = new Map<string, string>();
+  for (const row of rawRows) {
+    if (row.event_type === 'remove_from_cart') {
+      const key = `${row.user_id || row.anon_id}::${row.product_id}`;
+      const existing = latestRemovalByKey.get(key);
+      if (!existing || row.created_at > existing) {
+        latestRemovalByKey.set(key, row.created_at);
+      }
+    }
+  }
+
+  const events = rawRows.map((row) => {
+    if (row.event_type === 'add_to_cart') {
+      const key = `${row.user_id || row.anon_id}::${row.product_id}`;
+      const removedAt = latestRemovalByKey.get(key);
+      if (removedAt && removedAt >= row.created_at) {
+        return { ...row, removed_later: true };
+      }
+    }
+    return row;
+  });
+
+  return { summary, events };
+}

@@ -35,6 +35,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import { CartActivityLog } from './CartActivityLog';
 
 const DAY_MS = 86400000;
 const STORE_TZ_OFFSET_MINUTES = 240; // Asia/Tbilisi (+04:00)
@@ -327,6 +328,7 @@ export default function PremiumDashboard() {
   const [localPhEvents, setLocalPhEvents] = useState<any[]>(() => loadLocalPostHogEvents());
   const [isLoading, setIsLoading] = useState(true);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [cartLogRefreshSignal, setCartLogRefreshSignal] = useState(0);
   const [pingState, setPingState] = useState<'idle' | 'sent' | 'error'>('idle');
   const [lastSyncedAt, setLastSyncedAt] = useState<string>(() => new Date().toLocaleTimeString());
 
@@ -1022,7 +1024,10 @@ export default function PremiumDashboard() {
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
-              onClick={() => fetchDashboardStats(false, true)}
+              onClick={() => {
+                fetchDashboardStats(false, true);
+                setCartLogRefreshSignal((n) => n + 1);
+              }}
               className="flex items-center gap-2 px-3.5 py-2.5 bg-[#141926] hover:bg-[#1b2234] border border-slate-700/80 rounded-xl text-xs font-semibold text-slate-300 hover:text-white transition-all cursor-pointer"
               title="Refresh live PostHog & D1 numbers (bypasses cache)"
             >
@@ -1214,6 +1219,14 @@ export default function PremiumDashboard() {
             </div>
           </div>
         </div>
+
+        {/* Live Cart Activity Log (Append-only D1 Table) */}
+        <CartActivityLog
+          refreshSignal={cartLogRefreshSignal}
+          onSyncAll={() => {
+            fetchDashboardStats(false, true);
+          }}
+        />
 
         {/* Main Chart: Views, Carts & Purchases */}
         <div className="bg-[#0e131f] border border-slate-800/90 p-7 rounded-3xl shadow-xl">

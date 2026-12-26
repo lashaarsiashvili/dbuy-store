@@ -1,4 +1,5 @@
 import { verifyAdminRequestDetailed, getOrderCorsHeaders } from '../../_helpers/ordersDb';
+import { countCartAddEventsInWindow } from '../../_helpers/cartEventsDb';
 
 const POSTHOG_PROJECT_ID = '661027';
 const POSTHOG_PROJECT_TOKEN = 'phc_xBZDpwYNkS5gaEPe5EAT3wcBSyeSryw9wYY3qnEsMErJ';
@@ -1451,6 +1452,23 @@ export const onRequest: PagesFunction<any> = async (context) => {
       )
       .slice(0, 20);
 
+    // Always read Add to Cart KPI directly from D1 `cart_events` so it never stays stuck at 0
+    // when PostHog personal API read key is missing.
+    let cart_events_add_count = 0;
+    if (db) {
+      const cartCountResult = await countCartAddEventsInWindow(
+        db,
+        window.isAllTime ? null : window.startIso,
+        window.isAllTime ? null : window.endIso
+      );
+      cart_events_add_count = cartCountResult.count;
+      if (cartCountResult.exists) {
+        if (telemetrySource !== 'posthog' || cart_events_add_count > 0) {
+          total_add_to_cart = Math.max(cart_events_add_count, telemetrySource === 'posthog' ? total_add_to_cart : 0);
+        }
+      }
+    }
+
     const responsePayload = {
       success: true,
       timestamp: new Date().toISOString(),
@@ -1482,6 +1500,7 @@ export const onRequest: PagesFunction<any> = async (context) => {
         total_views,
         total_visitors,
         total_add_to_cart,
+        cart_events_add_count,
         conversion_rate,
       },
       chartData,
