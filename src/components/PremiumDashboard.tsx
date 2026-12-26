@@ -997,7 +997,7 @@ export default function PremiumDashboard() {
     filterOptions.find((o) => o.id === dateFilter)?.label || 'Last 7 Days';
 
   return (
-    <div className="min-h-screen bg-[#080b12] text-slate-200 p-6 md:p-8 font-sans rounded-3xl border border-slate-800/80 shadow-2xl">
+    <div className="min-h-dvh bg-[#080b12] text-slate-200 p-6 md:p-8 font-sans rounded-3xl border border-slate-800/80 shadow-2xl">
       <div className="max-w-7xl mx-auto space-y-8">
         {/* Top Bar: Title, PostHog Live Connection Badge & Controls */}
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">

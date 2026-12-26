@@ -47,11 +47,14 @@ const RealSlotImage: React.FC<RealSlotImageProps> = ({
       <img
         src={src}
         alt={alt}
+        width={400}
+        height={400}
         referrerPolicy="no-referrer"
         loading="lazy"
+        decoding="async"
         draggable={false}
         onError={() => setFailed(true)}
-        className={`w-full h-full object-contain transition-transform duration-300 ease-out ${
+        className={`w-full h-full aspect-square object-contain transition-transform duration-300 ease-out ${
           singleMode ? 'p-3' : 'p-2'
         } ${interactive ? 'group-hover:scale-[1.04]' : ''}`}
       />

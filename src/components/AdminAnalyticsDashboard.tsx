@@ -139,7 +139,7 @@ export default function AdminDashboard() {
   ];
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-200 font-sans">
+    <div className="min-h-dvh bg-slate-950 text-slate-200 font-sans">
       <div className="border-b border-white/10 bg-slate-900 px-6 py-4">
         <div className="max-w-7xl mx-auto flex gap-4 overflow-x-auto custom-scrollbar">
           {tabs.map((tab) => (

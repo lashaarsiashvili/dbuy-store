@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
 import { INITIAL_HOMEPAGE_SLIDES, HomepageSlideConfig, HomepageCategoryId } from '../data/initialHomepageConfig';
 import { Truck, ShieldCheck, RefreshCw, ArrowRight, ChevronLeft, ChevronRight } from 'lucide-react';
@@ -193,59 +193,11 @@ export const Hero: React.FC = () => {
   // Secondary "Explore Collection" button shown on all slides matching reference screenshot
   const hasSecondaryButton = true;
 
-  const BASE_WIDTH = 1280;
-  const BASE_HEIGHT = 340;
-
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [scale, setScale] = useState<number>(() => {
-    if (typeof window !== 'undefined') {
-      return Math.min(1, window.innerWidth / BASE_WIDTH);
-    }
-    return 1;
-  });
-
-  useEffect(() => {
-    const updateScale = () => {
-      if (containerRef.current) {
-        const width = containerRef.current.clientWidth || window.innerWidth;
-        if (width > 0) {
-          setScale(Math.min(1, width / BASE_WIDTH));
-        }
-      }
-    };
-    updateScale();
-    window.addEventListener('resize', updateScale);
-    const ro = new ResizeObserver(updateScale);
-    if (containerRef.current) ro.observe(containerRef.current);
-    return () => {
-      window.removeEventListener('resize', updateScale);
-      ro.disconnect();
-    };
-  }, []);
-
-  const isScaled = scale < 1;
-
   return (
-    <div
-      ref={containerRef}
-      className="hero-scaler-outer w-full overflow-hidden relative"
-      style={isScaled ? { height: `${BASE_HEIGHT * scale}px` } : undefined}
-    >
-      <div
-        className="hero-scaler-inner"
-        style={
-          isScaled
-            ? {
-                width: `${BASE_WIDTH}px`,
-                height: `${BASE_HEIGHT}px`,
-                transform: `scale(${scale})`,
-                transformOrigin: 'top left',
-              }
-            : undefined
-        }
-      >
+    <div className="hero-scaler-outer w-full overflow-hidden relative">
+      <div className="hero-scaler-inner">
         <section
-          className="hero-section glacier-hero-frame relative w-full h-[340px] overflow-hidden select-none text-white flex items-center transition-colors duration-500"
+          className="hero-section glacier-hero-frame relative w-full h-[340px] overflow-hidden select-none text-white flex items-center"
           style={{
             background: getSectionBackground(),
           }}
@@ -315,8 +267,13 @@ export const Hero: React.FC = () => {
                 <img
                   src={desktopImg}
                   alt={linkedProduct?.title || slide.title}
+                  width={1376}
+                  height={768}
+                  loading="eager"
+                  decoding="sync"
+                  fetchPriority="high"
                   referrerPolicy="no-referrer"
-                  className="absolute -top-[25%] right-[13%] h-[148%] w-auto max-w-none"
+                  className="absolute -top-[25%] right-[13%] h-[148%] w-auto max-w-none aspect-[1376/768] object-cover"
                   style={{
                     maskImage: 'linear-gradient(to right, transparent 0%, black 24%, black 95%, transparent 100%)',
                     WebkitMaskImage: 'linear-gradient(to right, transparent 0%, black 24%, black 95%, transparent 100%)',
@@ -328,8 +285,12 @@ export const Hero: React.FC = () => {
                 <img
                   src={desktopImg}
                   alt={linkedProduct?.title || slide.title}
+                  width={1376}
+                  height={768}
+                  loading="eager"
+                  decoding="async"
                   referrerPolicy="no-referrer"
-                  className="absolute -top-[30%] right-[19%] h-[156%] w-auto max-w-none"
+                  className="absolute -top-[30%] right-[19%] h-[156%] w-auto max-w-none aspect-[1376/768] object-cover"
                   style={{
                     maskImage: 'linear-gradient(to right, transparent 0%, black 26%, black 93%, transparent 100%)',
                     WebkitMaskImage: 'linear-gradient(to right, transparent 0%, black 26%, black 93%, transparent 100%)',
@@ -341,8 +302,12 @@ export const Hero: React.FC = () => {
                 <img
                   src={desktopImg}
                   alt={linkedProduct?.title || slide.title}
+                  width={1376}
+                  height={768}
+                  loading="eager"
+                  decoding="async"
                   referrerPolicy="no-referrer"
-                  className="absolute -top-[34%] right-[18%] h-[172%] w-auto max-w-none"
+                  className="absolute -top-[34%] right-[18%] h-[172%] w-auto max-w-none aspect-[1376/768] object-cover"
                   style={{
                     maskImage: 'linear-gradient(to right, transparent 0%, black 22%, black 93%, transparent 100%)',
                     WebkitMaskImage: 'linear-gradient(to right, transparent 0%, black 22%, black 93%, transparent 100%)',
@@ -579,7 +544,7 @@ export const Hero: React.FC = () => {
                     </span>
                   ))}
                 </div>
-                <svg viewBox="0 0 80 14" className="w-14 h-3 mt-0.5 -rotate-3" fill="none">
+                <svg viewBox="0 0 80 14" width="56" height="12" className="w-14 h-3 mt-0.5 -rotate-3 shrink-0" fill="none" aria-hidden="true">
                   <path
                     d="M14 11L72 3"
                     stroke="#2563EB"

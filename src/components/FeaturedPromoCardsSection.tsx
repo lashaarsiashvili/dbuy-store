@@ -33,11 +33,14 @@ const TrayProductImage: React.FC<{ src: string; alt: string }> = ({ src, alt }) 
     <img
       src={src}
       alt={alt}
+      width={400}
+      height={300}
       referrerPolicy="no-referrer"
       loading="lazy"
+      decoding="async"
       draggable={false}
       onError={() => setFailed(true)}
-      className="w-full h-full object-contain p-2.5 transition-transform duration-200 ease-out group-hover/item:scale-105"
+      className="w-full h-full aspect-[4/3] object-contain p-2.5 transition-transform duration-200 ease-out group-hover/item:scale-105"
     />
   );
 };

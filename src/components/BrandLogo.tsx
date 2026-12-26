@@ -36,7 +36,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     if (!showText || circularBadge) {
       return (
         <div className="relative flex items-center justify-center shrink-0">
-          <svg viewBox="0 0 100 100" className="w-9 h-9 sm:w-10 sm:h-10 drop-shadow-md" fill="none">
+          <svg viewBox="0 0 100 100" width="40" height="40" className="w-9 h-9 sm:w-10 sm:h-10 drop-shadow-md shrink-0 aspect-square" fill="none" aria-hidden="true">
             <defs>
               <linearGradient id="db-bag-icon-badge" x1="0%" y1="100%" x2="100%" y2="0%">
                 <stop offset="0%" stopColor="#2563eb" />
@@ -72,7 +72,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
       case 'cyber-d':
         return (
           <div className="relative flex items-center justify-center shrink-0 mr-2.5">
-            <svg viewBox="0 0 100 100" className="w-8 h-8 sm:w-9 sm:h-9 drop-shadow-md" fill="none">
+            <svg viewBox="0 0 100 100" width="36" height="36" className="w-8 h-8 sm:w-9 sm:h-9 drop-shadow-md shrink-0 aspect-square" fill="none" aria-hidden="true">
               <defs>
                 <linearGradient id="cyber-grad" x1="0%" y1="0%" x2="100%" y2="100%">
                   <stop offset="0%" stopColor="#3b82f6" />
@@ -107,7 +107,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
       case 'bag-cart':
         return (
           <div className="relative flex items-center justify-center shrink-0 mr-3">
-            <svg viewBox="0 0 48 48" className="w-10 h-10 sm:w-11 sm:h-11" fill="none">
+            <svg viewBox="0 0 48 48" width="44" height="44" className="w-10 h-10 sm:w-11 sm:h-11 shrink-0 aspect-square" fill="none" aria-hidden="true">
               <defs>
                 <linearGradient id="brand-bag-front" x1="6" y1="42" x2="30" y2="12" gradientUnits="userSpaceOnUse">
                   <stop offset="0%" stopColor="#19B5FE" />
@@ -161,7 +161,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
       case 'infinity-loop':
         return (
           <div className="relative flex items-center justify-center shrink-0 mr-2.5">
-            <svg viewBox="0 0 100 100" className="w-8 h-8 sm:w-9 sm:h-9 drop-shadow-md" fill="none">
+            <svg viewBox="0 0 100 100" width="36" height="36" className="w-8 h-8 sm:w-9 sm:h-9 drop-shadow-md shrink-0 aspect-square" fill="none" aria-hidden="true">
               <defs>
                 <linearGradient id="loop-grad-1" x1="0%" y1="0%" x2="100%" y2="100%">
                   <stop offset="0%" stopColor="#3b82f6" />
@@ -203,7 +203,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
       default:
         return (
           <div className="relative flex items-center justify-center shrink-0 mr-2.5">
-            <svg viewBox="0 0 100 100" className="w-8 h-8 sm:w-9 sm:h-9 drop-shadow-md" fill="none">
+            <svg viewBox="0 0 100 100" width="36" height="36" className="w-8 h-8 sm:w-9 sm:h-9 drop-shadow-md shrink-0 aspect-square" fill="none" aria-hidden="true">
               <defs>
                 <linearGradient id="lux-purple-grad" x1="0%" y1="0%" x2="100%" y2="100%">
                   <stop offset="0%" stopColor="#6366f1" />
@@ -321,7 +321,7 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
 
   return (
     <div
-      className={`inline-flex items-center select-none group transition-transform duration-200 hover:scale-[1.02] cursor-pointer ${className}`}
+      className={`inline-flex items-center shrink-0 select-none group cursor-pointer ${className}`}
     >
       {/* Icon Mark (if applicable) */}
       {renderIconMark()}

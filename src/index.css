@@ -29,18 +29,19 @@ html.dark {
   /* 1. Root HTML: viewport context, safe native overscroll, and canvas color propagation */
   html {
     width: 100%;
-    max-width: 100vw;
+    max-width: 100%;
     min-height: 100%;
     margin: 0;
     padding: 0;
-    overflow-x: hidden !important;
+    overflow-x: hidden;
+    overflow-x: clip;
     box-sizing: border-box;
     background-color: #F7F8FA;
     color: #0f172a;
     -webkit-text-size-adjust: 100%;
     /* Keep overscroll-behavior-y auto to preserve native pull-to-refresh & momentum bounce */
     overscroll-behavior-y: auto;
-    font-family: 'Inter', 'Plus Jakarta Sans', 'Noto Sans Georgian', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: 'Inter', 'Inter Fallback', 'Plus Jakarta Sans', 'Plus Jakarta Sans Fallback', 'Noto Sans Georgian', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   }
 
   html.dark {
@@ -51,13 +52,12 @@ html.dark {
   /* 2. Root Body: strictly prevent any horizontal scrolling on the entire page */
   body {
     width: 100%;
-    max-width: 100vw;
+    max-width: 100%;
     margin: 0;
     padding: 0;
-    overflow-x: hidden !important;
+    overflow-x: hidden;
+    overflow-x: clip;
     box-sizing: border-box;
-    min-height: 100dvh;
-    min-height: 100vh; /* fallback */
     min-height: 100dvh;
     background-color: inherit;
     color: inherit;
@@ -73,17 +73,21 @@ html.dark {
     min-height: 100dvh;
     display: flex;
     flex-direction: column;
-    overflow-x: hidden !important;
+    overflow-x: hidden;
+    overflow-x: clip;
     box-sizing: border-box;
     background-color: inherit;
   }
 
   *, *::before, *::after {
-    box-sizing: border-box !important;
+    box-sizing: border-box;
   }
 
   img, video, canvas, svg {
     max-width: 100%;
+  }
+
+  img, video {
     height: auto;
   }
 
@@ -618,29 +622,34 @@ apple-pay-button {
   box-sizing: border-box;
 }
 
-/* Proportional Hero Scaler: Scales desktop layout down to fit mobile screens like an image */
+/* Proportional Hero Scaler: Pure CSS container-query scaling on first paint (zero JS jump) */
 .hero-scaler-outer {
   width: 100%;
+  aspect-ratio: 1280 / 340;
+  max-height: 340px;
   overflow: hidden;
   position: relative;
+  container-type: inline-size;
+  background-color: #020611;
 }
 
-@media (max-width: 1279px) {
-  .hero-scaler-outer {
-    height: calc(340px * (100vw / 1280));
-    max-height: 340px;
-  }
+.hero-scaler-inner {
+  width: 1280px;
+  height: 340px;
+  transform-origin: top left;
+  transform: scale(calc(100cqw / 1280));
+}
+
+@supports not (width: 1cqw) {
   .hero-scaler-inner {
-    width: 1280px;
-    height: 340px;
     transform: scale(calc(100vw / 1280));
-    transform-origin: top left;
   }
 }
 
 @media (min-width: 1280px) {
   .hero-scaler-outer {
     height: 340px;
+    aspect-ratio: auto;
   }
   .hero-scaler-inner {
     width: 100%;
@@ -816,9 +825,8 @@ apple-pay-button {
     width: 100% !important;
     aspect-ratio: 1 / 1 !important;
     padding: 0 !important;
-    height: 155px !important;
-    min-height: 140px !important;
-    max-height: 165px !important;
+    height: auto !important;
+    max-height: 195px !important;
     background-color: #ffffff !important;
     border-top-left-radius: 12px !important;
     border-top-right-radius: 12px !important;
@@ -1097,7 +1105,7 @@ html.dark .gpay-official-pill:hover,
 @media (min-width: 769px) {
   .product-card-root {
     transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.35s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s ease !important;
-    transform-gpu: translate3d(0, 0, 0);
+    transform: translate3d(0, 0, 0);
   }
   
   .product-card-root:hover {
@@ -1118,7 +1126,7 @@ html.dark .gpay-official-pill:hover,
   }
 }
 
-/* Scroll reveal utility classes & Stagger delays for child items in product grid */
+/* Scroll reveal utility classes (below-the-fold only; catalog grids render visible immediately on first paint) */
 .reveal-on-scroll {
   opacity: 0;
   transform: translateY(24px);
@@ -1131,22 +1139,10 @@ html.dark .gpay-official-pill:hover,
   transform: translateY(0) !important;
 }
 
-/* Stagger delay utilities for child items in product grid & reveal containers */
-.reveal-on-scroll.is-revealed .product-card-root,
-.product-catalog-grid > *,
-.stagger-grid > * {
-  opacity: 0;
-  transform: translateY(20px);
-  transition: opacity 0.6s cubic-bezier(0.16, 1, 0.3, 1), transform 0.6s cubic-bezier(0.16, 1, 0.3, 1);
-  will-change: opacity, transform;
-}
-
-.reveal-on-scroll.is-revealed .product-card-root,
-.product-catalog-grid.is-revealed > *,
 .product-catalog-grid > *,
 .stagger-grid > * {
   opacity: 1;
-  transform: translateY(0);
+  transform: none;
 }
 
 /* Stagger delay indexing for product grid children (up to 16 items per grid section) */

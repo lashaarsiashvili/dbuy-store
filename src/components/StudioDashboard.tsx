@@ -25,7 +25,7 @@ export default function StudioDashboard() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 p-6 font-sans">
+    <div className="min-h-dvh bg-slate-950 text-slate-100 p-6 font-sans">
       {/* Header */}
       <header className="flex justify-between items-center mb-8 border-b border-slate-800 pb-4">
         <div>

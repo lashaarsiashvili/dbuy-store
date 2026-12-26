@@ -160,7 +160,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
     >
       {/* Product Image Wrapper - Showcase Area (Top portion of the card) */}
       <div 
-        className="product-card-image-wrapper relative w-full h-[195px] sm:h-[205px] flex items-center justify-center overflow-hidden bg-[#ffffff] dark:bg-[#ffffff] opacity-100 dark:opacity-100 brightness-100 dark:brightness-100 rounded-t-[20px] p-0"
+        className="product-card-image-wrapper relative w-full aspect-square sm:aspect-auto sm:h-[205px] flex items-center justify-center overflow-hidden bg-[#ffffff] dark:bg-[#ffffff] opacity-100 dark:opacity-100 brightness-100 dark:brightness-100 rounded-t-[20px] p-0 shrink-0"
         style={{
           backgroundColor: '#ffffff',
           borderTopLeftRadius: '20px',
@@ -190,7 +190,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           <CachedImage
             src={imgSrc}
             alt={displayTitle}
-            className="product-card-img w-full h-full object-contain object-center scale-105 group-hover:scale-110 transition-transform duration-300 ease-out opacity-100 dark:opacity-100 brightness-100 dark:brightness-100 contrast-100 dark:contrast-100 mix-blend-normal dark:mix-blend-normal"
+            width={400}
+            height={400}
+            className="product-card-img w-full h-full aspect-square object-contain object-center scale-105 group-hover:scale-110 transition-transform duration-300 ease-out opacity-100 dark:opacity-100 brightness-100 dark:brightness-100 contrast-100 dark:contrast-100 mix-blend-normal dark:mix-blend-normal"
             style={{
               width: '100%',
               height: '100%',

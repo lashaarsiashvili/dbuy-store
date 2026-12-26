@@ -3,9 +3,11 @@
 
 import { verifyAdminRequestDetailed, getOrderCorsHeaders } from '../../../_helpers/ordersDb';
 import {
+  formatD1Error,
   normalizeCartActivityFilter,
   normalizeCartActivityRange,
   queryCartActivityFromD1,
+  resolveCartEventsDb,
 } from '../../../_helpers/cartEventsDb';
 
 export const onRequestOptions = async (context: { request: Request }) => {
@@ -43,7 +45,25 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
   const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(500, Math.round(limitRaw))) : 250;
 
   try {
-    const db = env?.DB;
+    const db = resolveCartEventsDb(env);
+    if (!db) {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          success: false,
+          error: 'Database unavailable: Cloudflare D1 binding env.DB is missing or invalid',
+        }),
+        {
+          status: 500,
+          headers: {
+            ...corsHeaders,
+            'Content-Type': 'application/json',
+            'Cache-Control': 'private, no-store',
+          },
+        }
+      );
+    }
+
     const { summary, events } = await queryCartActivityFromD1(db, range, filter, limit);
 
     return new Response(
@@ -68,14 +88,16 @@ export const onRequestGet = async (context: { request: Request; env: any }) => {
       }
     );
   } catch (err: any) {
-    console.warn('[GET /api/admin/analytics/cart-activity] error:', err?.message || err);
+    const message = formatD1Error(err, 'Failed to load cart activity');
+    console.error('[GET /api/admin/analytics/cart-activity] error:', message);
     return new Response(
-      JSON.stringify({ success: false, error: 'Failed to load cart activity' }),
+      JSON.stringify({ ok: false, success: false, error: message }),
       {
         status: 500,
         headers: {
           ...corsHeaders,
           'Content-Type': 'application/json',
+          'Cache-Control': 'private, no-store',
         },
       }
     );

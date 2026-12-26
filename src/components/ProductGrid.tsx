@@ -428,8 +428,8 @@ export const ProductGrid: React.FC = () => {
             </div>
 
             {/* Right Controls: Segmented Tabs */}
-            <div className="flex items-center justify-between md:justify-end gap-3 flex-wrap">
-              <div className="glacier-pill-bar inline-flex items-center p-1 rounded-full bg-[#EBEFF5] dark:bg-slate-800/90 border border-slate-200/60 dark:border-slate-700">
+            <div className="flex items-center justify-start md:justify-end gap-3 max-w-full overflow-x-auto no-scrollbar">
+              <div className="glacier-pill-bar inline-flex items-center p-1 rounded-full bg-[#EBEFF5] dark:bg-slate-800/90 border border-slate-200/60 dark:border-slate-700 shrink-0">
                 {(
                   [
                     { id: 'new', label: 'New Arrivals' },
@@ -615,10 +615,12 @@ export const ProductGrid: React.FC = () => {
               <img
                 src="/uploads/ref-promo-1-clean.jpg"
                 alt="Smart Living Speaker, Smart Bulb and Plant"
+                width={1376}
+                height={768}
                 loading="lazy"
                 decoding="async"
                 referrerPolicy="no-referrer"
-                className="absolute right-0 -top-[14%] h-[128%] w-auto max-w-none pointer-events-none transition-transform duration-500 group-hover:scale-[1.03]"
+                className="absolute right-0 -top-[14%] h-[128%] w-auto max-w-none aspect-[1376/768] object-cover pointer-events-none transition-transform duration-500 group-hover:scale-[1.03]"
                 style={{
                   maskImage: 'linear-gradient(to right, transparent 0%, black 28%, black 100%)',
                   WebkitMaskImage: 'linear-gradient(to right, transparent 0%, black 28%, black 100%)',
@@ -668,10 +670,12 @@ export const ProductGrid: React.FC = () => {
               <img
                 src="/uploads/ref-promo-2-clean.jpg"
                 alt="PlayStation Controller RGB Gaming"
+                width={1376}
+                height={768}
                 loading="lazy"
                 decoding="async"
                 referrerPolicy="no-referrer"
-                className="absolute -right-[2%] -top-[28%] h-[166%] w-auto max-w-none pointer-events-none transition-transform duration-500 group-hover:scale-[1.03]"
+                className="absolute -right-[2%] -top-[28%] h-[166%] w-auto max-w-none aspect-[1376/768] object-cover pointer-events-none transition-transform duration-500 group-hover:scale-[1.03]"
                 style={{
                   maskImage: 'linear-gradient(to right, transparent 0%, black 24%, black 100%)',
                   WebkitMaskImage: 'linear-gradient(to right, transparent 0%, black 24%, black 100%)',
@@ -726,10 +730,12 @@ export const ProductGrid: React.FC = () => {
               <img
                 src="/uploads/ref-promo-3-clean.jpg"
                 alt="Premium Smart Mug Warm Morning Light"
+                width={1376}
+                height={768}
                 loading="lazy"
                 decoding="async"
                 referrerPolicy="no-referrer"
-                className="absolute right-0 -top-[17%] h-[122%] w-auto max-w-none pointer-events-none transition-transform duration-500 group-hover:scale-[1.03]"
+                className="absolute right-0 -top-[17%] h-[122%] w-auto max-w-none aspect-[1376/768] object-cover pointer-events-none transition-transform duration-500 group-hover:scale-[1.03]"
                 style={{
                   maskImage: 'linear-gradient(to right, transparent 0%, black 30%, black 100%)',
                   WebkitMaskImage: 'linear-gradient(to right, transparent 0%, black 30%, black 100%)',

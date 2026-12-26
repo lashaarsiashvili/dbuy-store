@@ -3650,7 +3650,7 @@ export const AdminDashboard: React.FC = () => {
 
   // 2. Authenticated Admin Dashboard
   return (
-    <div className="min-h-screen bg-slate-100/70 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-16 transition-colors">
+    <div className="min-h-dvh bg-slate-100/70 dark:bg-slate-950 text-slate-900 dark:text-slate-100 pb-16 transition-colors">
       {/* Top Admin Header */}
       <div className="bg-slate-900 text-white border-b border-slate-800 shadow-md sticky top-0 z-30">
         <div className="max-w-7xl mx-auto px-4 py-3.5 flex flex-wrap items-center justify-between gap-4">

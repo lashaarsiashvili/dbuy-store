@@ -40,35 +40,94 @@ export interface CartActivitySummary {
 const DAY_MS = 86_400_000;
 const TBILISI_OFFSET_MS = 4 * 60 * 60_000; // UTC+4 (Asia/Tbilisi)
 
-let cartEventsTableSchemaReady = false;
+const readyDbInstances = new WeakSet<object>();
 
-export async function ensureCartEventsTable(db: any): Promise<boolean> {
-  if (!db || typeof db.prepare !== 'function') return false;
-  if (cartEventsTableSchemaReady) return true;
+const CREATE_CART_EVENTS_TABLE_SQL =
+  "CREATE TABLE IF NOT EXISTS cart_events (id TEXT PRIMARY KEY, event_type TEXT NOT NULL CHECK (event_type IN ('add_to_cart', 'remove_from_cart')), actor_type TEXT NOT NULL CHECK (actor_type IN ('google', 'guest')), user_id TEXT NULL, user_email TEXT NULL, anon_id TEXT NOT NULL, country TEXT NULL, city TEXT NULL, device TEXT NULL, product_id TEXT NOT NULL, product_title TEXT NOT NULL, product_image TEXT NULL, quantity INTEGER DEFAULT 1, price_usd REAL NOT NULL, created_at TEXT NOT NULL)";
+
+const CART_EVENTS_INDEX_SQLS: ReadonlyArray<{ name: string; sql: string }> = [
+  {
+    name: 'idx_cart_events_created_at',
+    sql: 'CREATE INDEX IF NOT EXISTS idx_cart_events_created_at ON cart_events(created_at DESC)',
+  },
+  {
+    name: 'idx_cart_events_type_created',
+    sql: 'CREATE INDEX IF NOT EXISTS idx_cart_events_type_created ON cart_events(event_type, created_at DESC)',
+  },
+  {
+    name: 'idx_cart_events_actor_created',
+    sql: 'CREATE INDEX IF NOT EXISTS idx_cart_events_actor_created ON cart_events(actor_type, created_at DESC)',
+  },
+  {
+    name: 'idx_cart_events_product_id',
+    sql: 'CREATE INDEX IF NOT EXISTS idx_cart_events_product_id ON cart_events(product_id)',
+  },
+  {
+    name: 'idx_cart_events_country',
+    sql: 'CREATE INDEX IF NOT EXISTS idx_cart_events_country ON cart_events(country)',
+  },
+];
+
+const ADDITIVE_CART_EVENTS_COLUMNS: ReadonlyArray<readonly [string, string]> = [
+  ['country', 'TEXT NULL'],
+  ['city', 'TEXT NULL'],
+  ['device', 'TEXT NULL'],
+];
+
+/**
+ * Resolves the project's canonical Cloudflare D1 binding (`env.DB`, matching `wrangler.toml`).
+ */
+export function resolveCartEventsDb(env: any): any {
+  const db = env?.DB;
+  if (!db || typeof db.prepare !== 'function') {
+    return null;
+  }
+  return db;
+}
+
+/**
+ * Extracts the real underlying database error message (including nested `cause.message` when present).
+ */
+export function formatD1Error(err: unknown, fallback = 'Unknown database error'): string {
+  if (!err) return fallback;
+  if (typeof err === 'string') return err.trim() || fallback;
+  const anyErr = err as any;
+  const parts: string[] = [];
+  if (typeof anyErr?.message === 'string' && anyErr.message.trim()) {
+    parts.push(anyErr.message.trim());
+  }
+  const causeMsg = anyErr?.cause?.message;
+  if (typeof causeMsg === 'string' && causeMsg.trim() && !parts.includes(causeMsg.trim())) {
+    parts.push(`cause: ${causeMsg.trim()}`);
+  }
+  if (parts.length > 0) return parts.join(' | ');
+  const coerced = String(err);
+  return coerced && coerced !== '[object Object]' ? coerced : fallback;
+}
+
+/**
+ * Ensures `cart_events` table, additive geo/device columns, and indexes exist using individual
+ * Cloudflare D1 `.prepare(...).run()` calls (never multi-statement `db.exec()`).
+ * Throws the real underlying D1 error on failure instead of swallowing it.
+ */
+export async function ensureCartEventsTable(db: any): Promise<true> {
+  if (!db || typeof db.prepare !== 'function') {
+    throw new Error('Cloudflare D1 binding env.DB is missing or invalid');
+  }
+  if (readyDbInstances.has(db)) {
+    return true;
+  }
+
   try {
-    await db.exec(`
-      CREATE TABLE IF NOT EXISTS cart_events (
-        id TEXT PRIMARY KEY,
-        event_type TEXT NOT NULL CHECK (event_type IN ('add_to_cart', 'remove_from_cart')),
-        actor_type TEXT NOT NULL CHECK (actor_type IN ('google', 'guest')),
-        user_id TEXT NULL,
-        user_email TEXT NULL,
-        anon_id TEXT NOT NULL,
-        country TEXT NULL,
-        city TEXT NULL,
-        device TEXT NULL,
-        product_id TEXT NOT NULL,
-        product_title TEXT NOT NULL,
-        product_image TEXT NULL,
-        quantity INTEGER DEFAULT 1,
-        price_usd REAL NOT NULL,
-        created_at TEXT NOT NULL
-      );
-    `);
+    await db.prepare(CREATE_CART_EVENTS_TABLE_SQL).run();
+  } catch (err) {
+    throw new Error(`create cart_events table failed: ${formatD1Error(err)}`);
+  }
 
-    // Safe additive column migration for tables created under Migration 0012
-    const info = await db.prepare('PRAGMA table_info(cart_events)').all().catch(() => ({ results: [] }));
-    const existingCols = new Set<string>();
+  // Safe additive column migration for tables created under Migration 0012
+  let existingCols = new Set<string>();
+  try {
+    const info = await db.prepare('PRAGMA table_info(cart_events)').all();
     if (Array.isArray(info?.results)) {
       for (const row of info.results) {
         if (row && typeof row.name === 'string') {
@@ -76,33 +135,36 @@ export async function ensureCartEventsTable(db: any): Promise<boolean> {
         }
       }
     }
+  } catch (err) {
+    throw new Error(`PRAGMA table_info(cart_events) failed: ${formatD1Error(err)}`);
+  }
 
-    const additiveCols: Array<[string, string]> = [
-      ['country', 'TEXT NULL'],
-      ['city', 'TEXT NULL'],
-      ['device', 'TEXT NULL'],
-    ];
-    for (const [colName, colDef] of additiveCols) {
-      if (existingCols.size > 0 && !existingCols.has(colName)) {
-        await db.exec(`ALTER TABLE cart_events ADD COLUMN ${colName} ${colDef};`).catch(() => {});
+  for (const [colName, colDef] of ADDITIVE_CART_EVENTS_COLUMNS) {
+    if (existingCols.size > 0 && !existingCols.has(colName)) {
+      try {
+        await db.prepare(`ALTER TABLE cart_events ADD COLUMN ${colName} ${colDef}`).run();
+        existingCols.add(colName);
+      } catch (err) {
+        const msg = formatD1Error(err);
+        if (!/duplicate column name/i.test(msg)) {
+          throw new Error(`alter cart_events add column ${colName} failed: ${msg}`);
+        }
         existingCols.add(colName);
       }
     }
-
-    await db.exec(`
-      CREATE INDEX IF NOT EXISTS idx_cart_events_created_at ON cart_events(created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_cart_events_type_created ON cart_events(event_type, created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_cart_events_actor_created ON cart_events(actor_type, created_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_cart_events_product_id ON cart_events(product_id);
-      CREATE INDEX IF NOT EXISTS idx_cart_events_country ON cart_events(country);
-    `);
-
-    cartEventsTableSchemaReady = true;
-    return true;
-  } catch (err) {
-    console.warn('[cartEventsDb] ensureCartEventsTable warning:', err);
-    return false;
   }
+
+  // Run each index statement as its own separate prepare().run() call
+  for (const idx of CART_EVENTS_INDEX_SQLS) {
+    try {
+      await db.prepare(idx.sql).run();
+    } catch (err) {
+      throw new Error(`create index ${idx.name} failed: ${formatD1Error(err)}`);
+    }
+  }
+
+  readyDbInstances.add(db);
+  return true;
 }
 
 export function extractCookieValue(request: Request, cookieName: string): string {
@@ -378,16 +440,8 @@ export async function queryCartActivityFromD1(
   filter: CartActivityFilter,
   limit = 250
 ): Promise<{ summary: CartActivitySummary; events: CartEventRow[] }> {
-  const emptySummary: CartActivitySummary = {
-    totalAddEvents: 0,
-    uniquePeopleCount: 0,
-    googleUsersCount: 0,
-    guestUsersCount: 0,
-    removedCount: 0,
-  };
-
   if (!db || typeof db.prepare !== 'function') {
-    return { summary: emptySummary, events: [] };
+    throw new Error('Cloudflare D1 binding env.DB is missing or invalid');
   }
 
   await ensureCartEventsTable(db);
@@ -402,20 +456,22 @@ export async function queryCartActivityFromD1(
   }
   const rangeWhere = rangeClauses.length > 0 ? `WHERE ${rangeClauses.join(' AND ')}` : '';
 
-  const summaryRow: any = await db
-    .prepare(
-      `SELECT
-         COUNT(CASE WHEN event_type = 'add_to_cart' THEN 1 END) AS total_add_events,
-         COUNT(DISTINCT COALESCE(NULLIF(TRIM(user_id), ''), NULLIF(TRIM(user_email), ''), anon_id)) AS unique_people_count,
-         COUNT(DISTINCT CASE WHEN actor_type = 'google' THEN COALESCE(NULLIF(TRIM(user_id), ''), NULLIF(TRIM(user_email), '')) END) AS google_users_count,
-         COUNT(DISTINCT CASE WHEN actor_type = 'guest' THEN anon_id END) AS guest_users_count,
-         COUNT(CASE WHEN event_type = 'remove_from_cart' THEN 1 END) AS removed_count
-       FROM cart_events
-       ${rangeWhere}`
-    )
-    .bind(...rangeBinds)
-    .first()
-    .catch(() => null);
+  const summaryStmt = db.prepare(
+    `SELECT
+       COUNT(CASE WHEN event_type = 'add_to_cart' THEN 1 END) AS total_add_events,
+       COUNT(DISTINCT COALESCE(NULLIF(TRIM(user_id), ''), NULLIF(TRIM(user_email), ''), anon_id)) AS unique_people_count,
+       COUNT(DISTINCT CASE WHEN actor_type = 'google' THEN COALESCE(NULLIF(TRIM(user_id), ''), NULLIF(TRIM(user_email), '')) END) AS google_users_count,
+       COUNT(DISTINCT CASE WHEN actor_type = 'guest' THEN anon_id END) AS guest_users_count,
+       COUNT(CASE WHEN event_type = 'remove_from_cart' THEN 1 END) AS removed_count
+     FROM cart_events
+     ${rangeWhere}`
+  );
+  let summaryRow: any = null;
+  try {
+    summaryRow = rangeBinds.length > 0 ? await summaryStmt.bind(...rangeBinds).first() : await summaryStmt.first();
+  } catch (err) {
+    throw new Error(`cart_events summary query failed: ${formatD1Error(err)}`);
+  }
 
   const summary: CartActivitySummary = {
     totalAddEvents: Number(summaryRow?.total_add_events) || 0,
@@ -436,19 +492,23 @@ export async function queryCartActivityFromD1(
   }
   const eventWhere = eventClauses.length > 0 ? `WHERE ${eventClauses.join(' AND ')}` : '';
 
-  const listRes = await db
-    .prepare(
-      `SELECT id, event_type, actor_type, user_id, user_email, anon_id,
-              country, city, device,
-              product_id, product_title, product_image, quantity, price_usd, created_at
-       FROM cart_events
-       ${eventWhere}
-       ORDER BY created_at DESC
-       LIMIT ?`
-    )
-    .bind(...eventBinds, safeLimit)
-    .all()
-    .catch(() => ({ results: [] }));
+  let listRes: any;
+  try {
+    listRes = await db
+      .prepare(
+        `SELECT id, event_type, actor_type, user_id, user_email, anon_id,
+                country, city, device,
+                product_id, product_title, product_image, quantity, price_usd, created_at
+         FROM cart_events
+         ${eventWhere}
+         ORDER BY created_at DESC
+         LIMIT ?`
+      )
+      .bind(...eventBinds, safeLimit)
+      .all();
+  } catch (err) {
+    throw new Error(`cart_events list query failed: ${formatD1Error(err)}`);
+  }
 
   const rawRows: CartEventRow[] = Array.isArray(listRes?.results)
     ? listRes.results.map((r: any) => ({

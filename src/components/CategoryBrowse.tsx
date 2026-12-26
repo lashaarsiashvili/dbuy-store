@@ -177,9 +177,12 @@ export const CategoryBrowse: React.FC = () => {
                     <img
                       src={item.iconSrc}
                       alt={displayLabel}
+                      width={256}
+                      height={256}
                       loading="eager"
+                      decoding="async"
                       draggable={false}
-                      className="w-full h-full object-cover rounded-full select-none pointer-events-none"
+                      className="w-full h-full aspect-square object-cover rounded-full select-none pointer-events-none shrink-0"
                     />
                   </div>
                 </div>
@@ -195,10 +198,13 @@ export const CategoryBrowse: React.FC = () => {
                   {displayLabel}
                 </span>
 
-                {/* Active indicator bar matching design */}
-                {isActive && (
-                  <div className="w-5 h-[2.5px] bg-[#0F172A] dark:bg-blue-400 rounded-full mt-1.5 shrink-0" />
-                )}
+                {/* Active indicator bar (always occupies space so row height never jumps) */}
+                <div
+                  aria-hidden="true"
+                  className={`w-5 h-[2.5px] bg-[#0F172A] dark:bg-blue-400 rounded-full mt-1.5 shrink-0 ${
+                    isActive ? 'opacity-100' : 'opacity-0'
+                  }`}
+                />
               </button>
             );
           })}

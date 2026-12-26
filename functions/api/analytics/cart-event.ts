@@ -8,6 +8,8 @@ import {
   detectRequestGeoAndDevice,
   ensureCartEventsTable,
   extractCookieValue,
+  formatD1Error,
+  resolveCartEventsDb,
   resolveCartSessionActor,
   sanitizeAnonId,
   sanitizeCartImageUrl,
@@ -91,16 +93,16 @@ export const onRequestPost = async (context: { request: Request; env: any }) => 
     return json({ ok: false, success: false, error: 'anon_id is required' }, 400);
   }
 
-  const db = env?.DB;
-  if (!db || typeof db.prepare !== 'function') {
-    return json({ ok: false, success: false, error: 'Database unavailable' }, 500);
+  const db = resolveCartEventsDb(env);
+  if (!db) {
+    return json(
+      { ok: false, success: false, error: 'Database unavailable: Cloudflare D1 binding env.DB is missing or invalid' },
+      500
+    );
   }
 
   try {
-    const schemaOk = await ensureCartEventsTable(db);
-    if (!schemaOk) {
-      return json({ ok: false, success: false, error: 'Failed to initialize cart_events table' }, 500);
-    }
+    await ensureCartEventsTable(db);
 
     // Automatically detect country, city, and device server-side from Cloudflare headers / UA
     const { country, city, device } = detectRequestGeoAndDevice(request);
@@ -160,7 +162,7 @@ export const onRequestPost = async (context: { request: Request; env: any }) => 
       200
     );
   } catch (err: any) {
-    const message = err?.message || 'Failed to record cart event';
+    const message = formatD1Error(err, 'Failed to record cart event');
     console.error('[POST /api/analytics/cart-event] D1 error:', message);
     return json({ ok: false, success: false, error: message }, 500);
   }

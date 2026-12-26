@@ -9,7 +9,9 @@ import React from 'react';
 export const VisaBadgeIcon: React.FC<{ className?: string }> = ({ className = 'w-[36px] h-auto max-h-[14px]' }) => (
   <svg
     viewBox="0 0 1000 324.68"
-    className={className}
+    width="36"
+    height="12"
+    className={`${className} shrink-0`}
     fill="#1434CB"
     xmlns="http://www.w3.org/2000/svg"
     aria-label="Visa"
@@ -23,7 +25,9 @@ export const VisaBadgeIcon: React.FC<{ className?: string }> = ({ className = 'w
 export const MastercardBadgeIcon: React.FC<{ className?: string }> = ({ className = 'w-[26px] h-auto max-h-[17px]' }) => (
   <svg
     viewBox="0 0 999.2 618"
-    className={className}
+    width="26"
+    height="16"
+    className={`${className} shrink-0`}
     xmlns="http://www.w3.org/2000/svg"
     aria-label="Mastercard"
     role="img"
@@ -44,7 +48,9 @@ export const MastercardBadgeIcon: React.FC<{ className?: string }> = ({ classNam
 export const PayPalBadgeIcon: React.FC<{ className?: string }> = ({ className = 'w-[38px] h-auto max-h-[13px]' }) => (
   <svg
     viewBox="0 0 124 33"
-    className={className}
+    width="38"
+    height="10"
+    className={`${className} shrink-0`}
     xmlns="http://www.w3.org/2000/svg"
     aria-label="PayPal"
     role="img"
@@ -97,7 +103,9 @@ export const PayPalBadgeIcon: React.FC<{ className?: string }> = ({ className = 
 export const ApplePayBadgeIcon: React.FC<{ className?: string }> = ({ className = 'w-[32px] h-auto max-h-[14px]' }) => (
   <svg
     viewBox="0 0 512 210.2"
-    className={className}
+    width="32"
+    height="13"
+    className={`${className} shrink-0`}
     fill="#000000"
     xmlns="http://www.w3.org/2000/svg"
     aria-label="Apple Pay"
@@ -111,7 +119,9 @@ export const ApplePayBadgeIcon: React.FC<{ className?: string }> = ({ className 
 export const GooglePayBadgeIcon: React.FC<{ className?: string }> = ({ className = 'w-[34px] h-auto max-h-[14px]' }) => (
   <svg
     viewBox="52 26 322 122"
-    className={className}
+    width="34"
+    height="13"
+    className={`${className} shrink-0`}
     fill="none"
     xmlns="http://www.w3.org/2000/svg"
     aria-label="Google Pay"

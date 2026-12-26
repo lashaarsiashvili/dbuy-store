@@ -64,43 +64,6 @@ export const Header: React.FC = () => {
   const [isChangePasswordOpen, setIsChangePasswordOpen] = useState(false);
   const [isMobileSearchExpanded, setIsMobileSearchExpanded] = useState(false);
 
-  // Smart screen-width adaptive tier strictly for mobile (< 768px) top bar
-  const topBarContainerRef = useRef<HTMLDivElement>(null);
-  const [mobileWidth, setMobileWidth] = useState<number>(() =>
-    typeof window !== 'undefined' ? window.innerWidth : 1024
-  );
-
-  useEffect(() => {
-    const updateWidth = () => {
-      const measured = topBarContainerRef.current?.clientWidth || window.innerWidth;
-      setMobileWidth(measured);
-    };
-    updateWidth();
-
-    let observer: ResizeObserver | null = null;
-    if (typeof ResizeObserver !== 'undefined' && topBarContainerRef.current) {
-      observer = new ResizeObserver((entries) => {
-        for (const entry of entries) {
-          if (entry.contentRect?.width) {
-            setMobileWidth(entry.contentRect.width);
-          }
-        }
-      });
-      observer.observe(topBarContainerRef.current);
-    }
-    window.addEventListener('resize', updateWidth);
-    return () => {
-      observer?.disconnect();
-      window.removeEventListener('resize', updateWidth);
-    };
-  }, []);
-
-  // Adaptive breakpoints strictly for mobile viewports (< 768px)
-  const isUltraNarrow = mobileWidth < 345;     // e.g. 320px - 344px
-  const isCompactControls = mobileWidth < 420; // e.g. 345px - 419px (standard 360px/375px/390px/414px phones)
-  const isCompactPhone = mobileWidth < 480;    // hide subtitle below 480px
-  const isWidePhone = mobileWidth >= 560 && mobileWidth < 768;
-
   const dropdownRef = useRef<HTMLDivElement>(null);
   const langDropdownRef = useRef<HTMLDivElement>(null);
   const geoDropdownRef = useRef<HTMLDivElement>(null);
@@ -217,16 +180,13 @@ export const Header: React.FC = () => {
 
   return (
     <header
-      className="glacier-header sticky top-0 z-40 w-full bg-white dark:bg-slate-900 transition-colors"
+      className="glacier-header sticky top-0 z-40 w-full min-h-[110px] md:min-h-[114px] lg:min-h-[130px] bg-white dark:bg-slate-900"
       style={{ boxShadow: '0 2px 20px rgba(0,0,0,0.04)' }}
     >
       {/* TOP ROW: Height 84px on desktop, compact adaptive on mobile (< md) */}
       <div className="w-full border-b border-slate-100 dark:border-slate-800/80">
         <div
-          ref={topBarContainerRef}
-          className={`max-w-[1320px] h-[64px] md:h-[68px] lg:h-[84px] mx-auto flex items-center justify-between ${
-            isUltraNarrow ? 'px-2 gap-1.5' : isCompactControls ? 'px-2.5 gap-1.5' : 'px-3 lg:px-6 gap-2 md:gap-3 lg:gap-4'
-          }`}
+          className="max-w-[1320px] h-[64px] min-h-[64px] md:h-[68px] md:min-h-[68px] lg:h-[84px] lg:min-h-[84px] mx-auto flex items-center justify-between px-2 min-[345px]:px-2.5 min-[420px]:px-3 lg:px-6 gap-1.5 min-[420px]:gap-2 md:gap-3 lg:gap-4"
         >
           {isMobileSearchExpanded ? (
             <form onSubmit={handleSearchSubmit} className="flex items-center w-full gap-2">
@@ -260,20 +220,16 @@ export const Header: React.FC = () => {
             </form>
           ) : (
             <>
-              {/* LEFT: DBuy Logo — Adapts scale smoothly on mobile, 100% preserved on tablet/desktop */}
+              {/* LEFT: DBuy Logo — Pure CSS responsive sizing on first paint (zero JS jump) */}
               <a
                 href="#home"
                 onClick={handleLogoClick}
-                className={`flex items-center shrink min-w-0 md:shrink-0 cursor-pointer group focus:outline-none ${
-                  isCompactControls ? 'gap-1.5' : 'gap-2 sm:gap-3'
-                }`}
+                className="flex items-center shrink-0 min-w-0 cursor-pointer group focus:outline-none gap-1.5 min-[420px]:gap-2 sm:gap-3"
               >
                 <div
-                  className={`relative flex items-center justify-center shrink-0 transition-all ${
-                    isCompactControls ? 'w-8 h-8 md:w-10 md:h-10 lg:w-11 lg:h-11' : isCompactPhone ? 'w-9 h-9 md:w-10 md:h-10 lg:w-11 lg:h-11' : 'w-10 h-10 md:w-10 md:h-10 lg:w-11 lg:h-11'
-                  }`}
+                  className="relative flex items-center justify-center shrink-0 w-8 h-8 min-[420px]:w-9 min-[420px]:h-9 min-[480px]:w-10 min-[480px]:h-10 lg:w-11 lg:h-11 aspect-square"
                 >
-                  <svg viewBox="0 0 48 48" fill="none" className="w-full h-full">
+                  <svg viewBox="0 0 48 48" width="44" height="44" fill="none" className="w-full h-full shrink-0" aria-hidden="true">
                     <defs>
                       {/* Front Face Gradient: Bright Cyan-Blue at bottom-left to Azure Blue at top-right */}
                       <linearGradient id="dbuyFrontGrad" x1="6" y1="42" x2="30" y2="12" gradientUnits="userSpaceOnUse">
@@ -337,22 +293,14 @@ export const Header: React.FC = () => {
                     />
                   </svg>
                 </div>
-                <div className="flex flex-col justify-center min-w-0">
+                <div className="flex flex-col justify-center min-w-0 shrink-0">
                   <span
-                    className={`font-extrabold tracking-[-0.02em] text-[#0A1122] dark:text-white leading-[0.95] ${
-                      isCompactControls
-                        ? 'text-[18px] md:text-[23px] lg:text-[25px]'
-                        : isCompactPhone
-                        ? 'text-[20px] md:text-[23px] lg:text-[25px]'
-                        : 'text-[22px] md:text-[23px] lg:text-[25px]'
-                    }`}
+                    className="font-extrabold tracking-[-0.02em] text-[#0A1122] dark:text-white leading-[0.95] text-[18px] min-[420px]:text-[20px] min-[480px]:text-[22px] md:text-[23px] lg:text-[25px] whitespace-nowrap"
                   >
                     DBuy
                   </span>
                   <span
-                    className={`text-[10.5px] md:text-[11px] font-medium text-[#475569] dark:text-slate-400 tracking-[-0.01em] leading-none mt-[5px] md:mt-[6px] whitespace-nowrap ${
-                      isCompactPhone ? 'hidden md:block' : 'block'
-                    }`}
+                    className="hidden min-[480px]:block text-[10.5px] md:text-[11px] font-medium text-[#475569] dark:text-slate-400 tracking-[-0.01em] leading-none mt-[5px] md:mt-[6px] whitespace-nowrap"
                   >
                     Tech for a Better You
                   </span>
@@ -399,24 +347,16 @@ export const Header: React.FC = () => {
 
               {/* RIGHT: Utility & Account Icons */}
               <div
-                className={`flex items-center shrink-0 ${
-                  isCompactControls
-                    ? 'gap-1'
-                    : isCompactPhone
-                    ? 'gap-1.5 md:gap-2 lg:gap-3.5 xl:gap-5'
-                    : 'gap-2 md:gap-2 lg:gap-3.5 xl:gap-5'
-                }`}
+                className="flex items-center shrink-0 gap-1 min-[420px]:gap-1.5 min-[480px]:gap-2 lg:gap-3.5 xl:gap-5"
               >
                 {/* Mobile Search Trigger */}
                 <button
                   type="button"
                   onClick={() => setIsMobileSearchExpanded(true)}
-                  className={`md:hidden flex items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer ${
-                    isCompactControls ? 'w-8 h-8' : 'w-9 h-9'
-                  }`}
+                  className="md:hidden flex items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer shrink-0 w-8 h-8 min-[420px]:w-9 min-[420px]:h-9"
                   aria-label="Search"
                 >
-                  <Search className="w-4 h-4" />
+                  <Search className="w-4 h-4 shrink-0" />
                 </button>
 
                 {/* Delivery Destination Selector — Compact flag/code on narrow screens, full pill on wider/tablet/desktop */}
@@ -426,29 +366,18 @@ export const Header: React.FC = () => {
                     onClick={() => setGeoDropdownOpen((prev) => !prev)}
                     title={t('delivery.changeDestination')}
                     aria-label={t('delivery.changeDestination')}
-                    className={`flex items-center rounded-xl bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 text-[12px] font-medium text-[#334155] dark:text-slate-200 transition-colors cursor-pointer ${
-                      isCompactControls
-                        ? 'h-8 px-1.5 gap-1 md:h-auto md:px-2 lg:px-2.5 md:py-1.5 md:gap-1 lg:gap-1.5'
-                        : isCompactPhone
-                        ? 'h-9 px-2 gap-1 md:h-auto md:px-2 lg:px-2.5 md:py-1.5 md:gap-1 lg:gap-1.5'
-                        : 'px-2.5 md:px-2 lg:px-2.5 py-1.5 gap-1.5 md:gap-1 lg:gap-1.5'
-                    }`}
+                    className="flex items-center rounded-xl bg-slate-50 dark:bg-slate-800/80 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200/80 dark:border-slate-700/80 text-[12px] font-medium text-[#334155] dark:text-slate-200 transition-colors cursor-pointer shrink-0 h-8 px-1.5 gap-1 min-[420px]:h-9 min-[420px]:px-2 min-[480px]:px-2.5 min-[480px]:gap-1.5 md:h-auto md:px-2 md:py-1.5 md:gap-1 lg:px-2.5 lg:gap-1.5"
                   >
                     <MapPin className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0 hidden lg:inline" />
-                    <span className="text-sm leading-none">{visitorCountryFlag}</span>
-                    <span className="hidden xl:inline text-[#64748B] dark:text-slate-400">
+                    <span className="text-sm leading-none shrink-0">{visitorCountryFlag}</span>
+                    <span className="hidden xl:inline text-[#64748B] dark:text-slate-400 whitespace-nowrap">
                       {t('delivery.deliveringTo')}
                     </span>
                     <span
-                      className={`font-semibold text-[#0F172A] dark:text-white truncate ${
-                        isCompactControls
-                          ? 'hidden md:inline md:max-w-[68px] lg:max-w-[96px] xl:max-w-[120px]'
-                          : isCompactPhone
-                          ? 'text-[11px] uppercase md:text-[12px] md:normal-case md:max-w-[68px] lg:max-w-[96px] xl:max-w-[120px]'
-                          : 'max-w-[76px] md:max-w-[68px] lg:max-w-[96px] xl:max-w-[120px]'
-                      }`}
+                      className="font-semibold text-[#0F172A] dark:text-white truncate hidden min-[420px]:inline min-[420px]:text-[11px] min-[420px]:uppercase min-[480px]:text-[12px] min-[480px]:normal-case min-[480px]:max-w-[76px] md:max-w-[68px] lg:max-w-[96px] xl:max-w-[120px]"
                     >
-                      {isCompactPhone ? visitorCountryCode : localizedVisitorCountry}
+                      <span className="min-[480px]:hidden">{visitorCountryCode}</span>
+                      <span className="hidden min-[480px]:inline">{localizedVisitorCountry}</span>
                     </span>
                     <ChevronDown className="w-3 h-3 text-slate-400 shrink-0" />
                   </button>
@@ -506,24 +435,18 @@ export const Header: React.FC = () => {
                 </div>
 
                 {/* Language Selector (Compact icon on phones, full Globe + LANG on wider/desktop) */}
-                <div className={`relative shrink-0 ${isUltraNarrow ? 'hidden md:block' : 'block'}`} ref={langDropdownRef}>
+                <div className="relative shrink-0 hidden min-[345px]:block" ref={langDropdownRef}>
                   <button
                     type="button"
                     onClick={() => setLangDropdownOpen(!langDropdownOpen)}
                     aria-label="Language and Theme"
-                    className={`flex items-center text-[13px] font-medium text-[#334155] dark:text-slate-200 hover:text-[#0F172A] dark:hover:text-white transition-colors cursor-pointer ${
-                      isCompactControls
-                        ? 'justify-center w-8 h-8 rounded-full max-md:bg-slate-100 max-md:dark:bg-slate-800 md:w-auto md:h-auto md:bg-transparent md:dark:bg-transparent md:border-0 md:rounded-full md:gap-1.5 md:px-1.5 md:py-1.5 md:hover:bg-slate-900/5 md:dark:hover:bg-white/5'
-                        : isCompactPhone
-                        ? 'justify-center w-9 h-9 rounded-full max-md:bg-slate-100 max-md:dark:bg-slate-800 md:w-auto md:h-auto md:bg-transparent md:dark:bg-transparent md:border-0 md:rounded-full md:gap-1.5 md:px-1.5 md:py-1.5 md:hover:bg-slate-900/5 md:dark:hover:bg-white/5'
-                        : 'gap-1.5 py-1.5 md:px-1.5 md:rounded-full md:bg-transparent md:dark:bg-transparent md:border-0 md:hover:bg-slate-900/5 md:dark:hover:bg-white/5'
-                    }`}
+                    className="flex items-center justify-center w-8 h-8 min-[420px]:w-9 min-[420px]:h-9 min-[480px]:w-auto min-[480px]:h-auto min-[480px]:gap-1.5 min-[480px]:py-1.5 rounded-full max-md:bg-slate-100 max-md:dark:bg-slate-800 md:w-auto md:h-auto md:bg-transparent md:dark:bg-transparent md:border-0 md:rounded-full md:gap-1.5 md:px-1.5 md:py-1.5 md:hover:bg-slate-900/5 md:dark:hover:bg-white/5 text-[13px] font-medium text-[#334155] dark:text-slate-200 hover:text-[#0F172A] dark:hover:text-white transition-colors cursor-pointer shrink-0"
                   >
-                    <Globe className="w-4 h-4 text-[#475569] dark:text-slate-300" />
-                    <span className={`${isCompactPhone ? 'hidden md:inline' : 'inline'} uppercase font-semibold`}>
+                    <Globe className="w-4 h-4 text-[#475569] dark:text-slate-300 shrink-0" />
+                    <span className="hidden min-[480px]:inline uppercase font-semibold whitespace-nowrap">
                       {language}
                     </span>
-                    <ChevronDown className={`${isCompactPhone ? 'hidden md:inline' : 'inline'} w-3.5 h-3.5 text-slate-400`} />
+                    <ChevronDown className="hidden min-[480px]:inline w-3.5 h-3.5 text-slate-400 shrink-0" />
                   </button>
 
                   {langDropdownOpen && (
@@ -605,14 +528,12 @@ export const Header: React.FC = () => {
                       setIsWishlistOpen(true);
                     }
                   }}
-                  className={`relative flex items-center justify-center rounded-full max-md:bg-slate-100 max-md:dark:bg-slate-800 md:w-auto md:h-auto md:bg-transparent md:dark:bg-transparent md:border-0 md:p-1.5 md:hover:bg-slate-900/5 md:dark:hover:bg-white/5 text-[#1E293B] dark:text-slate-200 hover:text-blue-600 dark:hover:text-white transition-colors cursor-pointer shrink-0 ${
-                    isCompactControls ? 'w-8 h-8' : 'w-9 h-9'
-                  }`}
+                  className="relative flex items-center justify-center rounded-full max-md:bg-slate-100 max-md:dark:bg-slate-800 md:w-auto md:h-auto md:bg-transparent md:dark:bg-transparent md:border-0 md:p-1.5 md:hover:bg-slate-900/5 md:dark:hover:bg-white/5 text-[#1E293B] dark:text-slate-200 hover:text-blue-600 dark:hover:text-white transition-colors cursor-pointer shrink-0 w-8 h-8 min-[420px]:w-9 min-[420px]:h-9"
                   aria-label="Wishlist"
                   title={t('wishlist.title') || 'Wishlist'}
                 >
                   <Heart
-                    className={`w-[18px] h-[18px] md:w-[21px] md:h-[21px] ${
+                    className={`w-[18px] h-[18px] md:w-[21px] md:h-[21px] shrink-0 ${
                       wishlistCount > 0 ? 'fill-red-500 text-red-500' : 'stroke-[1.9]'
                     }`}
                   />
@@ -634,9 +555,7 @@ export const Header: React.FC = () => {
                         setIsAuthModalOpen(true);
                       }
                     }}
-                    className={`relative flex items-center justify-center rounded-full max-md:bg-slate-100 max-md:dark:bg-slate-800 md:w-auto md:h-auto md:bg-transparent md:dark:bg-transparent md:border-0 md:gap-2 md:px-2 md:py-1 md:hover:bg-slate-900/5 md:dark:hover:bg-white/5 text-left transition-colors cursor-pointer ${
-                      isWidePhone ? 'px-2.5 h-9 gap-1.5' : isCompactControls ? 'w-8 h-8' : 'w-9 h-9'
-                    }`}
+                    className="relative flex items-center justify-center rounded-full max-md:bg-slate-100 max-md:dark:bg-slate-800 md:w-auto md:h-auto md:bg-transparent md:dark:bg-transparent md:border-0 md:gap-2 md:px-2 md:py-1 md:hover:bg-slate-900/5 md:dark:hover:bg-white/5 text-left transition-colors cursor-pointer shrink-0 w-8 h-8 min-[420px]:w-9 min-[420px]:h-9 min-[560px]:w-auto min-[560px]:px-2.5 min-[560px]:gap-1.5"
                     aria-label={user.isLoggedIn ? user.name : 'Sign In / Account'}
                     title={user.isLoggedIn ? user.name : 'Sign In'}
                   >
@@ -644,11 +563,11 @@ export const Header: React.FC = () => {
                     {user.isLoggedIn && (
                       <span className="md:hidden absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900" />
                     )}
-                    <div className={`${isWidePhone ? 'flex' : 'hidden md:flex'} flex-col leading-tight`}>
-                      <span className="text-[11.5px] md:text-[12px] font-semibold text-[#0F172A] dark:text-white max-w-[78px] md:max-w-none truncate">
+                    <div className="hidden min-[560px]:flex flex-col leading-tight">
+                      <span className="text-[11.5px] md:text-[12px] font-semibold text-[#0F172A] dark:text-white max-w-[78px] md:max-w-none truncate whitespace-nowrap">
                         {user.isLoggedIn ? user.name : 'Sign In'}
                       </span>
-                      <span className="hidden md:block text-[11px] text-[#64748B] dark:text-slate-400">
+                      <span className="hidden md:block text-[11px] text-[#64748B] dark:text-slate-400 whitespace-nowrap">
                         Account
                       </span>
                     </div>
@@ -729,13 +648,11 @@ export const Header: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => setIsCartOpen(true)}
-                  className={`relative flex items-center justify-center rounded-full max-md:bg-slate-100 max-md:dark:bg-slate-800 md:w-auto md:h-auto md:bg-transparent md:dark:bg-transparent md:border-0 md:p-1.5 md:hover:bg-slate-900/5 md:dark:hover:bg-white/5 text-[#1E293B] dark:text-slate-200 hover:text-blue-600 dark:hover:text-white transition-colors cursor-pointer shrink-0 ${
-                    isCompactControls ? 'w-8 h-8' : 'w-9 h-9'
-                  }`}
+                  className="relative flex items-center justify-center rounded-full max-md:bg-slate-100 max-md:dark:bg-slate-800 md:w-auto md:h-auto md:bg-transparent md:dark:bg-transparent md:border-0 md:p-1.5 md:hover:bg-slate-900/5 md:dark:hover:bg-white/5 text-[#1E293B] dark:text-slate-200 hover:text-blue-600 dark:hover:text-white transition-colors cursor-pointer shrink-0 w-8 h-8 min-[420px]:w-9 min-[420px]:h-9"
                   aria-label="Open Cart"
                   title="Cart"
                 >
-                  <ShoppingCart className="w-[18px] h-[18px] md:w-[22px] md:h-[22px] stroke-[1.9]" />
+                  <ShoppingCart className="w-[18px] h-[18px] md:w-[22px] md:h-[22px] stroke-[1.9] shrink-0" />
                   <span className="absolute -top-1 -right-1 md:-right-1.5 min-w-[17px] h-[17px] md:min-w-[18px] md:h-[18px] px-1 rounded-full bg-[#2563EB] text-white text-[9.5px] md:text-[10px] font-bold flex items-center justify-center shadow-xs tabular-nums">
                     {cartTotalCount}
                   </span>

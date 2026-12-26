@@ -700,10 +700,13 @@ export const ProductDetailPage: React.FC = () => {
                   <CachedImage
                     src={currentMediaItem.url}
                     alt={displayTitle}
+                    width={800}
+                    height={800}
                     referrerPolicy="no-referrer"
                     loading="eager"
+                    decoding="sync"
                     fetchPriority="high"
-                    className="product-card-img w-full h-full object-contain p-4 sm:p-6 select-none pointer-events-none opacity-100 dark:opacity-100 brightness-100 dark:brightness-100 mix-blend-normal dark:mix-blend-normal"
+                    className="product-card-img w-full h-full aspect-square object-contain p-4 sm:p-6 select-none pointer-events-none opacity-100 dark:opacity-100 brightness-100 dark:brightness-100 mix-blend-normal dark:mix-blend-normal"
                   />
                 </div>
               )
@@ -842,7 +845,9 @@ export const ProductDetailPage: React.FC = () => {
                       <CachedImage
                         src={item.thumbUrl || cleanMainImg}
                         alt={`${displayTitle} - video thumbnail`}
-                        className="w-full h-full object-cover opacity-60"
+                        width={160}
+                        height={160}
+                        className="w-full h-full aspect-square object-cover opacity-60"
                       />
                       <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
                         <div className="p-2 rounded-full bg-red-600 text-white shadow-lg transform group-hover:scale-110 transition-transform">
@@ -857,8 +862,10 @@ export const ProductDetailPage: React.FC = () => {
                     <CachedImage
                       src={item.url}
                       alt={`${displayTitle} - photo ${idx + 1}`}
+                      width={160}
+                      height={160}
                       referrerPolicy="no-referrer"
-                      className="w-full h-full object-contain p-1"
+                      className="w-full h-full aspect-square object-contain p-1"
                     />
                   )}
                 </button>

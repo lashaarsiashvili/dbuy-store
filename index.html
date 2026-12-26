@@ -283,11 +283,117 @@
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <!-- Preload primary above-the-fold hero image for faster mobile LCP & zero jump -->
+    <link rel="preload" as="image" href="/uploads/ref-hero-everyday.jpg" fetchpriority="high" />
+    <!-- Preload primary web fonts stylesheet (display=swap) -->
+    <link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Inter:wght@300;400;500;600;700;800;900&family=Noto+Sans+Georgian:wght@300;400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" />
+    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Inter:wght@300;400;500;600;700;800;900&family=Noto+Sans+Georgian:wght@300;400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <!-- Pre-paint theme initializer to eliminate dark/glacier flash (FOUC) on refresh -->
+    <script>
+      (function() {
+        try {
+          var root = document.documentElement;
+          var savedDark = localStorage.getItem('dbuy_is_dark_mode');
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = savedDark !== null ? savedDark === 'true' : prefersDark;
+          if (isDark) {
+            root.classList.add('dark');
+            root.style.colorScheme = 'normal';
+          } else {
+            root.classList.remove('dark');
+            root.style.colorScheme = 'light';
+          }
+          var savedThemeRaw = localStorage.getItem('dbuy_theme');
+          var frostEnabled = true;
+          if (savedThemeRaw) {
+            var parsed = JSON.parse(savedThemeRaw);
+            if (parsed && parsed.frostThemeEnabled === false) frostEnabled = false;
+          }
+          if (frostEnabled) {
+            root.classList.add('theme-glacier');
+          }
+        } catch (e) {}
+      })();
+    </script>
+    <!-- Critical blocking layout & font-metric fallback CSS (prevents mobile CLS / FOUC before JS/CSS bundle loads) -->
+    <style>
+      @font-face {
+        font-family: 'Inter Fallback';
+        src: local('Arial'), local('Helvetica Neue'), local('Roboto'), local('Helvetica');
+        size-adjust: 107%;
+        ascent-override: 90.2%;
+        descent-override: 22.48%;
+        line-gap-override: 0%;
+      }
+      @font-face {
+        font-family: 'Plus Jakarta Sans Fallback';
+        src: local('Arial'), local('Helvetica Neue'), local('Roboto'), local('Helvetica');
+        size-adjust: 104%;
+        ascent-override: 92%;
+        descent-override: 24%;
+        line-gap-override: 0%;
+      }
+      *, *::before, *::after { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        max-width: 100%;
+        overflow-x: hidden;
+        overflow-x: clip;
+        background-color: #F7F8FA;
+        color: #0f172a;
+        -webkit-text-size-adjust: 100%;
+        font-family: 'Inter', 'Inter Fallback', 'Plus Jakarta Sans', 'Plus Jakarta Sans Fallback', 'Noto Sans Georgian', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      }
+      html.dark, html.dark body {
+        background-color: #020617;
+        color: #f8fafc;
+      }
+      body {
+        min-height: 100dvh;
+        top: 0px !important;
+      }
+      #root {
+        min-height: 100dvh;
+        width: 100%;
+        max-width: 100%;
+        display: flex;
+        flex-direction: column;
+        overflow-x: hidden;
+        overflow-x: clip;
+      }
+      .goog-te-banner-frame,
+      .goog-te-banner-frame.skiptranslate,
+      .skiptranslate,
+      #google_translate_element {
+        display: none !important;
+        visibility: hidden !important;
+        height: 0 !important;
+        overflow: hidden !important;
+      }
+      .glacier-header {
+        min-height: 110px;
+      }
+      @media (min-width: 768px) {
+        .glacier-header { min-height: 114px; }
+      }
+      @media (min-width: 1024px) {
+        .glacier-header { min-height: 130px; }
+      }
+      .hero-scaler-outer {
+        width: 100%;
+        aspect-ratio: 1280 / 340;
+        max-height: 340px;
+        overflow: hidden;
+        position: relative;
+        background-color: #020611;
+      }
+    </style>
     <!-- Apple Pay JS SDK -->
     <script src="https://applepay.cdn-apple.com/jsapi/1.latest/apple-pay-sdk.js" async></script>
     <!-- Official PayPal JavaScript SDK (Live Mode) -->
     <script src="https://www.paypal.com/sdk/js?client-id=BAA8MiLS64FD2RN3VjViRR43H3eppqJislMbK5xa0E-u-qiZf-eVRr3FZYQjSsRysNGRj-usScKAwtYPg8&components=buttons,googlepay,applepay&currency=USD&intent=capture" async></script>
-    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700;800&family=Inter:wght@300;400;500;600;700;800;900&family=Noto+Sans+Georgian:wght@300;400;500;600;700;800;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
     <!-- Google Pay API (Loaded in Development/Test environment or when ?gpay=1 / ?test=1 / ?review=1 is specified) -->
     <script>
       (function() {
@@ -334,12 +440,10 @@
     <meta name="Impact-Site-Verification" content="41a39fad-b42a-4494-9fd7-da906394874d" />
   </head>
   <body class="bg-slate-50 text-slate-900 antialiased selection:bg-blue-500 selection:text-white">
-    <style>
-      .goog-te-banner-frame { display: none !important; }
-      body { top: 0px !important; }
-    </style>
-    <!-- Google Translate Official Widget Element -->
-    <div id="google_translate_element" style="position: fixed; top: 20px; right: 20px; z-index: 9999;"></div>
+    <!-- Hidden Google Translate Official Widget Element -->
+    <div id="google_translate_element" style="display: none;"></div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
     <script type="text/javascript">
       function googleTranslateElementInit() {
         if (window.google && window.google.translate) {
@@ -351,10 +455,7 @@
         }
       }
     </script>
-    <script type="text/javascript" src="//translate.google.com/translate_a/element.js?cb=googleTranslateElementInit"></script>
-
-    <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <script type="text/javascript" src="//translate.google.com/translate_a/element.js?cb=googleTranslateElementInit" async defer></script>
   </body>
 </html>
 

@@ -56,7 +56,7 @@ export const LegalPageLayout: React.FC<LegalPageLayoutProps> = ({
   ];
 
   return (
-    <div className="min-h-screen bg-[#F7F8FA] dark:bg-slate-950 pb-16">
+    <div className="min-h-dvh bg-[#F7F8FA] dark:bg-slate-950 pb-16">
       {/* DBuy Dark Navy, Cyan & Orange Legal Hero Header */}
       <div
         className="relative overflow-hidden border-b border-slate-800/80 text-white"
