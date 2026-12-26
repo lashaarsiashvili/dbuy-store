@@ -20,7 +20,7 @@ export const ProductsManager = {
 
       const response = await fetch(`${API_URL}${queryString}`, { 
         credentials: 'omit',
-        cache: bypassCache ? 'no-store' : 'default'
+        cache: 'no-store'
       });
       if (response.ok) {
         const data: any = await response.json();
@@ -53,9 +53,10 @@ export const ProductsManager = {
 
     // 2. Fallback: query /api/store/products
     try {
-      const storeRes = await fetch(`${API_BASE}/api/store/products`, {
+      const bust = bypassCache ? `?_t=${Date.now()}` : '';
+      const storeRes = await fetch(`${API_BASE}/api/store/products${bust}`, {
         credentials: 'omit',
-        cache: 'default'
+        cache: 'no-store'
       });
       if (storeRes.ok) {
         const storeData: any = await storeRes.json();
@@ -72,9 +73,10 @@ export const ProductsManager = {
 
     // 3. Fallback: query /api/store/sync
     try {
-      const syncRes = await fetch(`${API_BASE}/api/store/sync`, {
+      const bust = bypassCache ? `?_t=${Date.now()}` : '';
+      const syncRes = await fetch(`${API_BASE}/api/store/sync${bust}`, {
         credentials: 'omit',
-        cache: 'default'
+        cache: 'no-store'
       });
       if (syncRes.ok) {
         const syncData: any = await syncRes.json();

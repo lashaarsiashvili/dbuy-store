@@ -1347,7 +1347,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   }, [products]);
   const recentlySavedProductsRef = useRef<Map<string, { product: Product; savedAt: number }>>(new Map());
 
-  const refreshProducts = async (bypassCache = false) => {
+  const refreshProducts = async (bypassCache = true) => {
     const fetchStartedAt = Date.now();
     try {
       // Fetch ALL real products from Cloudflare D1 without artificial pagination caps
@@ -1449,11 +1449,17 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const extraImgs = parsedExtra.length > 0
         ? parsedExtra.map(img => ensurePersistentAbsoluteUrl(img, img))
         : (mainImg ? [mainImg] : []);
-      return {
+      const cleaned: Product = {
         ...normalized,
         image: mainImg,
         images: extraImgs,
       };
+      if (cleaned.type === 'digital') {
+        delete (cleaned as any).weightKg;
+      } else {
+        delete (cleaned as any).digitalFile;
+      }
+      return cleaned;
     });
 
     setProducts(sanitizedProducts);
@@ -1461,7 +1467,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     try {
       // CRITICAL: Include admin secret slug for authentication
-      await fetch('/api/store/products', {
+      const storeRes = await fetch('/api/store/products', {
         method: 'POST',
         headers: { 
           'Content-Type': 'application/json',
@@ -1471,15 +1477,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
       
       // Also sync to individual products API for redundancy and better D1 indexing
-      await fetch('/api/products', {
+      const prodRes = await fetch('/api/products', {
         method: 'POST',
         headers: { 
           'Content-Type': 'application/json',
           'X-Admin-Slug': adminSecretSlug || getStoredSecretSlug()
         },
         body: JSON.stringify({ products: sanitizedProducts }),
-      }).catch(() => {});
+      }).catch(() => null);
 
+      if (storeRes.ok || prodRes?.ok) {
+        void refreshProducts(true);
+      }
     } catch (err) {
       console.warn('[StoreContext] Failed to sync products to server:', err);
     }
@@ -1511,12 +1520,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         delete normalized.metadata.digitalFile;
       }
     } else if (normalized.type === 'digital') {
+      delete (normalized as any).weightKg;
       if (normalized.metadata && typeof normalized.metadata === 'object') {
         normalized.metadata = {
           ...normalized.metadata,
           type: 'digital',
           ...(normalized.digitalFile ? { digitalFile: normalized.digitalFile } : {}),
         };
+        delete normalized.metadata.weightKg;
+        delete normalized.metadata.weight_kg;
       }
     }
     lastLocalProductUpdateRef.current = Date.now();
@@ -1546,8 +1558,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         : { type: nextType };
     if (nextType === 'physical') {
       delete baseMeta.digitalFile;
-    } else if (prodData.digitalFile) {
-      baseMeta.digitalFile = prodData.digitalFile;
+    } else {
+      delete baseMeta.weightKg;
+      delete baseMeta.weight_kg;
+      if (prodData.digitalFile) {
+        baseMeta.digitalFile = prodData.digitalFile;
+      }
     }
 
     const newProd: Product = normalizeProductArrays({
@@ -1561,6 +1577,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
     if (nextType === 'physical') {
       delete (newProd as any).digitalFile;
+    } else {
+      delete (newProd as any).weightKg;
     }
 
     const previousSnapshot = [...productsRef.current];
@@ -1613,9 +1631,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (resolvedType === 'physical') {
             delete (reconciled as any).digitalFile;
             if (reconciled.metadata) delete reconciled.metadata.digitalFile;
+          } else {
+            delete (reconciled as any).weightKg;
+            if (reconciled.metadata) {
+              delete reconciled.metadata.weightKg;
+              delete reconciled.metadata.weight_kg;
+            }
           }
           applySavedProductLocally(reconciled, true);
         }
+        void refreshProducts(true);
       }
     } catch (err) {
       console.warn('[StoreContext] Immediate single-product save network warning (kept locally):', err);
@@ -1663,11 +1688,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     };
     if (nextType === 'physical') {
       delete mergedMeta.digitalFile;
-    } else if (patch.digitalFile !== undefined) {
-      if (patch.digitalFile) {
-        mergedMeta.digitalFile = patch.digitalFile;
-      } else {
-        delete mergedMeta.digitalFile;
+    } else {
+      delete mergedMeta.weightKg;
+      delete mergedMeta.weight_kg;
+      if (patch.digitalFile !== undefined) {
+        if (patch.digitalFile) {
+          mergedMeta.digitalFile = patch.digitalFile;
+        } else {
+          delete mergedMeta.digitalFile;
+        }
       }
     }
 
@@ -1679,8 +1708,11 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
     if (nextType === 'physical') {
       delete (mergedProduct as any).digitalFile;
-    } else if ('digitalFile' in patch && !patch.digitalFile) {
-      delete (mergedProduct as any).digitalFile;
+    } else {
+      delete (mergedProduct as any).weightKg;
+      if ('digitalFile' in patch && !patch.digitalFile) {
+        delete (mergedProduct as any).digitalFile;
+      }
     }
 
     applySavedProductLocally(mergedProduct, false);
@@ -1736,9 +1768,16 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           if (resolvedType === 'physical') {
             delete (reconciled as any).digitalFile;
             if (reconciled.metadata) delete reconciled.metadata.digitalFile;
+          } else {
+            delete (reconciled as any).weightKg;
+            if (reconciled.metadata) {
+              delete reconciled.metadata.weightKg;
+              delete reconciled.metadata.weight_kg;
+            }
           }
           applySavedProductLocally(reconciled, false);
         }
+        void refreshProducts(true);
       }
     } catch (err) {
       console.warn('[StoreContext] Single-product patch sync warning (kept locally):', err);
@@ -1956,6 +1995,59 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     } catch (e) {}
   }, [cart, user?.isLoggedIn, user?.email]);
+
+  // Keep cart items and open quick-view modal in sync with live product type & digital metadata
+  useEffect(() => {
+    if (!Array.isArray(products) || products.length === 0) return;
+    const byId = new Map<string, Product>(products.map((p) => [String(p.id), p]));
+
+    setCart((prev) => {
+      let changed = false;
+      const next = prev.map((item) => {
+        const live = byId.get(String(item.product.id));
+        if (!live) return item;
+        const liveType = getProductType(live);
+        const curType = getProductType(item.product);
+        const liveDigital = liveType === 'digital' ? sanitizePublicDigitalFile(live.digitalFile) : undefined;
+        const curDigital = curType === 'digital' ? sanitizePublicDigitalFile(item.product.digitalFile) : undefined;
+        const digitalChanged = JSON.stringify(liveDigital || null) !== JSON.stringify(curDigital || null);
+        const weightNeedsClear = liveType === 'digital' && item.product.weightKg !== undefined;
+        if (liveType === curType && !digitalChanged && !weightNeedsClear) {
+          return item;
+        }
+        changed = true;
+        const updatedProduct: Product = normalizeProductArrays({
+          ...item.product,
+          type: liveType,
+          ...(liveType === 'digital' && liveDigital ? { digitalFile: liveDigital } : {}),
+          ...(live.metadata && typeof live.metadata === 'object'
+            ? { metadata: { ...(item.product.metadata || {}), ...live.metadata, type: liveType } }
+            : {}),
+        });
+        if (liveType === 'physical') {
+          delete (updatedProduct as any).digitalFile;
+        } else {
+          delete (updatedProduct as any).weightKg;
+        }
+        return { ...item, product: updatedProduct };
+      });
+      return changed ? next : prev;
+    });
+
+    setQuickViewProduct((prev) => {
+      if (!prev) return prev;
+      const live = byId.get(String(prev.id));
+      if (!live) return prev;
+      const liveType = getProductType(live);
+      const curType = getProductType(prev);
+      const liveDigital = liveType === 'digital' ? sanitizePublicDigitalFile(live.digitalFile) : undefined;
+      const curDigital = curType === 'digital' ? sanitizePublicDigitalFile(prev.digitalFile) : undefined;
+      if (liveType === curType && JSON.stringify(liveDigital || null) === JSON.stringify(curDigital || null) && prev.weightKg === live.weightKg) {
+        return prev;
+      }
+      return live;
+    });
+  }, [products]);
 
   useEffect(() => {
     try {
@@ -2502,7 +2594,20 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ? selectedOptionOrMeta
         : meta?.selectedOption || [selectedColor, selectedSize].filter(Boolean).join(' / ') || undefined;
 
-    const cartProduct: Product = variantImage ? { ...product, image: variantImage } : product;
+    const normalizedInput = normalizeProductArrays(product);
+    const inputType = getProductType(normalizedInput);
+    const safeDigital = inputType === 'digital' ? sanitizePublicDigitalFile(normalizedInput.digitalFile) : undefined;
+    const cartProduct: Product = {
+      ...normalizedInput,
+      type: inputType,
+      ...(variantImage ? { image: variantImage } : {}),
+      ...(safeDigital ? { digitalFile: safeDigital } : {}),
+    };
+    if (inputType === 'physical') {
+      delete (cartProduct as any).digitalFile;
+    } else {
+      delete (cartProduct as any).weightKg;
+    }
 
     setCart(prev => {
       const existing = prev.find(
@@ -2681,14 +2786,32 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const wishlistCount = wishlist.length;
 
   const placeOrder = (orderDetails: any): Order => {
-    const totals = calculateCartTotals(cart, promoCode, promoDiscountPercent, promotionConfig);
+    const resolvedCart = cart.map((i) => {
+      const live = productsRef.current.find((p) => String(p.id) === String(i.product.id));
+      if (!live) return i;
+      const liveType = getProductType(live);
+      const liveDigital = liveType === 'digital' ? sanitizePublicDigitalFile(live.digitalFile) : undefined;
+      const resolvedProd: Product = normalizeProductArrays({
+        ...i.product,
+        type: liveType,
+        ...(liveType === 'digital' && liveDigital ? { digitalFile: liveDigital } : {}),
+      });
+      if (liveType === 'physical') {
+        delete (resolvedProd as any).digitalFile;
+      } else {
+        delete (resolvedProd as any).weightKg;
+      }
+      return { ...i, product: resolvedProd };
+    });
+
+    const totals = calculateCartTotals(resolvedCart, promoCode, promoDiscountPercent, promotionConfig);
     const subtotal = totals.subtotal;
     const discount = totals.discount;
     const shipping = totals.shipping;
     const tax = totals.tax;
     const total = totals.total;
-    const isDigitalOnly = isDigitalOnlyCart(cart);
-    const hasDigitalItems = hasDigitalItemsInCart(cart);
+    const isDigitalOnly = isDigitalOnlyCart(resolvedCart);
+    const hasDigitalItems = hasDigitalItemsInCart(resolvedCart);
 
     const userEmail = (orderDetails.email || user.email || 'customer@dbuystore.com').toLowerCase().trim();
     const resolvedPaypalTxnId =
@@ -2700,7 +2823,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       orderDetails.googlePayTransactionId ||
       (orderDetails.paymentMethod === 'googlepay' ? resolvedPaypalTxnId : undefined);
 
-    const orderItemsSnapshot = cart.map(i => {
+    const orderItemsSnapshot = resolvedCart.map(i => {
       const itemType = getProductType(i.product);
       const safeMeta = itemType === 'digital' ? sanitizePublicDigitalFile(i.product.digitalFile) : undefined;
       return {

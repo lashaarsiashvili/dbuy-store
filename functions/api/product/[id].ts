@@ -132,13 +132,74 @@ export const onRequest = async (context: {
       );
     }
 
-    let imageUrl = (product as any).image || (product as any).image_url || '';
+    const adminAuth = await verifyAdminRequestDetailed(request, env).catch(() => ({ authorized: false }));
+    const isAdminCaller = Boolean(adminAuth?.authorized);
+    const p: any = product;
 
-    const enrichedProduct = {
-      ...product,
+    let parsedMeta: Record<string, any> = {};
+    if (p.metadata) {
+      if (typeof p.metadata === 'string') {
+        try { parsedMeta = JSON.parse(p.metadata); } catch { parsedMeta = {}; }
+      } else if (typeof p.metadata === 'object') {
+        parsedMeta = { ...p.metadata };
+      }
+    }
+    const rawTypeVal = String(
+      p.type ?? p.product_type ?? p.productType ?? parsedMeta?.type ?? 'physical'
+    )
+      .trim()
+      .toLowerCase();
+    const productType: 'physical' | 'digital' = rawTypeVal === 'digital' ? 'digital' : 'physical';
+
+    let rawDigitalFile = p.digitalFile ?? p.digital_file ?? parsedMeta?.digitalFile ?? null;
+    if (typeof rawDigitalFile === 'string') {
+      try { rawDigitalFile = JSON.parse(rawDigitalFile); } catch { rawDigitalFile = null; }
+    }
+    const safeDigitalFile =
+      productType === 'digital' && rawDigitalFile && typeof rawDigitalFile === 'object'
+        ? {
+            ...(isAdminCaller && rawDigitalFile.storagePath
+              ? { storagePath: String(rawDigitalFile.storagePath) }
+              : {}),
+            fileName: String(rawDigitalFile.fileName || 'download.zip'),
+            sizeBytes: Math.max(0, Number(rawDigitalFile.sizeBytes) || 0),
+            mimeType: String(rawDigitalFile.mimeType || 'application/zip'),
+            maxDownloads: Math.max(1, Number(rawDigitalFile.maxDownloads) || 5),
+            version: String(rawDigitalFile.version || '1.0'),
+          }
+        : undefined;
+
+    parsedMeta.type = productType;
+    if (productType === 'digital') {
+      delete parsedMeta.weightKg;
+      if (safeDigitalFile) parsedMeta.digitalFile = safeDigitalFile;
+      else delete parsedMeta.digitalFile;
+    } else {
+      delete parsedMeta.digitalFile;
+    }
+
+    const weightRaw = Number(p.weightKg ?? p.weight_kg ?? parsedMeta?.weightKg ?? 0);
+    const weightKg =
+      productType === 'physical' && Number.isFinite(weightRaw) && weightRaw > 0
+        ? weightRaw
+        : undefined;
+
+    let imageUrl = p.image || p.image_url || '';
+
+    const enrichedProduct: Record<string, any> = {
+      ...p,
+      type: productType,
+      ...(safeDigitalFile ? { digitalFile: safeDigitalFile } : {}),
+      ...(weightKg !== undefined ? { weightKg } : {}),
+      metadata: parsedMeta,
       image: imageUrl,
       image_url: imageUrl,
     };
+    if (productType === 'physical') {
+      delete enrichedProduct.digitalFile;
+    } else {
+      delete enrichedProduct.weightKg;
+    }
 
     return new Response(
       JSON.stringify({ success: true, product: enrichedProduct }),
@@ -146,7 +207,9 @@ export const onRequest = async (context: {
         status: 200,
         headers: {
           ...CORS_HEADERS,
-          'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=60',
+          'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+          'Pragma': 'no-cache',
+          'Expires': '0',
         },
       }
     );

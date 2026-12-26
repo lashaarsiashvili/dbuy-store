@@ -130,7 +130,8 @@ import {
   ChevronRight,
   Calculator,
   Tag,
-  LayoutGrid
+  LayoutGrid,
+  FileArchive
 } from 'lucide-react';
 import { SocialShareModal } from './SocialShareModal';
 import { YouTubeShortsModal } from './YouTubeShortsModal';
@@ -3285,37 +3286,28 @@ export const AdminDashboard: React.FC = () => {
   const handleDuplicateProduct = async (duplicated: any) => {
     try {
       const uniqueId = `prod-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
-      const payload = { ...duplicated, id: uniqueId };
-
-      const adminSlug = adminSecretSlug || 
-        localStorage.getItem('dbuy_admin_secret_slug') || 
-        localStorage.getItem('admin_token') || 
-        sessionStorage.getItem('admin_token') || 
-        sessionStorage.getItem('admin_slug') || 
-        localStorage.getItem('admin_slug') || 
-        'dashboard';
-
-      const res = await fetch('/api/products', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Admin-Slug': adminSlug,
-          'Authorization': `Bearer ${adminSlug}`,
-          'x-admin-key': adminSlug
+      const dupType = getProductType(duplicated);
+      const payload: any = {
+        ...duplicated,
+        id: uniqueId,
+        type: dupType,
+        metadata: {
+          ...(duplicated?.metadata && typeof duplicated.metadata === 'object' ? duplicated.metadata : {}),
+          type: dupType,
+          ...(dupType === 'digital' && duplicated?.digitalFile ? { digitalFile: duplicated.digitalFile } : {}),
         },
-        body: JSON.stringify(payload),
-      });
-      if (!res.ok) {
-        const errorText = await res.text();
-        throw new Error(errorText || 'Server responded with status ' + res.status);
-      }
-      const json: any = await res.json();
-      if (json && json.success === false) {
-        throw new Error(json.error || 'Response indicated failure');
+      };
+      if (dupType === 'digital') {
+        delete payload.weightKg;
+        delete payload.metadata.weightKg;
+        delete payload.metadata.weight_kg;
+      } else {
+        delete payload.digitalFile;
+        delete payload.metadata.digitalFile;
       }
       await addProduct(payload);
     } catch (err: any) {
-      alert('Duplicate failed: ' + err.message);
+      addToast('Duplicate failed: ' + (err?.message || 'Unknown error'), 'error');
     }
   };
 
@@ -4167,40 +4159,50 @@ export const AdminDashboard: React.FC = () => {
                             )}
                           </td>
                           <td className="p-4">
-                            <div className="flex items-center space-x-1.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const newStock = Math.max(0, prod.stock - 1);
-                                  updateProduct({ ...prod, stock: newStock });
-                                }}
-                                className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-gray-100 font-bold flex items-center justify-center text-xs transition-colors cursor-pointer select-none"
-                                title={isKa ? 'მარაგის შემცირება (-1)' : 'Decrease stock (-1)'}
+                            {getProductType(prod) === 'digital' ? (
+                              <span
+                                className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-full font-bold text-[10px] border bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800 whitespace-nowrap"
+                                title={isKa ? 'მყისიერი .ZIP ჩამოტვირთვა' : 'Instant ZIP Download'}
                               >
-                                -
-                              </button>
-                              <span className={`inline-flex items-center space-x-1 px-2.5 py-1 rounded-full font-bold text-[10px] border ${
-                                prod.stock > 5
-                                  ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
-                                  : prod.stock > 0
-                                  ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
-                                  : 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800'
-                              }`}>
-                                {prod.stock <= 5 && prod.stock > 0 && <AlertTriangle className="w-2.5 h-2.5 text-amber-600 dark:text-amber-400" />}
-                                <span>{prod.stock} {isKa ? 'ცალი' : 'units'}</span>
+                                <FileArchive className="w-3 h-3 shrink-0" />
+                                <span>{isKa ? 'ციფრული (.ZIP)' : 'Digital (.ZIP)'}</span>
                               </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const newStock = prod.stock + 1;
-                                  updateProduct({ ...prod, stock: newStock });
-                                }}
-                                className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-gray-100 font-bold flex items-center justify-center text-xs transition-colors cursor-pointer select-none"
-                                title={isKa ? 'მარაგის გაზრდა (+1)' : 'Increase stock (+1)'}
-                              >
-                                +
-                              </button>
-                            </div>
+                            ) : (
+                              <div className="flex items-center space-x-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const newStock = Math.max(0, prod.stock - 1);
+                                    updateProduct({ ...prod, stock: newStock });
+                                  }}
+                                  className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-gray-100 font-bold flex items-center justify-center text-xs transition-colors cursor-pointer select-none"
+                                  title={isKa ? 'მარაგის შემცირება (-1)' : 'Decrease stock (-1)'}
+                                >
+                                  -
+                                </button>
+                                <span className={`inline-flex items-center space-x-1 px-2.5 py-1 rounded-full font-bold text-[10px] border ${
+                                  prod.stock > 5
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800'
+                                    : prod.stock > 0
+                                    ? 'bg-amber-50 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                                    : 'bg-red-50 dark:bg-red-950/60 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800'
+                                }`}>
+                                  {prod.stock <= 5 && prod.stock > 0 && <AlertTriangle className="w-2.5 h-2.5 text-amber-600 dark:text-amber-400" />}
+                                  <span>{prod.stock} {isKa ? 'ცალი' : 'units'}</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const newStock = prod.stock + 1;
+                                    updateProduct({ ...prod, stock: newStock });
+                                  }}
+                                  className="w-5 h-5 rounded-md bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-gray-100 font-bold flex items-center justify-center text-xs transition-colors cursor-pointer select-none"
+                                  title={isKa ? 'მარაგის გაზრდა (+1)' : 'Increase stock (+1)'}
+                                >
+                                  +
+                                </button>
+                              </div>
+                            )}
                           </td>
                           <td className="p-4">
                             {(() => {

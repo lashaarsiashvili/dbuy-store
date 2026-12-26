@@ -33,6 +33,7 @@ import {
   isDigitalOnlyCart,
   isDigitalOnlyOrder,
   isDigitalOrderItem,
+  isDigitalProduct,
 } from '../utils/productType';
 import { DigitalDownloadRow } from './DigitalDownloadRow';
 import { FileArchive } from 'lucide-react';
@@ -239,9 +240,11 @@ export const CheckoutPage: React.FC = () => {
       const payerEmail = details?.payer?.email_address || formData.email;
 
       const shippingTargetCountry = (formData.country || visitorCountryName || "United States").trim();
-      setConfirmedDeliveryRange(
-        summarizeCartDeliveryRange(cart.map((c) => c.product), shippingTargetCountry)
-      );
+      if (!digitalOnlyCart) {
+        setConfirmedDeliveryRange(
+          summarizeCartDeliveryRange(cart.map((c) => c.product), shippingTargetCountry)
+        );
+      }
 
       placeOrder({
         customerName: (payerName || formData.name).trim() || "PayPal Customer",
@@ -273,16 +276,18 @@ export const CheckoutPage: React.FC = () => {
         customerInfo: formData,
         onSuccess: (details) => {
           const finalCountry = (details.payer?.country || formData.country).trim();
-          setConfirmedDeliveryRange(
-            summarizeCartDeliveryRange(cart.map((c) => c.product), finalCountry)
-          );
+          if (!digitalOnlyCart) {
+            setConfirmedDeliveryRange(
+              summarizeCartDeliveryRange(cart.map((c) => c.product), finalCountry)
+            );
+          }
           placeOrder({
             customerName: (details.payer?.name || formData.name).trim(),
             email: (details.payer?.email || formData.email).trim(),
-            address: (details.payer?.address || formData.address).trim(),
-            city: (details.payer?.city || formData.city).trim(),
-            zip: (details.payer?.zip || formData.zip).trim(),
-            country: finalCountry,
+            address: digitalOnlyCart ? "" : (details.payer?.address || formData.address).trim(),
+            city: digitalOnlyCart ? "" : (details.payer?.city || formData.city).trim(),
+            zip: digitalOnlyCart ? "" : (details.payer?.zip || formData.zip).trim(),
+            country: digitalOnlyCart ? "" : finalCountry,
             paymentMethod: "applepay",
             applePayTransactionId: details.transactionId,
             paypalTransactionId: details.orderId || details.transactionId,
@@ -314,17 +319,19 @@ export const CheckoutPage: React.FC = () => {
         onSuccess: (details) => {
           const orderID = details.orderId || details.transactionId;
           const finalCountry = (details?.payer?.country || formData.country).trim();
-          setConfirmedDeliveryRange(
-            summarizeCartDeliveryRange(cart.map((c) => c.product), finalCountry)
-          );
+          if (!digitalOnlyCart) {
+            setConfirmedDeliveryRange(
+              summarizeCartDeliveryRange(cart.map((c) => c.product), finalCountry)
+            );
+          }
           setIsProcessingPayment(false);
           placeOrder({
             customerName: (details?.payer?.name || formData.name).trim(),
             email: (details?.payer?.email || formData.email).trim(),
-            address: (details?.payer?.address || formData.address).trim(),
-            city: (details?.payer?.city || formData.city).trim(),
-            zip: (details?.payer?.zip || formData.zip).trim(),
-            country: finalCountry,
+            address: digitalOnlyCart ? "" : (details?.payer?.address || formData.address).trim(),
+            city: digitalOnlyCart ? "" : (details?.payer?.city || formData.city).trim(),
+            zip: digitalOnlyCart ? "" : (details?.payer?.zip || formData.zip).trim(),
+            country: digitalOnlyCart ? "" : finalCountry,
             paymentMethod: "googlepay",
             googlePayTransactionId: orderID,
             paypalTransactionId: orderID,
@@ -350,7 +357,7 @@ export const CheckoutPage: React.FC = () => {
 
   const handleCardSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.name.trim() || !formData.email.trim() || !formData.address.trim()) {
+    if (!formData.name.trim() || !formData.email.trim() || (!digitalOnlyCart && !formData.address.trim())) {
       addToast(t("checkout.fillRequired"), "warning");
       return;
     }
@@ -363,16 +370,18 @@ export const CheckoutPage: React.FC = () => {
     setIsProcessingPayment(true);
     try {
       const orderID = `CARD-TXN-${Date.now()}`;
-      setConfirmedDeliveryRange(
-        summarizeCartDeliveryRange(cart.map((c) => c.product), formData.country.trim())
-      );
+      if (!digitalOnlyCart) {
+        setConfirmedDeliveryRange(
+          summarizeCartDeliveryRange(cart.map((c) => c.product), formData.country.trim())
+        );
+      }
       placeOrder({
         customerName: (cardData.name || formData.name).trim(),
         email: formData.email.trim(),
-        address: formData.address.trim(),
-        city: formData.city.trim(),
-        zip: formData.zip.trim(),
-        country: formData.country.trim(),
+        address: digitalOnlyCart ? "" : formData.address.trim(),
+        city: digitalOnlyCart ? "" : formData.city.trim(),
+        zip: digitalOnlyCart ? "" : formData.zip.trim(),
+        country: digitalOnlyCart ? "" : formData.country.trim(),
         paymentMethod: "card",
         paypalTransactionId: orderID,
       });
@@ -450,13 +459,24 @@ export const CheckoutPage: React.FC = () => {
               <div className="bg-white dark:bg-slate-900 p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
-                    <Truck className="w-4 h-4 text-blue-600" />
-                    <span>{t("checkout.shippingTitle") || "Shipping & Delivery Information"}</span>
+                    {digitalOnlyCart ? (
+                      <>
+                        <FileArchive className="w-4 h-4 text-indigo-600" />
+                        <span>{language === "ka" ? "ციფრული მიწოდების ინფორმაცია" : "Digital Delivery Information"}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Truck className="w-4 h-4 text-blue-600" />
+                        <span>{t("checkout.shippingTitle") || "Shipping & Delivery Information"}</span>
+                      </>
+                    )}
                   </h3>
-                  <div className="flex items-center space-x-1 text-xs text-blue-600 dark:text-blue-400 font-semibold">
-                    <Globe className="w-3.5 h-3.5" />
-                    <span>{t("delivery.worldwideShipping")}</span>
-                  </div>
+                  {!digitalOnlyCart && (
+                    <div className="flex items-center space-x-1 text-xs text-blue-600 dark:text-blue-400 font-semibold">
+                      <Globe className="w-3.5 h-3.5" />
+                      <span>{t("delivery.worldwideShipping")}</span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -636,15 +656,24 @@ export const CheckoutPage: React.FC = () => {
                             </p>
                           )}
                           <p className="text-slate-500">{t("orders.qty")}: {item.quantity}</p>
-                          <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1 mt-0.5 truncate">
-                            <Truck className="w-3 h-3 shrink-0" />
-                            <span className="truncate">
-                              {t("delivery.estimatedToCountry", {
-                                country: `${activeCountryFlag} ${localizedActiveCountry}`,
-                                range: itemEst.rangeLabel,
-                              })}
-                            </span>
-                          </p>
+                          {isDigitalProduct(item.product) ? (
+                            <p className="text-[11px] font-medium text-indigo-700 dark:text-indigo-300 flex items-center gap-1 mt-0.5 truncate">
+                              <FileArchive className="w-3 h-3 shrink-0" />
+                              <span className="truncate">
+                                {language === "ka" ? "მყისიერი .ZIP ჩამოტვირთვა" : "Instant ZIP Download"}
+                              </span>
+                            </p>
+                          ) : (
+                            <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1 mt-0.5 truncate">
+                              <Truck className="w-3 h-3 shrink-0" />
+                              <span className="truncate">
+                                {t("delivery.estimatedToCountry", {
+                                  country: `${activeCountryFlag} ${localizedActiveCountry}`,
+                                  range: itemEst.rangeLabel,
+                                })}
+                              </span>
+                            </p>
+                          )}
                         </div>
                         <span className="font-bold text-slate-900 dark:text-white shrink-0">
                           {formatPrice(item.product.price * item.quantity)}
@@ -667,9 +696,17 @@ export const CheckoutPage: React.FC = () => {
                     </div>
                   )}
                   <div className="flex justify-between">
-                    <span>Global Shipping</span>
+                    <span>
+                      {digitalOnlyCart
+                        ? (language === "ka" ? "ციფრული მიწოდება" : "Digital Delivery")
+                        : "Global Shipping"}
+                    </span>
                     <span className="font-semibold text-slate-900 dark:text-white">
-                      {shippingAmountUSD === 0 ? "FREE" : formatPrice(shippingAmountUSD)}
+                      {digitalOnlyCart
+                        ? (language === "ka" ? "უფასო (მყისიერი)" : "FREE (Instant)")
+                        : shippingAmountUSD === 0
+                        ? "FREE"
+                        : formatPrice(shippingAmountUSD)}
                     </span>
                   </div>
                   <div className="flex justify-between">

@@ -181,12 +181,25 @@ export function normalizeProductArrays(product: Product): Product {
 
   const rawWeight = Number(rawAny.weightKg ?? rawAny.weight_kg ?? parsedMeta?.weightKg ?? 0);
 
+  let cleanedMeta: Record<string, any> | undefined;
+  if (parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)) {
+    cleanedMeta = { ...parsedMeta, type: normalizedType };
+    if (normalizedType === 'digital') {
+      delete cleanedMeta.weightKg;
+      delete cleanedMeta.weight_kg;
+      if (parsedDigital && typeof parsedDigital === 'object') {
+        cleanedMeta.digitalFile = parsedDigital;
+      }
+    } else {
+      delete cleanedMeta.digitalFile;
+      delete cleanedMeta.digital_file;
+    }
+  }
+
   const directViews = Number(rawAny.views ?? rawAny.view_count ?? rawAny.viewCount ?? 0);
   const normalized: Product = {
     ...product,
     type: normalizedType,
-    ...(parsedDigital && typeof parsedDigital === 'object' ? { digitalFile: parsedDigital } : {}),
-    ...(Number.isFinite(rawWeight) && rawWeight > 0 ? { weightKg: rawWeight } : {}),
     views: !isNaN(directViews) && directViews >= 0 ? directViews : 0,
     rating: Number.isFinite(rawRating) && rawRating > 0 && rawRating <= 5 ? Math.round(rawRating * 10) / 10 : 0,
     reviewsCount: Number.isFinite(rawReviewsCount) && rawReviewsCount > 0 ? Math.round(rawReviewsCount) : 0,
@@ -196,7 +209,7 @@ export function normalizeProductArrays(product: Product): Product {
     ...(Number.isFinite(rawAmazonCount) && rawAmazonCount > 0
       ? { amazonReviewsCount: Math.round(rawAmazonCount) }
       : {}),
-    ...(parsedMeta && typeof parsedMeta === 'object' ? { metadata: parsedMeta } : {}),
+    ...(cleanedMeta ? { metadata: cleanedMeta } : {}),
     images: parseImages(rawAny.images),
     variants: normalizedVariants,
     videos: parseVideos(rawAny.videos),
@@ -204,6 +217,22 @@ export function normalizeProductArrays(product: Product): Product {
     features_en: rawAny.features_en != null ? parseStringArray(rawAny.features_en) : rawAny.features_en,
     features_ka: rawAny.features_ka != null ? parseStringArray(rawAny.features_ka) : rawAny.features_ka,
   };
+
+  if (normalizedType === 'digital') {
+    if (parsedDigital && typeof parsedDigital === 'object') {
+      normalized.digitalFile = parsedDigital;
+    } else {
+      delete (normalized as any).digitalFile;
+    }
+    delete (normalized as any).weightKg;
+  } else {
+    delete (normalized as any).digitalFile;
+    if (Number.isFinite(rawWeight) && rawWeight > 0) {
+      normalized.weightKg = rawWeight;
+    } else {
+      delete (normalized as any).weightKg;
+    }
+  }
 
   if (rawAny.gallery !== undefined) {
     (normalized as any).gallery = parseImages(rawAny.gallery);

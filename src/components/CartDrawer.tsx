@@ -223,8 +223,8 @@ export const CartDrawer: React.FC = () => {
                           <FileArchive className="w-3 h-3 shrink-0" />
                           <span className="truncate">
                             {language === 'ka'
-                              ? 'მყისიერი ჩამოტვირთვა (.ZIP)'
-                              : 'Instant Digital Download (.ZIP)'}
+                              ? 'მყისიერი .ZIP ჩამოტვირთვა'
+                              : 'Instant ZIP Download'}
                           </span>
                         </div>
                       ) : (
@@ -354,9 +354,17 @@ export const CartDrawer: React.FC = () => {
                 )}
 
                 <div className="flex justify-between">
-                  <span>{t('cart.shipping')}</span>
+                  <span>
+                    {digitalOnlyCart
+                      ? (language === 'ka' ? 'ციფრული მიწოდება' : 'Digital Delivery')
+                      : t('cart.shipping')}
+                  </span>
                   <span className="font-semibold text-slate-900 dark:text-slate-100">
-                    {shippingAmountUSD === 0 ? (
+                    {digitalOnlyCart ? (
+                      <span className="text-indigo-600 dark:text-indigo-400 font-bold">
+                        {language === 'ka' ? 'უფასო (მყისიერი)' : 'FREE (Instant)'}
+                      </span>
+                    ) : shippingAmountUSD === 0 ? (
                       <span className="text-emerald-600 dark:text-emerald-400 font-bold">{t('cart.free')}</span>
                     ) : (
                       formatPrice(shippingAmountUSD)

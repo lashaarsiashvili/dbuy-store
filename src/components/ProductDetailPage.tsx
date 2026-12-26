@@ -114,11 +114,16 @@ export const ProductDetailPage: React.FC = () => {
     });
   }, [products, activeProductId]);
 
+  const isDigital = product ? isDigitalProduct(product) : false;
+
   const deliveryEstimate = React.useMemo(() => {
+    if (isDigital) {
+      return calculateDeliveryEstimate({ visitorCountry: visitorCountryCode });
+    }
     return product
       ? getEstimateForProduct(product, visitorCountryCode)
       : calculateDeliveryEstimate({ visitorCountry: visitorCountryCode });
-  }, [product, visitorCountryCode]);
+  }, [product, isDigital, visitorCountryCode]);
 
   const localizedVisitorCountry = React.useMemo(
     () => getLocalizedCountryName(visitorCountryCode, language),
@@ -938,8 +943,8 @@ export const ProductDetailPage: React.FC = () => {
                 <FileArchive className="w-3.5 h-3.5" />
                 <span>
                   {language === 'ka'
-                    ? 'ციფრული პროდუქტი (.ZIP)'
-                    : 'Digital Product (.ZIP)'}
+                    ? 'მყისიერი .ZIP ჩამოტვირთვა'
+                    : 'Instant ZIP Download'}
                 </span>
               </div>
             ) : (
@@ -962,8 +967,8 @@ export const ProductDetailPage: React.FC = () => {
                   <FileArchive className="w-4 h-4 shrink-0" />
                   <span>
                     {language === 'ka'
-                      ? 'ციფრული პროდუქტი · .ZIP ჩამოტვირთვა'
-                      : 'Digital Product · Instant .ZIP Download'}
+                      ? 'მყისიერი .ZIP ჩამოტვირთვა'
+                      : 'Instant ZIP Download'}
                   </span>
                 </div>
                 {product.digitalFile?.version && (
@@ -1109,9 +1114,13 @@ export const ProductDetailPage: React.FC = () => {
                 </svg>
               </div>
               <p className="text-sm text-gray-600 dark:text-gray-400 mt-1.5 leading-relaxed">
-                {language === 'ka'
-                  ? 'დაცულია 256-ბიტიანი SSL დაშიფვრით — PayPal-ისა და Google Pay-ის უსაფრთხო გადახდა, საერთაშორისო მიწოდება და მყიდველის დაცვა თითოეულ შეკვეთაზე.'
-                  : 'Protected by 256-bit SSL encryption with encrypted checkout via PayPal and Google Pay, worldwide shipping, and buyer protection on every order.'}
+                {isDigital
+                  ? (language === 'ka'
+                      ? 'დაცულია 256-ბიტიანი SSL დაშიფვრით — PayPal-ისა და Google Pay-ის უსაფრთხო გადახდა, მყისიერი .ZIP ჩამოტვირთვა და მყიდველის დაცვა თითოეულ შეკვეთაზე.'
+                      : 'Protected by 256-bit SSL encryption with encrypted checkout via PayPal and Google Pay, instant digital .ZIP delivery, and buyer protection on every order.')
+                  : (language === 'ka'
+                      ? 'დაცულია 256-ბიტიანი SSL დაშიფვრით — PayPal-ისა და Google Pay-ის უსაფრთხო გადახდა, საერთაშორისო მიწოდება და მყიდველის დაცვა თითოეულ შეკვეთაზე.'
+                      : 'Protected by 256-bit SSL encryption with encrypted checkout via PayPal and Google Pay, worldwide shipping, and buyer protection on every order.')}
               </p>
             </div>
           </div>
@@ -1150,17 +1159,35 @@ export const ProductDetailPage: React.FC = () => {
           {/* Trust Guarantees */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-4">
             <div className="flex items-center space-x-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
-              <div className="p-2 rounded-xl bg-blue-100 dark:bg-blue-950 text-blue-600 dark:text-blue-400 shrink-0">
-                <Truck className="w-4 h-4" />
-              </div>
-              <div className="text-xs">
-                <p className="font-bold text-slate-900 dark:text-slate-100">
-                  {language === 'ka' ? (t('trust.shipping') || 'სწრაფი გლობალური მიწოდება') : 'Worldwide Express Shipping'}
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {language === 'ka' ? (t('trust.shippingSub') || 'თრექინგით მიწოდება მთელ მსოფლიოში') : 'Tracked Worldwide Delivery'}
-                </p>
-              </div>
+              {isDigital ? (
+                <>
+                  <div className="p-2 rounded-xl bg-indigo-100 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 shrink-0">
+                    <FileArchive className="w-4 h-4" />
+                  </div>
+                  <div className="text-xs">
+                    <p className="font-bold text-slate-900 dark:text-slate-100">
+                      {language === 'ka' ? 'მყისიერი .ZIP ჩამოტვირთვა' : 'Instant ZIP Download'}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {language === 'ka' ? 'მიწოდების მისამართის გარეშე' : 'No shipping address required'}
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="p-2 rounded-xl bg-blue-100 dark:bg-blue-950 text-blue-600 dark:text-blue-400 shrink-0">
+                    <Truck className="w-4 h-4" />
+                  </div>
+                  <div className="text-xs">
+                    <p className="font-bold text-slate-900 dark:text-slate-100">
+                      {language === 'ka' ? (t('trust.shipping') || 'სწრაფი გლობალური მიწოდება') : 'Worldwide Express Shipping'}
+                    </p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {language === 'ka' ? (t('trust.shippingSub') || 'თრექინგით მიწოდება მთელ მსოფლიოში') : 'Tracked Worldwide Delivery'}
+                    </p>
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="flex items-center space-x-3 p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">

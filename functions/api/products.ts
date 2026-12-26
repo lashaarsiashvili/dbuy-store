@@ -13,13 +13,13 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Admin-Slug, x-admin-key, X-Requested-With',
-  'Cache-Control': 'public, s-maxage=300, stale-while-revalidate=60',
+  'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
 };
 
 function jsonResponse(
   data: any,
   status = 200,
-  isGet = false,
+  _isGet = false,
   extraHeaders: Record<string, string> = {}
 ) {
   return new Response(JSON.stringify(data), {
@@ -27,7 +27,9 @@ function jsonResponse(
     headers: {
       'Content-Type': 'application/json',
       'Access-Control-Allow-Origin': '*',
-      'Cache-Control': isGet ? 'public, s-maxage=300, stale-while-revalidate=60' : 'no-store, no-cache, must-revalidate',
+      'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
+      'Pragma': 'no-cache',
+      'Expires': '0',
       ...extraHeaders,
     },
   });
@@ -359,25 +361,37 @@ export const onRequest: PagesFunction<any> = async (context) => {
               }
             : undefined;
 
-        const safeParsedMeta = parsedMeta
-          ? (() => {
-              const clone = { ...parsedMeta };
-              if (!isAdminCaller && clone.digitalFile && typeof clone.digitalFile === 'object') {
-                const { storagePath: _hidden, ...pubFile } = clone.digitalFile;
-                clone.digitalFile = pubFile;
-              }
-              return clone;
-            })()
-          : undefined;
+        const safeParsedMeta = (() => {
+          const clone: Record<string, any> = parsedMeta ? { ...parsedMeta } : {};
+          clone.type = productType;
+          if (productType === 'digital') {
+            delete clone.weightKg;
+            if (safeDigitalFile) {
+              clone.digitalFile = safeDigitalFile;
+            } else {
+              delete clone.digitalFile;
+            }
+          } else {
+            delete clone.digitalFile;
+          }
+          if (!isAdminCaller && clone.digitalFile && typeof clone.digitalFile === 'object') {
+            const { storagePath: _hidden, ...pubFile } = clone.digitalFile;
+            clone.digitalFile = pubFile;
+          }
+          return clone;
+        })();
 
         const weightRaw = Number(p.weightKg ?? p.weight_kg ?? parsedMeta?.weightKg ?? 0);
-        const weightKg = Number.isFinite(weightRaw) && weightRaw > 0 ? weightRaw : undefined;
+        const weightKg =
+          productType === 'physical' && Number.isFinite(weightRaw) && weightRaw > 0
+            ? weightRaw
+            : undefined;
 
         return {
           ...p,
           id: String(p.id),
           type: productType,
-          ...(safeDigitalFile ? { digitalFile: safeDigitalFile } : { digitalFile: undefined }),
+          ...(productType === 'digital' && safeDigitalFile ? { digitalFile: safeDigitalFile } : {}),
           ...(weightKg !== undefined ? { weightKg } : {}),
           name: nameFallback,
           title: titleFallback,
@@ -573,35 +587,85 @@ export const onRequest: PagesFunction<any> = async (context) => {
           ? Math.round(amazonCountValRaw)
           : 0;
 
-        let mergedMeta: Record<string, any> = {};
-        if (product.metadata && typeof product.metadata === 'object') {
-          mergedMeta = { ...product.metadata };
-        } else if (typeof product.metadata === 'string' && product.metadata.trim()) {
-          try { mergedMeta = JSON.parse(product.metadata); } catch {}
+        // Preserve existing type/digitalFile on partial updates when omitted by caller
+        let existingRowForMerge: any = null;
+        try {
+          existingRowForMerge = await env.DB.prepare('SELECT * FROM products WHERE id = ?').bind(id).first();
+        } catch {}
+
+        let existingMeta: Record<string, any> = {};
+        if (existingRowForMerge?.metadata) {
+          if (typeof existingRowForMerge.metadata === 'string' && existingRowForMerge.metadata.trim()) {
+            try { existingMeta = JSON.parse(existingRowForMerge.metadata); } catch {}
+          } else if (typeof existingRowForMerge.metadata === 'object') {
+            existingMeta = { ...existingRowForMerge.metadata };
+          }
         }
 
-        const productTypeVal: 'physical' | 'digital' =
-          String(product.type ?? product.productType ?? product.product_type ?? mergedMeta.type ?? 'physical')
-            .trim()
-            .toLowerCase() === 'digital'
-            ? 'digital'
-            : 'physical';
+        let mergedMeta: Record<string, any> = { ...existingMeta };
+        if (product.metadata && typeof product.metadata === 'object') {
+          mergedMeta = { ...existingMeta, ...product.metadata };
+        } else if (typeof product.metadata === 'string' && product.metadata.trim()) {
+          try { mergedMeta = { ...existingMeta, ...JSON.parse(product.metadata) }; } catch {}
+        }
+
+        const incomingRawType =
+          product.type ??
+          product.productType ??
+          product.product_type ??
+          (product.metadata && typeof product.metadata === 'object' ? product.metadata.type : undefined);
+        const existingRawType =
+          existingRowForMerge?.type ??
+          existingRowForMerge?.product_type ??
+          existingRowForMerge?.productType ??
+          existingMeta?.type;
+        const resolvedRawType = String(incomingRawType ?? existingRawType ?? 'physical')
+          .trim()
+          .toLowerCase();
+        const productTypeVal: 'physical' | 'digital' = resolvedRawType === 'digital' ? 'digital' : 'physical';
+
         const weightKgRaw = Number(product.weightKg ?? product.weight_kg ?? mergedMeta.weightKg ?? 0);
-        const weightKgVal = Number.isFinite(weightKgRaw) && weightKgRaw > 0 ? weightKgRaw : undefined;
+        const weightKgVal =
+          productTypeVal === 'physical' && Number.isFinite(weightKgRaw) && weightKgRaw > 0
+            ? weightKgRaw
+            : undefined;
 
         mergedMeta.type = productTypeVal;
-        if (weightKgVal !== undefined) mergedMeta.weightKg = weightKgVal;
-        if (productTypeVal === 'digital' && product.digitalFile && typeof product.digitalFile === 'object') {
-          const rawPath = String(product.digitalFile.storagePath || '').trim();
-          mergedMeta.digitalFile = {
-            ...(rawPath.startsWith('digital/') && !rawPath.includes('..') ? { storagePath: rawPath } : {}),
-            fileName: String(product.digitalFile.fileName || 'download.zip'),
-            sizeBytes: Math.max(0, Number(product.digitalFile.sizeBytes) || 0),
-            mimeType: String(product.digitalFile.mimeType || 'application/zip'),
-            maxDownloads: Math.max(1, Math.round(Number(product.digitalFile.maxDownloads) || 5)),
-            version: String(product.digitalFile.version || '1.0'),
-          };
-        } else if (productTypeVal === 'physical') {
+        if (weightKgVal !== undefined) {
+          mergedMeta.weightKg = weightKgVal;
+        } else if (productTypeVal === 'digital') {
+          delete mergedMeta.weightKg;
+        }
+
+        if (productTypeVal === 'digital') {
+          let existingDigitalFile: any =
+            existingRowForMerge?.digitalFile ??
+            existingRowForMerge?.digital_file ??
+            existingMeta?.digitalFile ??
+            null;
+          if (typeof existingDigitalFile === 'string') {
+            try { existingDigitalFile = JSON.parse(existingDigitalFile); } catch { existingDigitalFile = null; }
+          }
+          const incomingDigitalExplicitNull =
+            Object.prototype.hasOwnProperty.call(product, 'digitalFile') && product.digitalFile === null;
+          const rawIncomingFile =
+            product.digitalFile && typeof product.digitalFile === 'object'
+              ? product.digitalFile
+              : (!incomingDigitalExplicitNull ? existingDigitalFile : null);
+          if (rawIncomingFile && typeof rawIncomingFile === 'object') {
+            const rawPath = String(rawIncomingFile.storagePath || existingDigitalFile?.storagePath || '').trim();
+            mergedMeta.digitalFile = {
+              ...(rawPath.startsWith('digital/') && !rawPath.includes('..') ? { storagePath: rawPath } : {}),
+              fileName: String(rawIncomingFile.fileName || 'download.zip'),
+              sizeBytes: Math.max(0, Number(rawIncomingFile.sizeBytes) || 0),
+              mimeType: String(rawIncomingFile.mimeType || 'application/zip'),
+              maxDownloads: Math.max(1, Math.round(Number(rawIncomingFile.maxDownloads) || 5)),
+              version: String(rawIncomingFile.version || '1.0'),
+            };
+          } else {
+            delete mergedMeta.digitalFile;
+          }
+        } else {
           delete mergedMeta.digitalFile;
         }
         const metadataJsonVal = JSON.stringify(mergedMeta);

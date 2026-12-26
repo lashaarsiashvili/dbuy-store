@@ -1,5 +1,6 @@
 import { Language, Product } from '../types';
 import { ALL_COUNTRIES } from '../data/countries';
+import { isDigitalProduct } from './productType';
 
 export type ProductOrigin = 'US' | 'CN';
 export type SourcePlatform = 'amazon' | 'ebay' | 'alibaba' | 'aliexpress' | 'temu' | 'other';
@@ -699,9 +700,11 @@ export function summarizeCartDeliveryRange(
   productsList: Array<Partial<Product> | undefined>,
   visitorCountry?: string | null
 ): { minDays: number; maxDays: number } {
-  const valid = productsList.filter(Boolean);
+  const valid = productsList.filter(
+    (p): p is Partial<Product> => Boolean(p) && !isDigitalProduct(p)
+  );
   if (valid.length === 0) {
-    return { minDays: 2, maxDays: 5 };
+    return { minDays: 0, maxDays: 0 };
   }
   let minDays = Infinity;
   let maxDays = 0;

@@ -6489,7 +6489,11 @@ app.post('/api/orders/create', (req, res) => {
       if (!productId) continue;
       const quantity = Math.max(1, Math.min(99, Math.round(Number(raw?.quantity) || 1)));
       const serverProd = (storeDb.products || []).find((p: any) => String(p?.id) === productId);
-      const serverType = String(serverProd?.type || serverProd?.metadata?.type || raw?.type || 'physical').toLowerCase();
+      const serverType = String(
+        serverProd?.type ?? serverProd?.product_type ?? serverProd?.productType ?? serverProd?.metadata?.type ?? raw?.type ?? 'physical'
+      )
+        .trim()
+        .toLowerCase();
       const itemType: 'physical' | 'digital' = serverType === 'digital' ? 'digital' : 'physical';
       const unitPrice = serverProd ? Math.max(0, Number(serverProd.price ?? raw?.price ?? 0)) : Math.max(0, Number(raw?.price ?? 0));
       const df = serverProd?.digitalFile || serverProd?.metadata?.digitalFile || raw?.digitalMeta;
@@ -7142,16 +7146,51 @@ app.post('/api/store/products', (req, res) => {
       return;
     }
 
-    const sanitizedProducts = products.map(p => {
+    const existingById = new Map<string, any>((storeDb.products || []).map((ep: any) => [String(ep?.id), ep]));
+    const sanitizedProducts = products.map((p: any) => {
+      const existing = existingById.get(String(p?.id));
       const cleanImage = p.image ? persistBase64Image(p.image, `prod-${p.id || Date.now()}`) : p.image;
       const cleanImages = Array.isArray(p.images)
         ? p.images.map((img: string, i: number) => persistBase64Image(img, `prod-${p.id || Date.now()}-${i}`))
         : (cleanImage ? [cleanImage] : []);
-      return {
+      const rawType = String(
+        p.type ?? p.productType ?? p.product_type ?? p.metadata?.type ?? existing?.type ?? existing?.metadata?.type ?? 'physical'
+      )
+        .trim()
+        .toLowerCase();
+      const nextType: 'physical' | 'digital' = rawType === 'digital' ? 'digital' : 'physical';
+      const mergedMeta: Record<string, any> = {
+        ...(existing?.metadata && typeof existing.metadata === 'object' ? existing.metadata : {}),
+        ...(p.metadata && typeof p.metadata === 'object' ? p.metadata : {}),
+        type: nextType,
+      };
+      const merged: any = {
+        ...(existing || {}),
         ...p,
+        type: nextType,
         image: cleanImage,
         images: cleanImages,
+        metadata: mergedMeta,
       };
+      if (nextType === 'digital') {
+        delete merged.weightKg;
+        delete mergedMeta.weightKg;
+        const explicitNull = Object.prototype.hasOwnProperty.call(p, 'digitalFile') && p.digitalFile === null;
+        const df = p.digitalFile && typeof p.digitalFile === 'object'
+          ? p.digitalFile
+          : (!explicitNull ? (existing?.digitalFile || existing?.metadata?.digitalFile) : null);
+        if (df && typeof df === 'object') {
+          merged.digitalFile = df;
+          mergedMeta.digitalFile = df;
+        } else {
+          delete merged.digitalFile;
+          delete mergedMeta.digitalFile;
+        }
+      } else {
+        delete merged.digitalFile;
+        delete mergedMeta.digitalFile;
+      }
+      return merged;
     });
 
     storeDb.products = sanitizedProducts;
@@ -7173,11 +7212,15 @@ app.get('/api/store/products', (req, res) => {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Expires', '0');
+  const isAdminCaller = verifyExpressAdmin(req);
+  const safeProducts = (storeDb.products || []).map((item: any) =>
+    stripPrivateStoragePathFromProduct(item, isAdminCaller)
+  );
   res.json({
     success: true,
-    count: storeDb.products.length,
+    count: safeProducts.length,
     lastUpdated: storeDb.lastUpdated,
-    products: storeDb.products,
+    products: safeProducts,
   });
 });
 
@@ -7473,19 +7516,6 @@ app.post('/api/import-product', async (req, res) => {
 app.post('/api/products', (req, res) => {
   try {
     const body = req.body;
-    const productsList = Array.isArray(body) ? body : (Array.isArray(body?.products) ? body.products : null);
-    if (productsList) {
-      storeDb.products = productsList;
-      storeDb.lastUpdated = new Date().toISOString();
-      saveStoreDatabase();
-      syncCatalogToInitialProducts(storeDb.products);
-      res.json({ success: true, message: 'Products updated successfully in server store', products: productsList });
-      return;
-    }
-    if (!body || !body.id) {
-      res.status(400).json({ success: false, error: 'Product ID or array of products is required' });
-      return;
-    }
     const normalizeSavedLocalProduct = (existing: any, incoming: any) => {
       const merged = existing ? { ...existing, ...incoming } : { ...incoming };
       const rawType = String(
@@ -7495,7 +7525,7 @@ app.post('/api/products', (req, res) => {
         .toLowerCase();
       const nextType: 'physical' | 'digital' = rawType === 'digital' ? 'digital' : 'physical';
       merged.type = nextType;
-      const mergedMeta = {
+      const mergedMeta: Record<string, any> = {
         ...(existing?.metadata && typeof existing.metadata === 'object' ? existing.metadata : {}),
         ...(incoming.metadata && typeof incoming.metadata === 'object' ? incoming.metadata : {}),
         type: nextType,
@@ -7503,13 +7533,43 @@ app.post('/api/products', (req, res) => {
       if (nextType === 'physical') {
         delete merged.digitalFile;
         delete mergedMeta.digitalFile;
-      } else if (incoming.digitalFile && typeof incoming.digitalFile === 'object') {
-        merged.digitalFile = incoming.digitalFile;
-        mergedMeta.digitalFile = incoming.digitalFile;
+      } else {
+        delete merged.weightKg;
+        delete mergedMeta.weightKg;
+        const explicitNull = Object.prototype.hasOwnProperty.call(incoming, 'digitalFile') && incoming.digitalFile === null;
+        const existingDf = existing?.digitalFile || existing?.metadata?.digitalFile || null;
+        if (incoming.digitalFile && typeof incoming.digitalFile === 'object') {
+          merged.digitalFile = incoming.digitalFile;
+          mergedMeta.digitalFile = incoming.digitalFile;
+        } else if (!explicitNull && existingDf && typeof existingDf === 'object') {
+          merged.digitalFile = existingDf;
+          mergedMeta.digitalFile = existingDf;
+        } else {
+          delete merged.digitalFile;
+          delete mergedMeta.digitalFile;
+        }
       }
       merged.metadata = mergedMeta;
       return merged;
     };
+
+    const productsList = Array.isArray(body) ? body : (Array.isArray(body?.products) ? body.products : null);
+    if (productsList) {
+      const existingById = new Map<string, any>((storeDb.products || []).map((ep: any) => [String(ep?.id), ep]));
+      const normalizedList = productsList.map((item: any) =>
+        normalizeSavedLocalProduct(existingById.get(String(item?.id)) || null, item)
+      );
+      storeDb.products = normalizedList;
+      storeDb.lastUpdated = new Date().toISOString();
+      saveStoreDatabase();
+      syncCatalogToInitialProducts(storeDb.products);
+      res.json({ success: true, message: 'Products updated successfully in server store', products: normalizedList });
+      return;
+    }
+    if (!body || !body.id) {
+      res.status(400).json({ success: false, error: 'Product ID or array of products is required' });
+      return;
+    }
 
     const idx = storeDb.products.findIndex((p: any) => p.id === body.id);
     const savedProduct = normalizeSavedLocalProduct(idx >= 0 ? storeDb.products[idx] : null, body);
@@ -7544,7 +7604,7 @@ app.put('/api/products', (req, res) => {
       .toLowerCase();
     const nextType: 'physical' | 'digital' = rawType === 'digital' ? 'digital' : 'physical';
     merged.type = nextType;
-    const mergedMeta = {
+    const mergedMeta: Record<string, any> = {
       ...(existing?.metadata && typeof existing.metadata === 'object' ? existing.metadata : {}),
       ...(body.metadata && typeof body.metadata === 'object' ? body.metadata : {}),
       type: nextType,
@@ -7552,9 +7612,21 @@ app.put('/api/products', (req, res) => {
     if (nextType === 'physical') {
       delete merged.digitalFile;
       delete mergedMeta.digitalFile;
-    } else if (body.digitalFile && typeof body.digitalFile === 'object') {
-      merged.digitalFile = body.digitalFile;
-      mergedMeta.digitalFile = body.digitalFile;
+    } else {
+      delete merged.weightKg;
+      delete mergedMeta.weightKg;
+      const explicitNull = Object.prototype.hasOwnProperty.call(body, 'digitalFile') && body.digitalFile === null;
+      const existingDf = existing?.digitalFile || existing?.metadata?.digitalFile || null;
+      if (body.digitalFile && typeof body.digitalFile === 'object') {
+        merged.digitalFile = body.digitalFile;
+        mergedMeta.digitalFile = body.digitalFile;
+      } else if (!explicitNull && existingDf && typeof existingDf === 'object') {
+        merged.digitalFile = existingDf;
+        mergedMeta.digitalFile = existingDf;
+      } else {
+        delete merged.digitalFile;
+        delete mergedMeta.digitalFile;
+      }
     }
     merged.metadata = mergedMeta;
     if (idx >= 0) {
@@ -7573,6 +7645,10 @@ app.put('/api/products', (req, res) => {
 
 app.get('/api/products', (req, res) => {
   try {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+
     const limitParam = req.query.limit as string;
     const offsetParam = req.query.offset as string;
     const limit = (limitParam !== undefined && limitParam !== null && limitParam !== 'all' && limitParam !== '0' && limitParam !== '-1') ? parseInt(limitParam, 10) : null;
@@ -8125,16 +8201,51 @@ app.post('/api/store/sync', (req, res) => {
     const { products, registeredUsers, orders, theme, billboards, billboardIntervalSeconds, adminSecretSlug } = req.body;
 
     if (Array.isArray(products)) {
-      const sanitizedProducts = products.map(p => {
+      const existingById = new Map<string, any>((storeDb.products || []).map((ep: any) => [String(ep?.id), ep]));
+      const sanitizedProducts = products.map((p: any) => {
+        const existing = existingById.get(String(p?.id));
         const cleanImage = p.image ? persistBase64Image(p.image, `prod-${p.id || Date.now()}`) : p.image;
         const cleanImages = Array.isArray(p.images)
           ? p.images.map((img: string, i: number) => persistBase64Image(img, `prod-${p.id || Date.now()}-${i}`))
           : (cleanImage ? [cleanImage] : []);
-        return {
+        const rawType = String(
+          p.type ?? p.productType ?? p.product_type ?? p.metadata?.type ?? existing?.type ?? existing?.metadata?.type ?? 'physical'
+        )
+          .trim()
+          .toLowerCase();
+        const nextType: 'physical' | 'digital' = rawType === 'digital' ? 'digital' : 'physical';
+        const mergedMeta: Record<string, any> = {
+          ...(existing?.metadata && typeof existing.metadata === 'object' ? existing.metadata : {}),
+          ...(p.metadata && typeof p.metadata === 'object' ? p.metadata : {}),
+          type: nextType,
+        };
+        const merged: any = {
+          ...(existing || {}),
           ...p,
+          type: nextType,
           image: cleanImage,
           images: cleanImages,
+          metadata: mergedMeta,
         };
+        if (nextType === 'digital') {
+          delete merged.weightKg;
+          delete mergedMeta.weightKg;
+          const explicitNull = Object.prototype.hasOwnProperty.call(p, 'digitalFile') && p.digitalFile === null;
+          const df = p.digitalFile && typeof p.digitalFile === 'object'
+            ? p.digitalFile
+            : (!explicitNull ? (existing?.digitalFile || existing?.metadata?.digitalFile) : null);
+          if (df && typeof df === 'object') {
+            merged.digitalFile = df;
+            mergedMeta.digitalFile = df;
+          } else {
+            delete merged.digitalFile;
+            delete mergedMeta.digitalFile;
+          }
+        } else {
+          delete merged.digitalFile;
+          delete mergedMeta.digitalFile;
+        }
+        return merged;
       });
       storeDb.products = sanitizedProducts;
       syncCatalogToInitialProducts(sanitizedProducts);

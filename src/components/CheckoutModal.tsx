@@ -28,6 +28,7 @@ import {
   isDigitalOnlyCart,
   isDigitalOnlyOrder,
   isDigitalOrderItem,
+  isDigitalProduct,
 } from "../utils/productType";
 import { DigitalDownloadRow } from "./DigitalDownloadRow";
 import { FileArchive } from "lucide-react";
@@ -353,9 +354,11 @@ export const CheckoutModal: React.FC = () => {
         formData.name;
 
       const finalCountry = (verifiedCountry || formData.country).trim();
-      setConfirmedDeliveryRange(
-        summarizeCartDeliveryRange(cart.map((c) => c.product), finalCountry)
-      );
+      if (!digitalOnlyCart) {
+        setConfirmedDeliveryRange(
+          summarizeCartDeliveryRange(cart.map((c) => c.product), finalCountry)
+        );
+      }
 
       placeOrder({
         customerName:
@@ -390,9 +393,11 @@ export const CheckoutModal: React.FC = () => {
         customerInfo: formData,
         onSuccess: (details) => {
           const finalCountry = (details.payer?.country || formData.country).trim();
-          setConfirmedDeliveryRange(
-            summarizeCartDeliveryRange(cart.map((c) => c.product), finalCountry)
-          );
+          if (!digitalOnlyCart) {
+            setConfirmedDeliveryRange(
+              summarizeCartDeliveryRange(cart.map((c) => c.product), finalCountry)
+            );
+          }
           placeOrder({
             customerName: (details.payer?.name || formData.name).trim(),
             email: (details.payer?.email || formData.email).trim(),
@@ -448,9 +453,11 @@ export const CheckoutModal: React.FC = () => {
         onSuccess: (details) => {
           const orderID = details.orderId || details.transactionId;
           const finalCountry = (details?.payer?.country || formData.country).trim();
-          setConfirmedDeliveryRange(
-            summarizeCartDeliveryRange(cart.map((c) => c.product), finalCountry)
-          );
+          if (!digitalOnlyCart) {
+            setConfirmedDeliveryRange(
+              summarizeCartDeliveryRange(cart.map((c) => c.product), finalCountry)
+            );
+          }
           setIsProcessingPayment(false);
           placeOrder({
             customerName: (details?.payer?.name || formData.name).trim(),
@@ -539,9 +546,11 @@ export const CheckoutModal: React.FC = () => {
         console.log("Card order backend note:", errNote);
       }
 
-      setConfirmedDeliveryRange(
-        summarizeCartDeliveryRange(cart.map((c) => c.product), formData.country.trim())
-      );
+      if (!digitalOnlyCart) {
+        setConfirmedDeliveryRange(
+          summarizeCartDeliveryRange(cart.map((c) => c.product), formData.country.trim())
+        );
+      }
 
       placeOrder({
         customerName: (cardData.name || formData.name).trim(),
@@ -641,8 +650,15 @@ export const CheckoutModal: React.FC = () => {
           {step === 1 && (
             <form onSubmit={handleStep1Submit} className="space-y-4">
               <div>
-                <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-1">
-                  {t("checkout.shippingTitle")}
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white mb-1 flex items-center gap-2">
+                  {digitalOnlyCart ? (
+                    <>
+                      <FileArchive className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+                      <span>{language === "ka" ? "ციფრული მიწოდების ინფორმაცია" : "Digital Delivery Information"}</span>
+                    </>
+                  ) : (
+                    t("checkout.shippingTitle")
+                  )}
                 </h3>
               </div>
 
@@ -820,15 +836,24 @@ export const CheckoutModal: React.FC = () => {
                                 {variantDisplayLabel}
                               </p>
                             )}
-                            <p className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
-                              <Truck className="w-3 h-3 shrink-0" />
-                              <span className="truncate">
-                                {t("delivery.estimatedToCountry", {
-                                  country: `${activeCountryFlag} ${localizedActiveCountry}`,
-                                  range: itemEst.rangeLabel,
-                                })}
-                              </span>
-                            </p>
+                            {isDigitalProduct(item.product) ? (
+                              <p className="text-[10px] font-medium text-indigo-700 dark:text-indigo-300 flex items-center gap-1">
+                                <FileArchive className="w-3 h-3 shrink-0" />
+                                <span className="truncate">
+                                  {language === "ka" ? "მყისიერი .ZIP ჩამოტვირთვა" : "Instant ZIP Download"}
+                                </span>
+                              </p>
+                            ) : (
+                              <p className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400 flex items-center gap-1">
+                                <Truck className="w-3 h-3 shrink-0" />
+                                <span className="truncate">
+                                  {t("delivery.estimatedToCountry", {
+                                    country: `${activeCountryFlag} ${localizedActiveCountry}`,
+                                    range: itemEst.rangeLabel,
+                                  })}
+                                </span>
+                              </p>
+                            )}
                           </div>
                           <span className="font-bold text-slate-900 dark:text-white shrink-0">
                             {formatPrice(item.product.price * item.quantity)}
@@ -853,9 +878,15 @@ export const CheckoutModal: React.FC = () => {
                     </div>
                   )}
                   <div className="flex justify-between">
-                    <span>{t("cart.shipping")}</span>
+                    <span>
+                      {digitalOnlyCart
+                        ? (language === "ka" ? "ციფრული მიწოდება" : "Digital Delivery")
+                        : t("cart.shipping")}
+                    </span>
                     <span className="font-semibold text-slate-900 dark:text-white">
-                      {shippingAmountUSD === 0
+                      {digitalOnlyCart
+                        ? (language === "ka" ? "უფასო (მყისიერი)" : "FREE (Instant)")
+                        : shippingAmountUSD === 0
                         ? t("cart.free")
                         : formatPrice(shippingAmountUSD)}
                     </span>
@@ -949,17 +980,19 @@ export const CheckoutModal: React.FC = () => {
                       onSuccess={(paymentData) => {
                         const orderID = "GPAY-" + Date.now();
                         const finalCountry = paymentData?.shippingAddress?.countryCode || formData.country.trim() || visitorCountryCode;
-                        setConfirmedDeliveryRange(
-                          summarizeCartDeliveryRange(cart.map((c) => c.product), finalCountry)
-                        );
+                        if (!digitalOnlyCart) {
+                          setConfirmedDeliveryRange(
+                            summarizeCartDeliveryRange(cart.map((c) => c.product), finalCountry)
+                          );
+                        }
                         setIsProcessingPayment(false);
                         placeOrder({
                           customerName: paymentData?.shippingAddress?.name || formData.name.trim() || "Google Pay Customer",
                           email: paymentData?.email || formData.email.trim() || "customer@dbuystore.com",
-                          address: paymentData?.shippingAddress?.address1 || formData.address.trim() || "Shipping Address",
-                          city: paymentData?.shippingAddress?.locality || formData.city.trim() || "Tbilisi",
-                          zip: paymentData?.shippingAddress?.postalCode || formData.zip.trim() || "0108",
-                          country: finalCountry,
+                          address: digitalOnlyCart ? "" : (paymentData?.shippingAddress?.address1 || formData.address.trim() || "Shipping Address"),
+                          city: digitalOnlyCart ? "" : (paymentData?.shippingAddress?.locality || formData.city.trim() || "Tbilisi"),
+                          zip: digitalOnlyCart ? "" : (paymentData?.shippingAddress?.postalCode || formData.zip.trim() || "0108"),
+                          country: digitalOnlyCart ? "" : finalCountry,
                           paymentMethod: "googlepay",
                           googlePayTransactionId: orderID,
                         });
@@ -1026,16 +1059,18 @@ export const CheckoutModal: React.FC = () => {
                       cardholderName={formData.name}
                       isKa={language === "ka"}
                       onSuccess={({ orderId, capture }) => {
-                        setConfirmedDeliveryRange(
-                          summarizeCartDeliveryRange(cart.map((c) => c.product), formData.country.trim())
-                        );
+                        if (!digitalOnlyCart) {
+                          setConfirmedDeliveryRange(
+                            summarizeCartDeliveryRange(cart.map((c) => c.product), formData.country.trim())
+                          );
+                        }
                         placeOrder({
                           customerName: (cardData.name || formData.name).trim(),
                           email: formData.email.trim(),
-                          address: formData.address.trim(),
-                          city: formData.city.trim(),
-                          zip: formData.zip.trim(),
-                          country: formData.country.trim(),
+                          address: digitalOnlyCart ? "" : formData.address.trim(),
+                          city: digitalOnlyCart ? "" : formData.city.trim(),
+                          zip: digitalOnlyCart ? "" : formData.zip.trim(),
+                          country: digitalOnlyCart ? "" : formData.country.trim(),
                           paymentMethod: "card",
                           paypalTransactionId: capture?.capture?.id || capture?.id || orderId,
                         });

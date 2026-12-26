@@ -40,7 +40,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const displayTitle = getProductTitle(product, language);
   const imgSrc = getProductImage(product);
   const isDigital = isDigitalProduct(product);
-  const deliveryEstimate = getEstimateForProduct(product, visitorCountryCode);
+  const deliveryEstimate = isDigital ? null : getEstimateForProduct(product, visitorCountryCode);
 
   const handleAddToCart = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -265,9 +265,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
             {isDigital ? (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/70 max-w-full whitespace-nowrap">
                 <FileArchive className="w-3 h-3 shrink-0" />
-                <span>{language === 'ka' ? 'ციფრული (.ZIP)' : 'Digital (.ZIP)'}</span>
+                <span>{language === 'ka' ? 'მყისიერი .ZIP ჩამოტვირთვა' : 'Instant ZIP Download'}</span>
               </span>
-            ) : (
+            ) : deliveryEstimate ? (
               <span
                 title={t('delivery.estimatedToCountry', {
                   country: deliveryEstimate.visitorCountryName,
@@ -279,7 +279,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
                 <span>{t('delivery.compactDays', { range: deliveryEstimate.rangeLabel })}</span>
                 <span className="text-[10px] leading-none shrink-0">{visitorCountryFlag}</span>
               </span>
-            )}
+            ) : null}
           </div>
         </div>
 

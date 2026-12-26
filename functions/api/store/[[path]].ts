@@ -249,7 +249,7 @@ function extractPublicDigitalFields(row: any, includePrivatePath = false) {
     try { rawFile = JSON.parse(rawFile); } catch { rawFile = null; }
   }
   const digitalFile =
-    rawFile && typeof rawFile === 'object'
+    type === 'digital' && rawFile && typeof rawFile === 'object'
       ? {
           ...(includePrivatePath && rawFile.storagePath ? { storagePath: String(rawFile.storagePath) } : {}),
           fileName: String(rawFile.fileName || 'download.zip'),
@@ -261,21 +261,26 @@ function extractPublicDigitalFields(row: any, includePrivatePath = false) {
       : undefined;
 
   const weightRaw = Number(row?.weightKg ?? row?.weight_kg ?? meta?.weightKg ?? 0);
-  const weightKg = Number.isFinite(weightRaw) && weightRaw > 0 ? weightRaw : undefined;
-  return { type, digitalFile, weightKg };
+  const weightKg = type === 'physical' && Number.isFinite(weightRaw) && weightRaw > 0 ? weightRaw : undefined;
+  const cleanMeta: Record<string, any> = { ...(meta && typeof meta === 'object' ? meta : {}), type };
+  if (type === 'digital') {
+    delete cleanMeta.weightKg;
+    if (digitalFile) cleanMeta.digitalFile = digitalFile;
+    else delete cleanMeta.digitalFile;
+  } else {
+    delete cleanMeta.digitalFile;
+  }
+  return { type, digitalFile, weightKg, metadata: cleanMeta };
 }
 
 async function loadFullProducts(db: D1Database, rawProducts: any[], includePrivatePath = false): Promise<any[]> {
   return parseAndFallbackProducts(rawProducts).map((p) => {
-    const { type, digitalFile, weightKg } = extractPublicDigitalFields(p, includePrivatePath);
-    const clone: any = { ...p, type };
+    const { type, digitalFile, weightKg, metadata } = extractPublicDigitalFields(p, includePrivatePath);
+    const clone: any = { ...p, type, metadata };
     if (digitalFile) clone.digitalFile = digitalFile;
     else delete clone.digitalFile;
     if (weightKg !== undefined) clone.weightKg = weightKg;
-    if (!includePrivatePath && clone.metadata && typeof clone.metadata === 'object' && clone.metadata.digitalFile) {
-      const { storagePath: _hidden, ...pubFile } = clone.metadata.digitalFile;
-      clone.metadata = { ...clone.metadata, digitalFile: pubFile };
-    }
+    else delete clone.weightKg;
     return clone;
   });
 }
@@ -478,25 +483,58 @@ async function upsertProductRelational(db: D1Database, p: any, tableColumns: Set
   const variantsStr = JSON.stringify(Array.isArray(p.variants) ? p.variants : []);
   const nowIso = new Date().toISOString();
 
-  let metaObj: Record<string, any> = {};
-  if (p.metadata && typeof p.metadata === 'object') {
-    metaObj = { ...p.metadata };
-  } else if (typeof p.metadata === 'string' && p.metadata.trim()) {
-    try { metaObj = JSON.parse(p.metadata); } catch {}
+  let existingRow: any = null;
+  try {
+    existingRow = await db.prepare('SELECT * FROM products WHERE id = ?').bind(id).first();
+  } catch {}
+
+  let existingMeta: Record<string, any> = {};
+  if (existingRow?.metadata && typeof existingRow.metadata === 'object') {
+    existingMeta = { ...existingRow.metadata };
+  } else if (typeof existingRow?.metadata === 'string' && existingRow.metadata.trim()) {
+    try { existingMeta = JSON.parse(existingRow.metadata); } catch {}
   }
+
+  let metaObj: Record<string, any> = { ...existingMeta };
+  if (p.metadata && typeof p.metadata === 'object') {
+    metaObj = { ...existingMeta, ...p.metadata };
+  } else if (typeof p.metadata === 'string' && p.metadata.trim()) {
+    try { metaObj = { ...existingMeta, ...JSON.parse(p.metadata) }; } catch {}
+  }
+
+  const incomingRawType =
+    p.type ?? p.productType ?? p.product_type ?? (p.metadata && typeof p.metadata === 'object' ? p.metadata.type : undefined);
+  const existingRawType =
+    existingRow?.type ?? existingRow?.product_type ?? existingRow?.productType ?? existingMeta?.type;
   const prodType: 'physical' | 'digital' =
-    String(p.type || p.productType || metaObj.type || 'physical').trim().toLowerCase() === 'digital'
+    String(incomingRawType ?? existingRawType ?? 'physical').trim().toLowerCase() === 'digital'
       ? 'digital'
       : 'physical';
   metaObj.type = prodType;
-  if (prodType === 'digital' && p.digitalFile && typeof p.digitalFile === 'object') {
-    metaObj.digitalFile = p.digitalFile;
-  } else if (prodType === 'physical') {
+
+  let existingDigitalFile: any =
+    existingRow?.digitalFile ?? existingRow?.digital_file ?? existingMeta?.digitalFile ?? null;
+  if (typeof existingDigitalFile === 'string') {
+    try { existingDigitalFile = JSON.parse(existingDigitalFile); } catch { existingDigitalFile = null; }
+  }
+  const incomingDigitalExplicitNull = Object.prototype.hasOwnProperty.call(p, 'digitalFile') && p.digitalFile === null;
+  if (prodType === 'digital') {
+    delete metaObj.weightKg;
+    if (p.digitalFile && typeof p.digitalFile === 'object') {
+      metaObj.digitalFile = p.digitalFile;
+    } else if (!incomingDigitalExplicitNull && existingDigitalFile && typeof existingDigitalFile === 'object') {
+      metaObj.digitalFile = existingDigitalFile;
+    } else {
+      delete metaObj.digitalFile;
+    }
+  } else {
     delete metaObj.digitalFile;
+    if (p.weightKg !== undefined && Number(p.weightKg) > 0) {
+      metaObj.weightKg = Number(p.weightKg);
+    }
   }
-  if (p.weightKg !== undefined && Number(p.weightKg) > 0) {
-    metaObj.weightKg = Number(p.weightKg);
-  }
+  const weightKgVal =
+    prodType === 'physical' && Number(metaObj.weightKg) > 0 ? Number(metaObj.weightKg) : null;
 
   const candidateMap: Record<string, any> = {
     id,
@@ -528,6 +566,9 @@ async function upsertProductRelational(db: D1Database, p: any, tableColumns: Set
     views: Number(p.views) || 0,
     badge,
     type: prodType,
+    product_type: prodType,
+    weight_kg: weightKgVal,
+    digital_file: metaObj.digitalFile ? JSON.stringify(metaObj.digitalFile) : null,
     metadata: JSON.stringify(metaObj),
     videos: videosStr,
     variants: variantsStr,
@@ -690,12 +731,13 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             if (row.variants) {
               try { variantsArr = typeof row.variants === 'string' ? JSON.parse(row.variants) : row.variants; } catch { variantsArr = []; }
             }
-            const { type, digitalFile, weightKg } = extractPublicDigitalFields(row, isAuthorizedAdmin);
+            const { type, digitalFile, weightKg, metadata } = extractPublicDigitalFields(row, isAuthorizedAdmin);
             return {
               id: String(row.id),
               type,
               ...(digitalFile ? { digitalFile } : {}),
               ...(weightKg !== undefined ? { weightKg } : {}),
+              metadata,
               title: row.name || row.title || '',
               titleKa: row.name_ka || row.title_ka || '',
               title_en: row.name || row.title || '',
@@ -794,13 +836,14 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             const primaryImg = imagesArr[0] || row.image || row.imageUrl || row.image_path || '';
             const titleVal = row.title || row.name || 'Product';
             const nameVal = row.name || row.title || 'Product';
-            const { type, digitalFile, weightKg } = extractPublicDigitalFields(row, isAuthorizedAdmin);
+            const { type, digitalFile, weightKg, metadata } = extractPublicDigitalFields(row, isAuthorizedAdmin);
 
             return {
               id: String(row.id),
               type,
               ...(digitalFile ? { digitalFile } : {}),
               ...(weightKg !== undefined ? { weightKg } : {}),
+              metadata,
               name: nameVal,
               title: titleVal,
               titleKa: row.name_ka || row.title_ka || titleVal,
@@ -1107,14 +1150,24 @@ export const onRequest: PagesFunction<Env> = async (context) => {
 
           const primaryImage = imagesArray[0] || p.image || '';
 
+          const { type: normType, digitalFile: normDigitalFile, weightKg: normWeightKg, metadata: normMeta } = extractPublicDigitalFields(p, true);
           sanitizedProducts.push({
             ...p,
+            type: normType,
+            ...(normDigitalFile ? { digitalFile: normDigitalFile } : {}),
+            ...(normWeightKg !== undefined ? { weightKg: normWeightKg } : {}),
+            metadata: normMeta,
             image: primaryImage,
             images: imagesArray,
           });
+          if (normType === 'physical') {
+            delete sanitizedProducts[sanitizedProducts.length - 1].digitalFile;
+          } else {
+            delete sanitizedProducts[sanitizedProducts.length - 1].weightKg;
+          }
 
           try {
-            await upsertProductRelational(db, p, tableColumns);
+            await upsertProductRelational(db, sanitizedProducts[sanitizedProducts.length - 1], tableColumns);
           } catch (relationalDbErr: any) {
             console.error('[D1 WRITE QUERY ERROR]: Relational DB product persistence error:', relationalDbErr);
             return jsonResponse({
@@ -1128,7 +1181,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
         await dbPut(db, 'products', JSON.stringify(sanitizedProducts));
         await dbPut(db, 'last_updated', lastUpdatedNew);
 
-        const returnedProducts = await loadFullProducts(db, sanitizedProducts);
+        const returnedProducts = await loadFullProducts(db, sanitizedProducts, true);
         return jsonResponse({ success: true, products: returnedProducts, lastUpdated: lastUpdatedNew });
       } catch (err: any) {
         return jsonResponse({ success: false, error: err?.message || 'Failed to save products' }, 500);
@@ -1189,14 +1242,22 @@ export const onRequest: PagesFunction<Env> = async (context) => {
             const primaryImage = cleanImages[0] || (await persistBase64InR2(r2Bucket, p.image || '', p.id));
             const imagesStr = JSON.stringify(cleanImages.length > 0 ? cleanImages : (primaryImage ? [primaryImage] : []));
 
-            sanitizedProducts.push({
+            const { type: normType, digitalFile: normDigitalFile, weightKg: normWeightKg, metadata: normMeta } = extractPublicDigitalFields(p, true);
+            const normalizedEntry: any = {
               ...p,
+              type: normType,
+              ...(normDigitalFile ? { digitalFile: normDigitalFile } : {}),
+              ...(normWeightKg !== undefined ? { weightKg: normWeightKg } : {}),
+              metadata: normMeta,
               image: primaryImage,
               images: imagesStr,
-            });
+            };
+            if (normType === 'physical') delete normalizedEntry.digitalFile;
+            else delete normalizedEntry.weightKg;
+            sanitizedProducts.push(normalizedEntry);
 
             try {
-              await upsertProductRelational(db, p, tableColumns);
+              await upsertProductRelational(db, normalizedEntry, tableColumns);
             } catch (relationalDbErr) {
               console.error('Relational DB product persistence error during sync:', relationalDbErr);
             }

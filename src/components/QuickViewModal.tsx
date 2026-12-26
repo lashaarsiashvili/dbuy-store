@@ -10,6 +10,7 @@ import { StorefrontVariantSelector, VariantSelectionPayload } from './ProductVar
 import { getVariantDisplayImage } from '../utils/variantUtils';
 import { getEstimateForProduct, getLocalizedCountryName } from '../utils/deliveryEstimate';
 import { resolveProductRating, formatReviewCountExact } from '../utils/productRating';
+import { isDigitalProduct, formatFileSize } from '../utils/productType';
 import { 
   X, 
   Star, 
@@ -25,7 +26,8 @@ import {
   Heart,
   CheckCircle2,
   ZoomIn,
-  ZoomOut
+  ZoomOut,
+  FileArchive
 } from 'lucide-react';
 
 export const QuickViewModal: React.FC = () => {
@@ -79,7 +81,8 @@ export const QuickViewModal: React.FC = () => {
 
   const displayTitle = getProductTitle(quickViewProduct, language);
   const displayDesc = getProductDescription(quickViewProduct, language);
-  const deliveryEstimate = getEstimateForProduct(quickViewProduct, visitorCountryCode);
+  const isDigital = isDigitalProduct(quickViewProduct);
+  const deliveryEstimate = isDigital ? null : getEstimateForProduct(quickViewProduct, visitorCountryCode);
   const localizedVisitorCountry = getLocalizedCountryName(visitorCountryCode, language);
 
   const cleanMainImg = getProductImage(quickViewProduct);
@@ -483,10 +486,17 @@ export const QuickViewModal: React.FC = () => {
 
             {/* Quick Guarantees Under Image */}
             <div className="mt-4 pt-3 border-t border-slate-200/80 dark:border-slate-800 grid grid-cols-2 gap-2 text-[11px] text-slate-600 dark:text-slate-300 font-medium">
-              <div className="flex items-center space-x-1.5 bg-white dark:bg-slate-900 p-2 rounded-xl border border-slate-200/60 dark:border-slate-800">
-                <Truck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                <span>{t('delivery.worldwideShipping')} ({t('delivery.compactDays', { range: deliveryEstimate.rangeLabel })})</span>
-              </div>
+              {isDigital ? (
+                <div className="flex items-center space-x-1.5 bg-indigo-50/80 dark:bg-indigo-950/50 p-2 rounded-xl border border-indigo-200/70 dark:border-indigo-900/60 text-indigo-700 dark:text-indigo-300">
+                  <FileArchive className="w-4 h-4 shrink-0" />
+                  <span>{language === 'ka' ? 'მყისიერი .ZIP ჩამოტვირთვა' : 'Instant ZIP Download'}</span>
+                </div>
+              ) : (
+                <div className="flex items-center space-x-1.5 bg-white dark:bg-slate-900 p-2 rounded-xl border border-slate-200/60 dark:border-slate-800">
+                  <Truck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span>{t('delivery.worldwideShipping')} ({t('delivery.compactDays', { range: deliveryEstimate?.rangeLabel || '2-5' })})</span>
+                </div>
+              )}
               <div className="flex items-center space-x-1.5 bg-white dark:bg-slate-900 p-2 rounded-xl border border-slate-200/60 dark:border-slate-800">
                 <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                 <span>{t('quickView.warranty30')}</span>
@@ -545,32 +555,68 @@ export const QuickViewModal: React.FC = () => {
                   )}
                 </div>
 
-                <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${
-                  quickViewProduct.stock > 0
-                    ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
-                    : 'bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800'
-                }`}>
-                  {quickViewProduct.stock > 0
-                    ? t('quickView.inStockCount', { count: quickViewProduct.stock })
-                    : t('products.outOfStock')}
-                </span>
+                {isDigital ? (
+                  <span className="inline-flex items-center gap-1 text-xs font-bold px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
+                    <FileArchive className="w-3.5 h-3.5 shrink-0" />
+                    <span>{language === 'ka' ? 'მყისიერი .ZIP ჩამოტვირთვა' : 'Instant ZIP Download'}</span>
+                  </span>
+                ) : (
+                  <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${
+                    quickViewProduct.stock > 0
+                      ? 'bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800'
+                      : 'bg-red-50 dark:bg-red-950 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800'
+                  }`}>
+                    {quickViewProduct.stock > 0
+                      ? t('quickView.inStockCount', { count: quickViewProduct.stock })
+                      : t('products.outOfStock')}
+                  </span>
+                )}
               </div>
 
-              {/* Geo-Aware Delivery Estimate */}
-              <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-900/60 text-xs">
-                <div className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
-                  <Truck className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {t('delivery.estimatedToCountry', {
-                      country: `${visitorCountryFlag} ${localizedVisitorCountry}`,
-                      range: deliveryEstimate.rangeLabel,
-                    })}
+              {/* Geo-Aware Delivery Estimate or Digital Download Panel */}
+              {isDigital ? (
+                <div className="flex items-start justify-between gap-2 px-3 py-2.5 rounded-xl bg-indigo-50/80 dark:bg-indigo-950/40 border border-indigo-200/70 dark:border-indigo-900/60 text-xs">
+                  <div className="flex items-start gap-2 text-indigo-800 dark:text-indigo-200 font-medium">
+                    <FileArchive className="w-4 h-4 shrink-0 mt-0.5 text-indigo-600 dark:text-indigo-400" />
+                    <div className="space-y-0.5">
+                      <p className="font-bold">
+                        {language === 'ka' ? 'მყისიერი .ZIP ჩამოტვირთვა' : 'Instant ZIP Download'}
+                      </p>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300">
+                        {language === 'ka'
+                          ? 'მიწოდების მისამართი არ სჭირდება. ბმული გააქტიურდება გადახდის შემდეგ.'
+                          : 'No shipping address required. Secure link unlocks after payment.'}
+                        {quickViewProduct.digitalFile?.sizeBytes ? ` • ${formatFileSize(quickViewProduct.digitalFile.sizeBytes)}` : ''}
+                        {quickViewProduct.digitalFile?.maxDownloads
+                          ? (language === 'ka'
+                              ? ` • მაქს. ${quickViewProduct.digitalFile.maxDownloads} ჩამოტვირთვა`
+                              : ` • Up to ${quickViewProduct.digitalFile.maxDownloads} downloads`)
+                          : ''}
+                      </p>
+                    </div>
+                  </div>
+                  {quickViewProduct.digitalFile?.version && (
+                    <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-white/90 dark:bg-slate-900 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/60 shrink-0">
+                      v{quickViewProduct.digitalFile.version}
+                    </span>
+                  )}
+                </div>
+              ) : deliveryEstimate ? (
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200/70 dark:border-emerald-900/60 text-xs">
+                  <div className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                    <Truck className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {t('delivery.estimatedToCountry', {
+                        country: `${visitorCountryFlag} ${localizedVisitorCountry}`,
+                        range: deliveryEstimate.rangeLabel,
+                      })}
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300 shrink-0">
+                    {deliveryEstimate.productOrigin === 'US' ? t('delivery.originUS') : t('delivery.originCN')}
                   </span>
                 </div>
-                <span className="text-[10px] font-bold uppercase text-slate-600 dark:text-slate-300 shrink-0">
-                  {deliveryEstimate.productOrigin === 'US' ? t('delivery.originUS') : t('delivery.originCN')}
-                </span>
-              </div>
+              ) : null}
 
               {variants.length > 0 && (
                 <StorefrontVariantSelector
@@ -634,11 +680,11 @@ export const QuickViewModal: React.FC = () => {
 
                 <button
                   onClick={handleAdd}
-                  disabled={quickViewProduct.stock <= 0}
+                  disabled={!isDigital && quickViewProduct.stock <= 0}
                   className={`flex-1 py-3.5 px-6 rounded-xl font-black text-sm flex items-center justify-center space-x-2 transition-all shadow-md cursor-pointer active:scale-95 duration-200 ${
                     added
                       ? 'animate-cart-pulse bg-emerald-600 hover:bg-emerald-700 text-white ring-4 ring-emerald-400/40 shadow-emerald-500/30'
-                      : quickViewProduct.stock > 0
+                      : isDigital || quickViewProduct.stock > 0
                       ? 'bg-blue-600 hover:bg-blue-500 text-white shadow-blue-600/25 hover:shadow-lg hover:scale-[1.01]'
                       : 'bg-slate-200 dark:bg-slate-800 text-slate-400 cursor-not-allowed'
                   }`}
@@ -674,8 +720,8 @@ export const QuickViewModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={handleBuyNow}
-                  disabled={quickViewProduct.stock <= 0}
-                  className="bg-[#FFB800] hover:bg-[#F2AE00] text-black font-bold uppercase tracking-wide h-12 w-full rounded-lg flex items-center justify-center transition-colors cursor-pointer"
+                  disabled={!isDigital && quickViewProduct.stock <= 0}
+                  className="bg-[#FFB800] hover:bg-[#F2AE00] text-black font-bold uppercase tracking-wide h-12 w-full rounded-lg flex items-center justify-center transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <span>{language === 'ka' ? 'ახლავე ყიდვა' : 'BUY NOW'}</span>
                 </button>
