@@ -840,7 +840,7 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
 
                     {Array.isArray(rev.reviewImages) && rev.reviewImages.length > 0 && (
                       <div className="flex flex-wrap gap-2 pt-1.5">
-                        {rev.reviewImages.map((imgUrl, imgIdx) => (
+                        {rev.reviewImages.filter((u) => typeof u === 'string' && u.trim()).map((imgUrl, imgIdx) => (
                           <a
                             key={imgIdx}
                             href={imgUrl}
@@ -849,7 +849,7 @@ export const ProductReviewsSection: React.FC<ProductReviewsSectionProps> = ({
                             className="w-14 h-14 rounded-xl border border-white/15 bg-slate-900 overflow-hidden block shrink-0 hover:scale-105 transition-transform"
                           >
                             <img
-                              src={imgUrl}
+                              src={imgUrl.trim()}
                               alt={`Review photo ${imgIdx + 1}`}
                               className="w-full h-full object-cover"
                               loading="lazy"

@@ -3285,13 +3285,15 @@ export const AdminCollageGenerator: React.FC = () => {
                     className="group rounded-xl border border-slate-800 hover:border-cyan-400 bg-[#131926] overflow-hidden text-left transition-colors cursor-pointer flex flex-col"
                   >
                     <div className="aspect-square w-full bg-white p-2 flex items-center justify-center overflow-hidden">
-                      <img
-                        src={img}
-                        alt={title}
-                        referrerPolicy="no-referrer"
-                        loading="lazy"
-                        className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-200"
-                      />
+                      {img?.trim() && (
+                        <img
+                          src={img.trim()}
+                          alt={title}
+                          referrerPolicy="no-referrer"
+                          loading="lazy"
+                          className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-200"
+                        />
+                      )}
                     </div>
                     <div className="p-2 space-y-0.5">
                       <p className="text-[11px] font-semibold text-white line-clamp-2 leading-tight">

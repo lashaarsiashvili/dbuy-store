@@ -168,8 +168,8 @@ export const Hero: React.FC = () => {
     return [raw, ''];
   }, [slide.secondaryText, variant]);
 
-  const desktopImg = slide.desktopBannerImage || '/uploads/ref-hero-everyday.jpg';
-  const mobileImg = slide.mobileBannerImage || desktopImg;
+  const desktopImg = slide.desktopBannerImage?.trim() || '/uploads/ref-hero-everyday.jpg';
+  const mobileImg = slide.mobileBannerImage?.trim() || desktopImg;
 
   // Exact gradient matches from the reference screenshots
   const accentGrad =

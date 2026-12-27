@@ -685,15 +685,17 @@ export const ProductDetailPage: React.FC = () => {
                         allowFullScreen
                       />
                     );
-                  } else {
+                  } else if (currentMediaItem.url?.trim()) {
                     return (
                       <video
-                        src={currentMediaItem.url}
+                        src={currentMediaItem.url.trim()}
                         controls
                         autoPlay
                         className="absolute inset-0 w-full h-full object-contain p-2"
                       />
                     );
+                  } else {
+                    return null;
                   }
                 })()
               ) : (
@@ -1553,14 +1555,14 @@ export const ProductDetailPage: React.FC = () => {
                       allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                       allowFullScreen
                     />
-                  ) : (
+                  ) : currentMediaItem.url?.trim() ? (
                     <video
-                      src={currentMediaItem.url}
+                      src={currentMediaItem.url.trim()}
                       controls
                       autoPlay
                       className="w-full h-full object-contain rounded-2xl"
                     />
-                  )}
+                  ) : null}
                 </div>
               ) : (
                 <div 

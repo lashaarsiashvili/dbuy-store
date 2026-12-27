@@ -364,12 +364,14 @@ export const AdminHomepageManager: React.FC = () => {
                     <div className="flex items-start gap-3">
                       {/* Thumbnail */}
                       <div className="w-20 h-14 rounded-lg overflow-hidden bg-slate-900 shrink-0 border border-slate-200 dark:border-slate-700 relative">
-                        <img
-                          src={slide.desktopBannerImage}
-                          alt={slide.title}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
+                        {slide.desktopBannerImage?.trim() && (
+                          <img
+                            src={slide.desktopBannerImage.trim()}
+                            alt={slide.title}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                        )}
                         <span className="absolute top-1 left-1 px-1.5 py-0.5 rounded bg-black/75 text-white text-[10px] font-bold tabular-nums">
                           #{slide.slideOrder}
                         </span>
@@ -490,12 +492,14 @@ export const AdminHomepageManager: React.FC = () => {
                       <span>Desktop Banner Image</span>
                     </label>
                     <div className="h-24 rounded-lg overflow-hidden bg-slate-950 border border-slate-200 dark:border-slate-700">
-                      <img
-                        src={newSlideDraft.desktopBannerImage}
-                        alt="Desktop preview"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
+                      {newSlideDraft.desktopBannerImage?.trim() && (
+                        <img
+                          src={newSlideDraft.desktopBannerImage.trim()}
+                          alt="Desktop preview"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      )}
                     </div>
                     <input
                       type="text"
@@ -514,12 +518,14 @@ export const AdminHomepageManager: React.FC = () => {
                       <span>Mobile Banner Image</span>
                     </label>
                     <div className="h-24 rounded-lg overflow-hidden bg-slate-950 border border-slate-200 dark:border-slate-700">
-                      <img
-                        src={newSlideDraft.mobileBannerImage}
-                        alt="Mobile preview"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
+                      {newSlideDraft.mobileBannerImage?.trim() && (
+                        <img
+                          src={newSlideDraft.mobileBannerImage.trim()}
+                          alt="Mobile preview"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      )}
                     </div>
                     <input
                       type="text"
@@ -670,12 +676,14 @@ export const AdminHomepageManager: React.FC = () => {
                     </div>
 
                     <div className="h-28 rounded-lg overflow-hidden bg-slate-950 border border-slate-200 dark:border-slate-700">
-                      <img
-                        src={activeEditingSlide.desktopBannerImage}
-                        alt="Desktop Banner"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
+                      {activeEditingSlide.desktopBannerImage?.trim() && (
+                        <img
+                          src={activeEditingSlide.desktopBannerImage.trim()}
+                          alt="Desktop Banner"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      )}
                     </div>
 
                     <input
@@ -719,12 +727,14 @@ export const AdminHomepageManager: React.FC = () => {
                     </div>
 
                     <div className="h-28 rounded-lg overflow-hidden bg-slate-950 border border-slate-200 dark:border-slate-700">
-                      <img
-                        src={activeEditingSlide.mobileBannerImage || activeEditingSlide.desktopBannerImage}
-                        alt="Mobile Banner"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
+                      {(activeEditingSlide.mobileBannerImage?.trim() || activeEditingSlide.desktopBannerImage?.trim()) && (
+                        <img
+                          src={activeEditingSlide.mobileBannerImage?.trim() || activeEditingSlide.desktopBannerImage.trim()}
+                          alt="Mobile Banner"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover"
+                        />
+                      )}
                     </div>
 
                     <input

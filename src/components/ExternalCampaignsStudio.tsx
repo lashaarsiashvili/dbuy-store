@@ -973,12 +973,16 @@ export const ExternalCampaignsStudio: React.FC<{ isKa?: boolean }> = ({ isKa = f
                       <span className="w-5 h-5 rounded-md bg-slate-900 dark:bg-slate-700 text-white text-[10px] font-mono font-bold flex items-center justify-center shrink-0">
                         {idx + 1}
                       </span>
-                      <img
-                        src={slot.imageUrl}
-                        alt={getProductTitle(prod)}
-                        referrerPolicy="no-referrer"
-                        className="w-8 h-8 rounded-md object-contain bg-white border border-slate-200 dark:border-slate-700 shrink-0"
-                      />
+                      {slot.imageUrl?.trim() ? (
+                        <img
+                          src={slot.imageUrl.trim()}
+                          alt={getProductTitle(prod)}
+                          referrerPolicy="no-referrer"
+                          className="w-8 h-8 rounded-md object-contain bg-white border border-slate-200 dark:border-slate-700 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded-md bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shrink-0" aria-hidden="true" />
+                      )}
                       <div className="min-w-0 flex-1">
                         <p className="text-[11px] font-semibold text-slate-900 dark:text-slate-100 truncate">
                           {getShortProductTitle(prod, 24)}
@@ -1082,13 +1086,15 @@ export const ExternalCampaignsStudio: React.FC<{ isKa?: boolean }> = ({ isKa = f
                       }`}
                     >
                       <div className="relative w-11 h-11 rounded-lg bg-white border border-slate-200 dark:border-slate-700 overflow-hidden shrink-0">
-                        <img
-                          src={imgUrl}
-                          alt={getProductTitle(prod)}
-                          referrerPolicy="no-referrer"
-                          loading="lazy"
-                          className="w-full h-full object-contain p-0.5"
-                        />
+                        {imgUrl?.trim() && (
+                          <img
+                            src={imgUrl.trim()}
+                            alt={getProductTitle(prod)}
+                            referrerPolicy="no-referrer"
+                            loading="lazy"
+                            className="w-full h-full object-contain p-0.5"
+                          />
+                        )}
                         {isSelected && (
                           <div className="absolute inset-0 bg-blue-600/20 flex items-center justify-center">
                             <span className="w-5 h-5 rounded-full bg-blue-600 text-white text-[10px] font-mono font-bold flex items-center justify-center">
@@ -1302,7 +1308,7 @@ export const ExternalCampaignsStudio: React.FC<{ isKa?: boolean }> = ({ isKa = f
                           Real product photo ({selectedSlotGallery.length})
                         </span>
                         <div className="flex flex-wrap gap-1.5">
-                          {selectedSlotGallery.map((url, idx) => (
+                          {selectedSlotGallery.filter((u) => typeof u === 'string' && u.trim()).map((url, idx) => (
                             <button
                               key={url}
                               type="button"
@@ -1315,7 +1321,7 @@ export const ExternalCampaignsStudio: React.FC<{ isKa?: boolean }> = ({ isKa = f
                               title={`Use real image #${idx + 1}`}
                             >
                               <img
-                                src={url}
+                                src={url.trim()}
                                 alt={`Photo ${idx + 1}`}
                                 referrerPolicy="no-referrer"
                                 className="w-full h-full object-contain"

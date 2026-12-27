@@ -23,7 +23,7 @@ const TrayProductImage: React.FC<{ src: string; alt: string }> = ({ src, alt }) 
     setFailed(false);
   }, [src]);
 
-  if (!src || failed) {
+  if (!src?.trim() || failed) {
     return (
       <div className="w-full h-full bg-slate-100 dark:bg-slate-800" aria-hidden="true" />
     );

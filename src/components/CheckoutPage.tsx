@@ -650,13 +650,21 @@ export const CheckoutPage: React.FC = () => {
                       item.selectedSize ? `Size: ${item.selectedSize}` : '',
                     ].filter(Boolean);
                     const variantDisplayLabel = variantParts.length > 0 ? variantParts.join(' · ') : item.selectedOption;
+                    const thumbSrc = (item.variantImage || item.product.image || parseImages(item.product.images)[0] || '').trim();
                     return (
                       <div key={idx} className="flex items-center space-x-3 text-xs">
-                        <img
-                          src={item.variantImage || item.product.image || parseImages(item.product.images)[0] || ''}
-                          alt={item.product.title}
-                          className="w-12 h-12 object-cover rounded-xl border border-slate-200 dark:border-slate-700 shrink-0"
-                        />
+                        {thumbSrc ? (
+                          <img
+                            src={thumbSrc}
+                            alt={item.product.title}
+                            className="w-12 h-12 object-cover rounded-xl border border-slate-200 dark:border-slate-700 shrink-0"
+                          />
+                        ) : (
+                          <div
+                            className="w-12 h-12 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
                         <div className="flex-1 min-w-0">
                           <h4 className="font-semibold text-slate-900 dark:text-white truncate">
                             {item.product.title}
