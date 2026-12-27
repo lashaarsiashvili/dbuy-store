@@ -48,6 +48,7 @@ import {
   AmexLogo,
 } from './PaymentLogos';
 import { analytics } from './AdminAnalyticsDashboard';
+import { SecurityTrustCard } from './SecurityTrustCard';
 
 const OfficialGooglePayMark = ({ height = 36 }: { height?: number }) => (
   <div
@@ -405,7 +406,7 @@ export const CheckoutPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-dvh bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 py-8 px-4 sm:px-6 lg:px-8">
+    <div className="min-h-dvh bg-[#f8fafc] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 py-8 px-4 sm:px-6 lg:px-8">
       <div className="max-w-6xl mx-auto space-y-8">
         
         {/* eBay Style Checkout Header */}
@@ -624,9 +625,9 @@ export const CheckoutPage: React.FC = () => {
               </div>
             </div>
 
-            {/* Right Column: Order Summary */}
-            <div className="lg:col-span-5">
-              <div className="bg-white dark:bg-slate-900 p-6 rounded-3xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-4 sticky top-6">
+            {/* Right Column: Order Summary & Security Trust Card */}
+            <div className="lg:col-span-5 space-y-6">
+              <div className="w-full bg-[#ffffff] dark:bg-[#0D162B] p-6 rounded-2xl border border-[#e2e8f0] dark:border-[#1E293B] shadow-sm space-y-4">
                 <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-3">
                   <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center space-x-2">
                     <ShoppingBag className="w-4 h-4 text-blue-600" />
@@ -741,11 +742,13 @@ export const CheckoutPage: React.FC = () => {
                   </div>
                 )}
 
-                <div className="pt-3 bg-slate-50 dark:bg-slate-800/50 p-3 rounded-2xl text-[11px] text-slate-500 flex items-center space-x-2">
-                  <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                <div className="pt-3 bg-[#f8fafc] dark:bg-[#162238]/70 border border-[#e2e8f0] dark:border-[#1E293B] p-3 rounded-xl text-[11px] text-slate-500 dark:text-[#A0AEC0] flex items-center space-x-2">
+                  <ShieldCheck className="w-4 h-4 text-[#00C285] shrink-0" />
                   <span>Backed by DBUY Store & PayPal Buyer Protection Policy.</span>
                 </div>
               </div>
+
+              <SecurityTrustCard compact />
             </div>
 
           </div>

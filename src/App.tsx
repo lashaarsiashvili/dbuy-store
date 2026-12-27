@@ -8,6 +8,7 @@ import { Hero } from './components/Hero';
 import { CategoryBrowse } from './components/CategoryBrowse';
 import { ProductGrid } from './components/ProductGrid';
 import { FeaturedPromoCardsSection } from './components/FeaturedPromoCardsSection';
+import { SecurityTrustCard } from './components/SecurityTrustCard';
 import { Footer } from './components/Footer';
 import { QuickViewModal } from './components/QuickViewModal';
 import { CartDrawer } from './components/CartDrawer';
@@ -405,6 +406,11 @@ const MainLayout: React.FC = () => {
             <CategoryBrowse />
             <FeaturedPromoCardsSection />
             <ProductGrid />
+            <div className="w-full bg-[#060B17] py-12 sm:py-16 px-4 sm:px-6 lg:px-8 border-t border-[#162238]">
+              <div className="max-w-4xl mx-auto">
+                <SecurityTrustCard />
+              </div>
+            </div>
           </>
         )}
 
