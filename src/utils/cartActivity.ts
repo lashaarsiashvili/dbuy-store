@@ -22,6 +22,15 @@ function generateAnonId(): string {
   return `g_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+export function createAnalyticsEventId(prefix = 'ev'): string {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `${prefix}_${crypto.randomUUID()}`;
+    }
+  } catch {}
+  return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
 function readCookie(name: string): string {
   if (typeof document === 'undefined' || !document.cookie) return '';
   for (const part of document.cookie.split(';')) {
@@ -156,7 +165,9 @@ export function trackCartEvent(payload: TrackCartEventPayload): void {
       headers['Authorization'] = `Bearer ${sessionToken}`;
     }
 
+    const event_id = createAnalyticsEventId('ce');
     const body = JSON.stringify({
+      event_id,
       event_type: payload.event_type,
       product_id,
       product_title,

@@ -1828,10 +1828,10 @@ export const AdminDashboard: React.FC = () => {
     }
   }, []);
 
-  // Fetch product views on mount and when navigating pagination or switching tabs
+  // Fetch product views once on mount (pagination reuses already-loaded product view counts)
   useEffect(() => {
     fetchProductViews();
-  }, [fetchProductViews, adminProductPage]);
+  }, [fetchProductViews]);
 
   // Sync known view counts from products array into productViewsMap
   useEffect(() => {

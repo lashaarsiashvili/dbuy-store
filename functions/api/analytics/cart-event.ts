@@ -17,6 +17,11 @@ import {
   type CartEventType,
 } from '../../_helpers/cartEventsDb';
 
+import {
+  claimEventId,
+  buildCartSummaryStatements,
+} from '../../_helpers/analyticsAggregator';
+
 function generateEventId(): string {
   try {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -116,10 +121,31 @@ export const onRequestPost = async (context: { request: Request; env: any }) => 
     const userId = sessionActor.userId;
     const userEmail = sessionActor.userEmail || fallbackEmail;
 
-    const id = generateEventId();
+    const rawClientEventId = typeof body.event_id === 'string' ? body.event_id.trim().slice(0, 128) : '';
+    const id = rawClientEventId && rawClientEventId.length >= 4 ? rawClientEventId : generateEventId();
     const createdAt = new Date().toISOString();
 
-    await db
+    const claimed = await claimEventId(db, id, createdAt);
+    if (!claimed) {
+      return json(
+        {
+          ok: true,
+          success: true,
+          id,
+          deduplicated: true,
+          event_type: eventType,
+          actor_type: actorType,
+          user_email: userEmail,
+          country,
+          city,
+          device,
+          created_at: createdAt,
+        },
+        200
+      );
+    }
+
+    const insertCartStmt = db
       .prepare(
         `INSERT INTO cart_events (
            id, event_type, actor_type, user_id, user_email, anon_id,
@@ -143,8 +169,26 @@ export const onRequestPost = async (context: { request: Request; env: any }) => 
         quantity,
         priceUsd,
         createdAt
-      )
-      .run();
+      );
+
+    const summaryStmts = buildCartSummaryStatements(db, {
+      eventType,
+      productId,
+      quantity,
+      createdAtIso: createdAt,
+    });
+
+    try {
+      if (typeof db.batch === 'function') {
+        await db.batch([insertCartStmt, ...summaryStmts]);
+      } else {
+        await insertCartStmt.run();
+        for (const s of summaryStmts) await s.run().catch(() => {});
+      }
+    } catch {
+      // Fallback: if Migration 0014 summary tables are not yet applied, guarantee raw cart_events write still succeeds.
+      await insertCartStmt.run();
+    }
 
     return json(
       {

@@ -473,12 +473,28 @@ export async function queryCartActivityFromD1(
     throw new Error(`cart_events summary query failed: ${formatD1Error(err)}`);
   }
 
+  let totalAddEvents = Number(summaryRow?.total_add_events) || 0;
+  let removedCount = Number(summaryRow?.removed_count) || 0;
+
+  // Prefer precomputed daily summary totals when available for `all` range so KPIs remain accurate and fast
+  if (range === 'all') {
+    try {
+      const preRow: any = await db
+        .prepare('SELECT COALESCE(SUM(cart_adds), 0) AS adds, COALESCE(SUM(cart_removes), 0) AS removes FROM analytics_daily_summary')
+        .first();
+      if (preRow && (Number(preRow.adds) > 0 || Number(preRow.removes) > 0)) {
+        totalAddEvents = Math.max(totalAddEvents, Number(preRow.adds) || 0);
+        removedCount = Math.max(removedCount, Number(preRow.removes) || 0);
+      }
+    } catch {}
+  }
+
   const summary: CartActivitySummary = {
-    totalAddEvents: Number(summaryRow?.total_add_events) || 0,
+    totalAddEvents,
     uniquePeopleCount: Number(summaryRow?.unique_people_count) || 0,
     googleUsersCount: Number(summaryRow?.google_users_count) || 0,
     guestUsersCount: Number(summaryRow?.guest_users_count) || 0,
-    removedCount: Number(summaryRow?.removed_count) || 0,
+    removedCount,
   };
 
   const eventClauses = [...rangeClauses];

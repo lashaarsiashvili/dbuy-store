@@ -319,12 +319,20 @@ export function logNewVisitor(
   const updated = [newLog, ...currentLogs];
   saveVisitorLogs(updated);
 
-  // Send to backend tracker asynchronously
+  // Send to backend tracker asynchronously with idempotent event_id and unified anon_id
+  let anonId = 'anonymous';
+  try {
+    anonId = (localStorage.getItem('dbuy_anon_id') || '').trim() || 'anonymous';
+  } catch {}
   fetch('/api/track', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
+      event_id: newLog.id,
+      event_type: 'page_view',
       type: 'visit',
+      session_id: anonId,
+      anon_id: anonId !== 'anonymous' ? anonId : undefined,
       country: geo.country,
       countryCode: geo.code,
       referrer: detectPostHogTrafficSource(),

@@ -148,6 +148,12 @@ export const ProductDetailPage: React.FC = () => {
   const touchStartRef = React.useRef<{ dist: number; zoom: number; x: number; y: number; panX: number; panY: number } | null>(null);
 
   useEffect(() => {
+    if (product?.id) {
+      incrementProductViews(product.id, { skipNetwork: true });
+    }
+  }, [product?.id]);
+
+  useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
     setActiveImageIndex(0);
     setSelectedVariantIndex(0);
@@ -158,7 +164,6 @@ export const ProductDetailPage: React.FC = () => {
       setActiveVariant(parsedVars[0] || null);
       const activeTitle = getProductTitle(product, language);
       recordVisit(`Product: ${activeTitle}`);
-      incrementProductViews(product.id);
 
       // Synchronize reviews state with reviewService + saved product ratings
       try {

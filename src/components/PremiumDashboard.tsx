@@ -286,7 +286,7 @@ export default function PremiumDashboard() {
     const fetchActiveNow = async () => {
       if (document.hidden) return;
       try {
-        const res = await fetch('/api/analytics?nocache=1', {
+        const res = await fetch('/api/analytics?mode=live&nocache=1', {
           credentials: 'include',
           cache: 'no-store',
           headers: { 'Cache-Control': 'no-store' },
@@ -568,12 +568,12 @@ export default function PremiumDashboard() {
     [sessionCacheKey, dateFilter, customStartDate, customEndDate, adminSecretSlug, storeUser?.sessionToken]
   );
 
-  // Initial fetch + immediate re-fetch on auth/session change + 60s refresh
+  // Initial fetch + immediate re-fetch on auth/session change + 60s refresh (uses server 20s cache unless manually synced)
   useEffect(() => {
-    fetchDashboardStats(false, true);
+    fetchDashboardStats(false, false);
 
     const pollInterval = setInterval(() => {
-      fetchDashboardStats(true, true);
+      fetchDashboardStats(true, false);
     }, CLIENT_ANALYTICS_CACHE_TTL_MS);
 
     const handleLiveEvent = () => {

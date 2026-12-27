@@ -1,12 +1,13 @@
 import { verifyAdminRequestDetailed, getOrderCorsHeaders } from '../../_helpers/ordersDb';
 import { countCartAddEventsInWindow } from '../../_helpers/cartEventsDb';
+import { readEventDrivenDashboardSummaries } from '../../_helpers/analyticsAggregator';
 
 const POSTHOG_PROJECT_ID = '661027';
 const POSTHOG_PROJECT_TOKEN = 'phc_xBZDpwYNkS5gaEPe5EAT3wcBSyeSryw9wYY3qnEsMErJ';
 const POSTHOG_API_HOST = 'https://us.posthog.com';
 
 const DAY_MS = 86400000;
-const ANALYTICS_CACHE_TTL_MS = 60_000; // 60-second short cache per date filter
+const ANALYTICS_CACHE_TTL_MS = 20_000; // 20-second short cache per date filter (bypassed on explicit refresh=true)
 const MAX_CACHE_ENTRIES = 60;
 
 const PAID_ORDER_STATUSES = new Set([
@@ -786,8 +787,8 @@ export const onRequest: PagesFunction<any> = async (context) => {
   const window = resolveDateWindow(range, startDate, endDate, tzOffsetMinutes);
   const cacheKey = `${window.range}|${window.startSql}|${window.endSql}|${window.tzOffsetMinutes}`;
 
-  // Always query fresh authenticated stats so login/account switch never shows stale cached data.
-  if (false && !bypassCache) {
+  // Short 20s server-side cache per (dateRange, tzOffset) unless explicit refresh=true is requested.
+  if (!bypassCache) {
     const cached = statsResponseCache.get(cacheKey);
     if (cached && Date.now() < cached.expiresAt) {
       return new Response(JSON.stringify(cached.payload), {
@@ -890,11 +891,7 @@ export const onRequest: PagesFunction<any> = async (context) => {
       try {
         const orderCols = await getTableColumns(db, 'orders');
         if (orderCols.size > 0) {
-          const countRow = await db
-            .prepare('SELECT COUNT(*) AS cnt FROM orders')
-            .first()
-            .catch(() => null);
-          diagnostics.ordersTableCount = Number(countRow?.cnt ?? 0);
+          diagnostics.ordersTableCount = null;
 
           const amountCols = ['total_amount', 'total', 'subtotal'].filter((c) => orderCols.has(c));
           const amountExpr =
@@ -1112,6 +1109,7 @@ export const onRequest: PagesFunction<any> = async (context) => {
       }
     }
 
+    let summaryCartAddsFromPrecomputed: number | null = null;
     if (phUnified) {
       telemetrySource = 'posthog';
       total_views = phUnified.total_views;
@@ -1158,16 +1156,57 @@ export const onRequest: PagesFunction<any> = async (context) => {
         .map(([code, users]) => ({ code, users }))
         .sort((a, b) => b.users - a.users);
     } else if (db) {
-      // Strictly read-only SQL Aggregation on D1 store_events with schema-aware column guards
-      try {
-        const eventCols = await getTableColumns(db, 'store_events');
-        if (eventCols.size > 0) {
-          telemetrySource = 'd1';
-          const countRow = await db
-            .prepare('SELECT COUNT(*) AS cnt FROM store_events')
-            .first()
-            .catch(() => null);
-          diagnostics.storeEventsTableCount = Number(countRow?.cnt ?? 0);
+      // Event-driven fast path: read ONLY lightweight precomputed Migration 0014 summary tables
+      // instead of scanning raw `store_events` history on every dashboard refresh.
+      const startDay = formatDateInOffset(window.startMs, window.tzOffsetMinutes);
+      const endDay = formatDateInOffset(window.endMs - 1, window.tzOffsetMinutes);
+      const precomputed = await readEventDrivenDashboardSummaries(db, {
+        startDay,
+        endDay,
+        isSingleDay: window.isSingleDay,
+        isAllTime: window.isAllTime,
+      });
+
+      if (precomputed) {
+        telemetrySource = 'd1';
+        total_views = precomputed.total_views;
+        total_visitors = precomputed.total_visitors;
+        total_add_to_cart = precomputed.total_add_to_cart;
+        summaryCartAddsFromPrecomputed = precomputed.total_add_to_cart;
+
+        for (const row of precomputed.chartRows) {
+          if (!row.time) continue;
+          if (!bucketMap[row.time]) {
+            bucketMap[row.time] = {
+              time: row.time,
+              views: 0,
+              carts: 0,
+              purchases: paidOrdersByBucket[row.time] || row.purchases || 0,
+            };
+          }
+          bucketMap[row.time].views += row.views;
+          bucketMap[row.time].carts += row.carts;
+        }
+
+        for (const row of precomputed.productRows) {
+          if (!row.rawId) continue;
+          const entry = ensureRawProduct(row.rawId);
+          entry.views += row.views;
+          entry.carts += row.carts;
+          if (entry.purchases === 0 && row.purchases > 0) {
+            entry.purchases = row.purchases;
+          }
+        }
+
+        topCountries = precomputed.countryRows;
+        topSources = precomputed.sourceRows;
+      } else {
+        // Fallback ONLY if Migration 0014 summary tables have not been created/backfilled yet.
+        try {
+          const eventCols = await getTableColumns(db, 'store_events');
+          if (eventCols.size > 0) {
+            telemetrySource = 'd1';
+            diagnostics.storeEventsTableCount = null;
 
           const hasIsTestCol = eventCols.has('is_test');
           const hasIdCol = eventCols.has('id');
@@ -1389,8 +1428,9 @@ export const onRequest: PagesFunction<any> = async (context) => {
             }))
             .filter((r: any) => r.visits > 0);
         }
-      } catch (err: any) {
-        diagnostics.warnings.push(`store_events query error: ${err?.message || 'unknown'}`);
+        } catch (err: any) {
+          diagnostics.warnings.push(`store_events query error: ${err?.message || 'unknown'}`);
+        }
       }
     }
 
@@ -1452,10 +1492,13 @@ export const onRequest: PagesFunction<any> = async (context) => {
       )
       .slice(0, 20);
 
-    // Always read Add to Cart KPI directly from D1 `cart_events` so it never stays stuck at 0
-    // when PostHog personal API read key is missing.
+    // Reuse precomputed cart_adds when Migration 0014 summary tables answered the request;
+    // otherwise read from `cart_events` indexed window query.
     let cart_events_add_count = 0;
-    if (db) {
+    if (summaryCartAddsFromPrecomputed !== null) {
+      cart_events_add_count = summaryCartAddsFromPrecomputed;
+      total_add_to_cart = Math.max(cart_events_add_count, total_add_to_cart);
+    } else if (db) {
       const cartCountResult = await countCartAddEventsInWindow(
         db,
         window.isAllTime ? null : window.startIso,

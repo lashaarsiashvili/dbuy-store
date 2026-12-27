@@ -12,6 +12,7 @@ import {
   grantEntitlementsForPaidOrder,
   verifyPaymentWebhookRequest,
 } from '../../_helpers/digitalDownloads';
+import { recordPaidOrderEventDriven } from '../../_helpers/analyticsAggregator';
 
 export const onRequest = async (context: { request: Request; env: any }) => {
   const { request, env } = context;
@@ -99,6 +100,13 @@ export const onRequest = async (context: { request: Request; env: any }) => {
       );
     }
 
+    const prevStatuses = [order.status, order.paymentStatus]
+      .map((s) => String(s || '').trim().toLowerCase())
+      .filter(Boolean);
+    const wasAlreadyPaid = prevStatuses.some((s) =>
+      ['paid', 'completed', 'processing', 'shipped', 'delivered', 'captured', 'confirmed', 'succeeded'].includes(s)
+    );
+
     const paidAt = new Date().toISOString();
     await persistOrderUpdate(db, orderId, {
       status: 'paid',
@@ -106,6 +114,15 @@ export const onRequest = async (context: { request: Request; env: any }) => {
       paidAt,
       fulfillmentStatus: order.isDigitalOnly ? 'paid' : order.fulfillmentStatus || 'Processing',
     });
+
+    if (!wasAlreadyPaid) {
+      await recordPaidOrderEventDriven(db, {
+        id: orderId,
+        total: Number(order.total ?? order.total_amount ?? 0),
+        paidAt,
+        items: Array.isArray(order.items) ? order.items : [],
+      });
+    }
 
     const entitlements = await grantEntitlementsForPaidOrder(
       db,

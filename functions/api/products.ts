@@ -109,147 +109,20 @@ export const onRequest: PagesFunction<any> = async (context) => {
       const limit = (limitParam && limitParam !== 'all' && limitParam !== '0' && limitParam !== '-1') ? parseInt(limitParam, 10) : null;
       const offset = offsetParam ? parseInt(offsetParam, 10) : 0;
 
-      // Aggregate views from store_events and analytics_visits
+      // Event-driven read: read maintained `products.views` directly instead of scanning
+      // `store_events` (twice) and `analytics_visits` on every storefront catalog load.
       const viewsMap: Record<string, number> = {};
-      try {
-        const evRes = await env.DB.prepare(`
-          SELECT 
-            COALESCE(
-              NULLIF(TRIM(item_id), ''),
-              CASE 
-                WHEN LOWER(page_path) LIKE '/product/%' THEN 
-                  RTRIM(
-                    CASE 
-                      WHEN instr(substr(page_path, 10), '?') > 0 
-                        THEN substr(substr(page_path, 10), 1, instr(substr(page_path, 10), '?') - 1)
-                      ELSE substr(page_path, 10)
-                    END,
-                    '/'
-                  )
-                ELSE ''
-              END
-            ) AS product_key,
-            COUNT(*) AS views_count
-          FROM store_events
-          WHERE LOWER(TRIM(COALESCE(event_type, ''))) IN ('page_view', '$pageview')
-          GROUP BY product_key
-        `).all();
-        if (Array.isArray(evRes?.results)) {
-          for (const row of evRes.results) {
-            if (row && row.product_key) {
-              const k = String(row.product_key).trim();
-              const c = Number(row.views_count) || 0;
-              if (k && c > 0) viewsMap[k] = (viewsMap[k] || 0) + c;
-            }
-          }
-        }
-      } catch (e) {}
-
-      try {
-        const visRes = await env.DB.prepare(`
-          SELECT 
-            RTRIM(
-              CASE 
-                WHEN instr(substr(path, 10), '?') > 0 
-                  THEN substr(substr(path, 10), 1, instr(substr(path, 10), '?') - 1)
-                ELSE substr(path, 10)
-              END,
-              '/'
-            ) AS product_key,
-            COUNT(*) AS views_count
-          FROM analytics_visits
-          WHERE LOWER(path) LIKE '/product/%'
-          GROUP BY product_key
-        `).all();
-        if (Array.isArray(visRes?.results)) {
-          for (const row of visRes.results) {
-            if (row && row.product_key) {
-              const k = String(row.product_key).trim();
-              const c = Number(row.views_count) || 0;
-              if (k && c > 0) viewsMap[k] = (viewsMap[k] || 0) + c;
-            }
-          }
-        }
-      } catch (e) {}
 
       let results: any[] = [];
       try {
-        // Attempt LEFT JOIN with store_events for single-query aggregated views
         if (limit !== null && !isNaN(limit) && limit > 0) {
-          try {
-            const joinRes = await env.DB.prepare(`
-              SELECT 
-                p.*,
-                COALESCE(p.views, p.view_count, 0) AS direct_views,
-                COALESCE(ev.event_views, 0) AS event_views
-              FROM products p
-              LEFT JOIN (
-                SELECT 
-                  COALESCE(
-                    NULLIF(TRIM(item_id), ''),
-                    CASE 
-                      WHEN LOWER(page_path) LIKE '/product/%' THEN 
-                        RTRIM(
-                          CASE 
-                            WHEN instr(substr(page_path, 10), '?') > 0 
-                              THEN substr(substr(page_path, 10), 1, instr(substr(page_path, 10), '?') - 1)
-                            ELSE substr(page_path, 10)
-                          END,
-                          '/'
-                        )
-                      ELSE ''
-                    END
-                  ) AS matched_id,
-                  COUNT(*) AS event_views
-                FROM store_events
-                WHERE LOWER(TRIM(COALESCE(event_type, ''))) IN ('page_view', '$pageview')
-                GROUP BY matched_id
-              ) ev ON (ev.matched_id = p.id OR (p.slug IS NOT NULL AND ev.matched_id = p.slug))
-              ORDER BY p.created_at DESC
-              LIMIT ? OFFSET ?
-            `).bind(limit, offset).all();
-            results = Array.isArray(joinRes?.results) ? joinRes.results : [];
-          } catch (joinErr) {
-            const queryRes = await env.DB.prepare('SELECT * FROM products ORDER BY created_at DESC LIMIT ? OFFSET ?').bind(limit, offset).all();
-            results = Array.isArray(queryRes?.results) ? queryRes.results : [];
-          }
+          const queryRes = await env.DB.prepare('SELECT * FROM products ORDER BY created_at DESC LIMIT ? OFFSET ?')
+            .bind(limit, offset)
+            .all();
+          results = Array.isArray(queryRes?.results) ? queryRes.results : [];
         } else {
-          try {
-            const joinRes = await env.DB.prepare(`
-              SELECT 
-                p.*,
-                COALESCE(p.views, p.view_count, 0) AS direct_views,
-                COALESCE(ev.event_views, 0) AS event_views
-              FROM products p
-              LEFT JOIN (
-                SELECT 
-                  COALESCE(
-                    NULLIF(TRIM(item_id), ''),
-                    CASE 
-                      WHEN LOWER(page_path) LIKE '/product/%' THEN 
-                        RTRIM(
-                          CASE 
-                            WHEN instr(substr(page_path, 10), '?') > 0 
-                              THEN substr(substr(page_path, 10), 1, instr(substr(page_path, 10), '?') - 1)
-                            ELSE substr(page_path, 10)
-                          END,
-                          '/'
-                        )
-                      ELSE ''
-                    END
-                  ) AS matched_id,
-                  COUNT(*) AS event_views
-                FROM store_events
-                WHERE LOWER(TRIM(COALESCE(event_type, ''))) IN ('page_view', '$pageview')
-                GROUP BY matched_id
-              ) ev ON (ev.matched_id = p.id OR (p.slug IS NOT NULL AND ev.matched_id = p.slug))
-              ORDER BY p.created_at DESC
-            `).all();
-            results = Array.isArray(joinRes?.results) ? joinRes.results : [];
-          } catch (joinErr) {
-            const queryRes = await env.DB.prepare('SELECT * FROM products ORDER BY created_at DESC').all();
-            results = Array.isArray(queryRes?.results) ? queryRes.results : [];
-          }
+          const queryRes = await env.DB.prepare('SELECT * FROM products ORDER BY created_at DESC').all();
+          results = Array.isArray(queryRes?.results) ? queryRes.results : [];
         }
       } catch (err) {
         console.error('[D1 GET Error]:', err);
@@ -464,14 +337,14 @@ export const onRequest: PagesFunction<any> = async (context) => {
         };
       });
 
-      // Read-only aggregation of product_reviews counts & average ratings
+      // Read precomputed product_review_summaries (1 row per reviewed product; falls back safely if not yet migrated)
       const reviewSummariesMap: Record<string, { count: number; averageRating: number }> = {};
       try {
-        const revAgg = await env.DB.prepare(
-          'SELECT product_id, COUNT(*) AS review_count, AVG(rating) AS avg_rating FROM product_reviews GROUP BY product_id'
+        const revSumRes = await env.DB.prepare(
+          'SELECT product_id, review_count, avg_rating FROM product_review_summaries WHERE review_count > 0'
         ).all();
-        if (Array.isArray(revAgg?.results)) {
-          for (const row of revAgg.results) {
+        if (Array.isArray(revSumRes?.results)) {
+          for (const row of revSumRes.results) {
             const pid = String(row?.product_id || '').trim();
             const cnt = Number(row?.review_count) || 0;
             const avg = Number(row?.avg_rating) || 0;
@@ -483,7 +356,26 @@ export const onRequest: PagesFunction<any> = async (context) => {
             }
           }
         }
-      } catch {}
+      } catch {
+        try {
+          const revAgg = await env.DB.prepare(
+            'SELECT product_id, COUNT(*) AS review_count, AVG(rating) AS avg_rating FROM product_reviews GROUP BY product_id'
+          ).all();
+          if (Array.isArray(revAgg?.results)) {
+            for (const row of revAgg.results) {
+              const pid = String(row?.product_id || '').trim();
+              const cnt = Number(row?.review_count) || 0;
+              const avg = Number(row?.avg_rating) || 0;
+              if (pid && cnt > 0 && avg > 0) {
+                reviewSummariesMap[pid] = {
+                  count: cnt,
+                  averageRating: Math.round(avg * 10) / 10,
+                };
+              }
+            }
+          }
+        } catch {}
+      }
 
       // Read-only merge of saved Amazon rating metadata from store_kv (if present)
       try {

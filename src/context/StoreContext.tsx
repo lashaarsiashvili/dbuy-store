@@ -151,7 +151,7 @@ interface StoreContextType {
   deleteProduct: (id: string) => void;
   clearAllProducts: () => void;
   resetProductsDatabase: () => Promise<void>;
-  incrementProductViews: (productId: string) => Promise<void>;
+  incrementProductViews: (productId: string, opts?: { skipNetwork?: boolean }) => Promise<void>;
 
   // Wishlist
   wishlist: string[];
@@ -1802,11 +1802,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     addToast(language === 'ka' ? `პროდუქტი წაიშალა` : `Product deleted`, 'info');
   };
 
-  const incrementProductViews = async (productId: string) => {
+  const incrementProductViews = async (productId: string, opts?: { skipNetwork?: boolean }) => {
     setProducts(prev =>
       prev.map(p => (p.id === productId ? { ...p, views: (Number(p.views) || 0) + 1 } : p))
     );
-    analytics.trackProductView(productId);
+    if (!opts?.skipNetwork) {
+      analytics.trackProductView(productId);
+    }
   };
 
   const [selectedCategoryState, setSelectedCategoryState] = useState<Category>('all');
@@ -2700,7 +2702,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setProducts(prev =>
       prev.map(p => (p.id === product.id ? { ...p, cartAdds: (p.cartAdds ?? 0) + quantity } : p))
     );
-    analytics.trackAddToCart(product.id, isAdmin);
+    // Mirror to PostHog Cloud only; D1 persistence + summary counters are updated atomically by trackCartEvent below.
+    analytics.trackAddToCart(product.id, isAdmin, { skipBackendMirror: true });
     const primaryImg =
       variantImage ||
       cartProduct.image ||

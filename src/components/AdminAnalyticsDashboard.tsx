@@ -8,6 +8,7 @@ import {
 import PremiumDashboard from './PremiumDashboard';
 import { isExcludedAdminDevice } from '../utils/analytics';
 import { safeCapture, detectPostHogTrafficSource, getPostHogSessionId } from '../lib/posthog';
+import { getOrCreateAnonId, createAnalyticsEventId } from '../utils/cartActivity';
 
 export interface AnalyticsStorage {
   dailyVisits: Record<string, number>;
@@ -35,14 +36,24 @@ export const isUserAdmin = (): boolean => {
 };
 
 export const trackStoreEvent = (
-  eventName: 'page_view' | 'add_to_cart' | 'begin_checkout' | string,
-  data?: { itemId?: string; itemName?: string; price?: number; revenue?: number; [key: string]: any }
+  eventName: 'page_view' | 'product_view' | 'add_to_cart' | 'begin_checkout' | string,
+  data?: {
+    itemId?: string;
+    itemName?: string;
+    price?: number;
+    revenue?: number;
+    eventId?: string;
+    skipBackendMirror?: boolean;
+    [key: string]: any;
+  }
 ) => {
   if (typeof window === 'undefined' || isUserAdmin()) return;
   try {
     const referrer = detectPostHogTrafficSource();
-    const sessionId = getPostHogSessionId();
+    const anonId = getOrCreateAnonId();
+    const sessionId = anonId && anonId !== 'server' ? anonId : getPostHogSessionId();
     const currentPath = window.location.pathname || '/';
+    const eventId = data?.eventId || createAnalyticsEventId('ev');
 
     // 1. Send directly to PostHog US Cloud (Project ID: 661027)
     safeCapture(eventName, {
@@ -52,13 +63,18 @@ export const trackStoreEvent = (
       product_name: data?.itemName,
       referrer,
       path: currentPath,
+      anon_id: anonId,
     });
 
-    // 2. Mirror once to backend /api/track (D1 / Express analytics)
+    // Skip duplicate /api/track D1 write when another dedicated endpoint (e.g. cart-event) handles D1 atomically
+    if (data?.skipBackendMirror) return;
+
+    // 2. Mirror once to backend /api/track (D1 event-driven aggregator)
     const payload = {
+      event_id: eventId,
       event_type: eventName,
       type:
-        eventName === 'page_view'
+        eventName === 'page_view' || eventName === 'product_view'
           ? data?.itemId
             ? 'product_view'
             : 'visit'
@@ -66,6 +82,7 @@ export const trackStoreEvent = (
             ? 'cart'
             : 'checkout',
       session_id: sessionId,
+      anon_id: anonId,
       page_path: currentPath,
       path: currentPath,
       item_id: data?.itemId ? String(data.itemId) : null,
@@ -77,6 +94,7 @@ export const trackStoreEvent = (
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      keepalive: true,
     }).catch(() => {});
   } catch {}
 };
@@ -88,23 +106,35 @@ export const analytics = {
   },
   trackHeartbeat: async (path?: string) => {
     if (isUserAdmin()) return;
+    const anonId = getOrCreateAnonId();
+    const sessionId = anonId && anonId !== 'server' ? anonId : getPostHogSessionId();
     fetch('/api/track', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         type: 'heartbeat',
         event_type: 'heartbeat',
+        session_id: sessionId,
+        anon_id: anonId,
         path: path || (typeof window !== 'undefined' ? window.location.pathname : '/'),
+        referrer: detectPostHogTrafficSource(),
       }),
     }).catch(() => {});
   },
   trackProductView: async (productId?: string | number) => {
     if (!productId || isUserAdmin()) return;
-    trackStoreEvent('page_view', { itemId: String(productId) });
+    trackStoreEvent('product_view', { itemId: String(productId) });
   },
-  trackAddToCart: async (productId?: string | number, isAdmin: boolean = false) => {
+  trackAddToCart: async (
+    productId?: string | number,
+    isAdmin: boolean = false,
+    opts?: { skipBackendMirror?: boolean }
+  ) => {
     if (isAdmin || isUserAdmin()) return;
-    trackStoreEvent('add_to_cart', productId ? { itemId: String(productId) } : undefined);
+    trackStoreEvent('add_to_cart', {
+      ...(productId ? { itemId: String(productId) } : {}),
+      ...(opts?.skipBackendMirror ? { skipBackendMirror: true } : {}),
+    });
   },
   trackCheckoutAttempt: async (isAdmin: boolean = false, productId?: string | number) => {
     if (isAdmin || isUserAdmin()) return;

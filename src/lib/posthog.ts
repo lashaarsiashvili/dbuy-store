@@ -54,6 +54,11 @@ export function isTestLedgerEvent(ev: Partial<PostHogLedgerEvent> | null | undef
 export function getPostHogSessionId(): string {
   if (typeof window === 'undefined') return 'server';
   try {
+    const unifiedAnon = (localStorage.getItem('dbuy_anon_id') || '').trim();
+    if (unifiedAnon) {
+      const cleaned = unifiedAnon.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+      if (cleaned) return cleaned;
+    }
     let sid = sessionStorage.getItem('dbuy_ph_session_661027');
     if (!sid) {
       sid = 'ph_' + Math.random().toString(36).substring(2, 11) + '_' + Date.now();

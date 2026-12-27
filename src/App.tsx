@@ -96,7 +96,8 @@ const MainLayout: React.FC = () => {
   // Lightweight React storefront tracking hook (automatically skips admins)
   useAnalytics(typeof window !== 'undefined' ? window.location.pathname : '/', activeProductId);
 
-  // Site Visit Analytics Tracking (strictly excluding admin users and admin panel reloads)
+  // Active session heartbeat (strictly excluding admin users and admin panel reloads).
+  // Page views are already tracked once per route/product by useAnalytics above.
   useEffect(() => {
     const isCurrentAdmin = Boolean(
       isAdmin ||
@@ -109,14 +110,12 @@ const MainLayout: React.FC = () => {
 
     if (isCurrentAdmin) return;
 
-    analytics.trackVisit(false);
-
-    // Active session heartbeat every 25 seconds for real-time live visitor tracking
+    // Throttled 60-second heartbeat matching server debounce to keep live visitors accurate without excess writes
     const interval = setInterval(() => {
       if (typeof document !== 'undefined' && !document.hidden && !isUserAdmin()) {
         analytics.trackHeartbeat(window.location.pathname);
       }
-    }, 25000);
+    }, 60000);
     return () => clearInterval(interval);
   }, [user, isAdmin, currentPage]);
 

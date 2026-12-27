@@ -1,4 +1,5 @@
 import { verifyAdminRequestDetailed, getOrderCorsHeaders } from '../_helpers/ordersDb';
+import { syncSingleProductReviewSummary } from '../_helpers/analyticsAggregator';
 
 export interface EventContext<Env = any> {
   request: Request;
@@ -122,7 +123,6 @@ export const onRequest: PagesFunction<any> = async (context) => {
   }
 
   try {
-    await ensureProductReviewsTable(env.DB);
     const url = new URL(request.url);
 
     // 1. GET /api/reviews?productId=...
@@ -233,6 +233,8 @@ export const onRequest: PagesFunction<any> = async (context) => {
           insertedCount++;
         }
 
+        await syncSingleProductReviewSummary(env.DB, productId);
+
         const res = await env.DB.prepare(
           'SELECT id, product_id, author_name, rating, title, comment, verified, review_date, review_images, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC'
         )
@@ -277,6 +279,8 @@ export const onRequest: PagesFunction<any> = async (context) => {
       )
         .bind(id, productId, authorName, rating, title, comment, verified, reviewDate, createdAt)
         .run();
+
+      await syncSingleProductReviewSummary(env.DB, productId);
 
       const res = await env.DB.prepare(
         'SELECT id, product_id, author_name, rating, title, comment, verified, review_date, review_images, created_at FROM product_reviews WHERE product_id = ? ORDER BY created_at DESC'
@@ -326,7 +330,16 @@ export const onRequest: PagesFunction<any> = async (context) => {
         return jsonResponse({ success: false, error: 'Review id is required' }, 400, authCorsHeaders);
       }
 
+      const existingRev: any = await env.DB.prepare('SELECT product_id FROM product_reviews WHERE id = ?')
+        .bind(reviewId)
+        .first()
+        .catch(() => null);
+
       await env.DB.prepare('DELETE FROM product_reviews WHERE id = ?').bind(reviewId).run();
+
+      if (existingRev?.product_id) {
+        await syncSingleProductReviewSummary(env.DB, String(existingRev.product_id));
+      }
 
       return jsonResponse({ success: true, deletedId: reviewId }, 200, authCorsHeaders);
     }

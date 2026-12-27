@@ -1,3 +1,9 @@
+import {
+  recordStoreEventDriven,
+  upsertHeartbeatSession,
+  normalizeIsoUtc,
+} from '../_helpers/analyticsAggregator';
+
 interface Env {
   DB: any;
 }
@@ -123,16 +129,6 @@ export const onRequestGet: PagesFunction<Env> = async (context) => {
     let countriesRes: any = { results: [] };
 
     if (context.env?.DB) {
-      if (!eventIndexesEnsured) {
-        eventIndexesEnsured = true;
-        try {
-          await context.env.DB.exec(`
-            CREATE INDEX IF NOT EXISTS idx_store_events_created_at ON store_events(created_at);
-            CREATE INDEX IF NOT EXISTS idx_store_events_created_event_session ON store_events(created_at, event_type, session_id);
-          `);
-        } catch {}
-      }
-
       const [sRes, oRes, pRes, srcRes, cRes] = await Promise.all([
         context.env.DB.prepare(statsQuery).bind(startSql, endSql).first().catch(() => null),
         context.env.DB.prepare(paidOrdersQuery).bind(startSql, endSql).first().catch(() => null),
@@ -186,10 +182,12 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
   try {
     const data = await context.request
       .json<{
+        event_id?: string;
         event_type?: string;
         type?: string;
         page_path?: string;
         session_id?: string;
+        anon_id?: string;
         item_id?: string;
         productId?: string;
         referrer?: string;
@@ -204,9 +202,10 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
     const { skip, isTest } = isInternalOrBot(pagePath, userAgent, data);
 
     const eventType = String(data.event_type || 'page_view').trim();
-    if (skip || eventType === 'heartbeat' || data.type === 'heartbeat') {
+    const isHeartbeat = eventType === 'heartbeat' || data.type === 'heartbeat';
+    if (skip) {
       return new Response(
-        JSON.stringify({ success: true, filtered: isTest ? 'test_event' : 'internal_or_heartbeat' }),
+        JSON.stringify({ success: true, filtered: isTest ? 'test_event' : 'internal_or_bot' }),
         {
           headers: {
             'Content-Type': 'application/json',
@@ -218,6 +217,7 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
 
     const isMobile = /mobile/i.test(userAgent) ? 'mobile' : 'desktop';
     const country = context.request.headers.get('cf-ipcountry') || 'Unknown';
+    const nowIso = normalizeIsoUtc();
 
     const clientRef = String(data.referrer || '').trim();
     const lowerClient = clientRef.toLowerCase();
@@ -249,37 +249,50 @@ export const onRequestPost: PagesFunction<Env> = async (context) => {
       resolvedReferrer = clientRef;
     }
 
-    if (context.env?.DB) {
-      try {
-        await context.env.DB.exec(`
-          CREATE TABLE IF NOT EXISTS store_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            event_type TEXT,
-            session_id TEXT,
-            page_path TEXT,
-            device_type TEXT,
-            item_id TEXT,
-            referrer TEXT,
-            country TEXT,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-          );
-        `);
-      } catch {}
-
-      await context.env.DB.prepare(
-        `INSERT INTO store_events (event_type, session_id, page_path, item_id, referrer, country, device_type)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      )
-        .bind(
-          eventType,
-          data.session_id || 'anonymous',
-          pagePath,
-          data.item_id || data.productId || null,
-          resolvedReferrer,
+    if (isHeartbeat) {
+      let updated = false;
+      if (context.env?.DB) {
+        const res = await upsertHeartbeatSession(context.env.DB, {
+          sessionId: data.session_id || data.anon_id || '',
+          anonId: data.anon_id || null,
           country,
-          isMobile
-        )
-        .run();
+          source: resolvedReferrer,
+          deviceType: isMobile,
+          pagePath,
+          nowIso,
+        });
+        updated = res.updated;
+      }
+      return new Response(JSON.stringify({ success: true, heartbeat: true, updated }), {
+        headers: {
+          'Content-Type': 'application/json',
+          'Access-Control-Allow-Origin': '*',
+        },
+      });
+    }
+
+    if (context.env?.DB) {
+      const result = await recordStoreEventDriven(context.env.DB, {
+        eventId: data.event_id || null,
+        eventType,
+        sessionId: data.session_id || data.anon_id || 'anonymous',
+        anonId: data.anon_id || null,
+        pagePath,
+        itemId: data.item_id || data.productId || null,
+        referrer: resolvedReferrer,
+        country,
+        deviceType: isMobile,
+        createdAtIso: nowIso,
+      });
+      return new Response(
+        JSON.stringify({ success: true, deduplicated: result.deduplicated, event_id: result.eventId }),
+        {
+          headers: {
+            'Content-Type': 'application/json',
+            'Access-Control-Allow-Origin': '*',
+          },
+        }
+      );
     }
 
     return new Response(JSON.stringify({ success: true }), {
