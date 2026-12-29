@@ -80,6 +80,7 @@ import {
   AmexLogo,
 } from "./PaymentLogos";
 import { analytics } from "./AdminAnalyticsDashboard";
+import { GoogleCustomerReviewsOptIn } from "./GoogleCustomerReviewsOptIn";
 
 export const CheckoutModal: React.FC = () => {
   const {
@@ -88,6 +89,7 @@ export const CheckoutModal: React.FC = () => {
     isCheckoutOpen,
     setIsCheckoutOpen,
     cart,
+    products,
     promoCode,
     promoDiscountPercent,
     formatPrice,
@@ -1311,6 +1313,11 @@ export const CheckoutModal: React.FC = () => {
           {/* STEP 3: Order Confirmation (Reached ONLY upon real PayPal verification) */}
           {step === 3 && lastPlacedOrder && (
             <div className="text-center py-6 space-y-6">
+              <GoogleCustomerReviewsOptIn
+                order={lastPlacedOrder}
+                products={products}
+                estimatedDeliveryDays={confirmedDeliveryRange.maxDays}
+              />
               <div className="inline-flex p-3 rounded-full bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400">
                 <CheckCircle2 className="w-10 h-10" />
               </div>

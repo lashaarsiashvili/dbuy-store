@@ -49,6 +49,7 @@ import {
 } from './PaymentLogos';
 import { analytics } from './AdminAnalyticsDashboard';
 import { SecurityTrustCard } from './SecurityTrustCard';
+import { GoogleCustomerReviewsOptIn } from './GoogleCustomerReviewsOptIn';
 
 const OfficialGooglePayMark = ({ height = 36 }: { height?: number }) => (
   <div
@@ -82,6 +83,7 @@ export const CheckoutPage: React.FC = () => {
     t,
     language,
     cart,
+    products,
     promoCode,
     promoDiscountPercent,
     formatPrice,
@@ -777,7 +779,13 @@ export const CheckoutPage: React.FC = () => {
             </div>
 
             {lastPlacedOrder && (
-              <div className="bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-2xl p-4 text-xs text-left space-y-2.5 font-medium">
+              <>
+                <GoogleCustomerReviewsOptIn
+                  order={lastPlacedOrder}
+                  products={products}
+                  estimatedDeliveryDays={confirmedDeliveryRange.maxDays}
+                />
+                <div className="bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 rounded-2xl p-4 text-xs text-left space-y-2.5 font-medium">
                 <div className="flex justify-between items-center border-b border-slate-200 dark:border-slate-700 pb-2">
                   <span className="text-slate-500 dark:text-slate-400">Order Number:</span>
                   <span className="font-mono font-bold text-blue-600 dark:text-blue-400">{lastPlacedOrder.id}</span>
@@ -858,7 +866,8 @@ export const CheckoutPage: React.FC = () => {
                     {formatPrice(lastPlacedOrder.total)}
                   </span>
                 </div>
-              </div>
+                </div>
+              </>
             )}
 
             {lastPlacedOrder && lastPlacedOrder.items.some((it) => isDigitalOrderItem(it)) && (

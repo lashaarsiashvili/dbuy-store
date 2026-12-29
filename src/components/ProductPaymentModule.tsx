@@ -8,6 +8,7 @@ import { OfficialApplePayButton } from "./OfficialApplePayButton";
 import { OfficialGooglePayButton } from "./OfficialGooglePayButton";
 import { PayPalV6CardFields } from "./PayPalV6CardFields";
 import { startPayPalV6ApplePayCheckout, startPayPalV6GooglePayCheckout } from "../utils/paypalV6";
+import { GoogleCustomerReviewsOptIn } from "./GoogleCustomerReviewsOptIn";
 import {
   ApplePayLogo,
   AppleLogoIcon,
@@ -878,6 +879,11 @@ export const ProductPaymentModule: React.FC<ProductPaymentModuleProps> = ({
       {/* SUCCESS CONFIRMATION MODAL */}
       {successOrderModal && lastPlacedOrder && (
         <div className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-200">
+          <GoogleCustomerReviewsOptIn
+            order={lastPlacedOrder}
+            products={[product]}
+            estimatedDeliveryDays={5}
+          />
           <div className="relative w-full max-w-lg bg-white dark:bg-slate-900 rounded-3xl shadow-2xl border border-slate-200 dark:border-slate-800 p-6 sm:p-7 space-y-4 animate-in zoom-in-95">
             <div className="text-center space-y-2">
               <div className="w-14 h-14 bg-emerald-100 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 rounded-full flex items-center justify-center mx-auto shadow-xs">
