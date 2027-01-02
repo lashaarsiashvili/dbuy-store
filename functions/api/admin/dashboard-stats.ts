@@ -1,6 +1,9 @@
 import { verifyAdminRequestDetailed, getOrderCorsHeaders } from '../../_helpers/ordersDb';
 import { countCartAddEventsInWindow } from '../../_helpers/cartEventsDb';
-import { readEventDrivenDashboardSummaries } from '../../_helpers/analyticsAggregator';
+import {
+  readEventDrivenDashboardSummaries,
+  countActiveSessions,
+} from '../../_helpers/analyticsAggregator';
 
 const POSTHOG_PROJECT_ID = '661027';
 const POSTHOG_PROJECT_TOKEN = 'phc_xBZDpwYNkS5gaEPe5EAT3wcBSyeSryw9wYY3qnEsMErJ';
@@ -785,10 +788,11 @@ export const onRequest: PagesFunction<any> = async (context) => {
     url.searchParams.get('force') === 'true';
 
   const window = resolveDateWindow(range, startDate, endDate, tzOffsetMinutes);
+  const isLiveTodayRequest = window.range === 'today';
   const cacheKey = `${window.range}|${window.startSql}|${window.endSql}|${window.tzOffsetMinutes}`;
 
-  // Short 20s server-side cache per (dateRange, tzOffset) unless explicit refresh=true is requested.
-  if (!bypassCache) {
+  // Short 20s server-side cache for historical ranges; always bypass on explicit refresh or live "Today" view.
+  if (!bypassCache && !isLiveTodayRequest) {
     const cached = statsResponseCache.get(cacheKey);
     if (cached && Date.now() < cached.expiresAt) {
       return new Response(JSON.stringify(cached.payload), {
@@ -1156,15 +1160,21 @@ export const onRequest: PagesFunction<any> = async (context) => {
         .map(([code, users]) => ({ code, users }))
         .sort((a, b) => b.users - a.users);
     } else if (db) {
-      // Event-driven fast path: read ONLY lightweight precomputed Migration 0014 summary tables
-      // instead of scanning raw `store_events` history on every dashboard refresh.
+      // Event-driven fast path: read lightweight precomputed Migration 0014 summary tables
+      // reconciled with live `analytics_sessions` (same source as Active Now).
       const startDay = formatDateInOffset(window.startMs, window.tzOffsetMinutes);
       const endDay = formatDateInOffset(window.endMs - 1, window.tzOffsetMinutes);
+      const todayInTz = formatDateInOffset(Date.now(), window.tzOffsetMinutes);
+      const includesToday =
+        window.isAllTime || (startDay <= todayInTz && endDay >= todayInTz);
       const precomputed = await readEventDrivenDashboardSummaries(db, {
         startDay,
         endDay,
         isSingleDay: window.isSingleDay,
         isAllTime: window.isAllTime,
+        startIso: window.startIso,
+        endIso: window.endIso,
+        includesToday,
       });
 
       if (precomputed) {
@@ -1247,8 +1257,13 @@ export const onRequest: PagesFunction<any> = async (context) => {
             `LOWER(${pagePathExpr}) NOT LIKE '%/lasha-admin%'`,
           ];
           if (hasCreatedAtCol && !window.isAllTime) {
-            filterParts.unshift(`created_at >= ? AND created_at < ?`);
-            bindParams.push(window.startSql, window.endSql);
+            // Normalize with datetime() so ISO 'YYYY-MM-DDTHH:MM:SS.sssZ' rows are never dropped
+            // by lexicographic comparison against space-separated SQL timestamps ('YYYY-MM-DD HH:MM:SS').
+            const indexFloorDay = new Date(window.startMs - DAY_MS).toISOString().slice(0, 10);
+            filterParts.unshift(
+              `created_at >= ? AND datetime(created_at) >= datetime(?) AND datetime(created_at) < datetime(?)`
+            );
+            bindParams.push(indexFloorDay, window.startIso, window.endIso);
           }
           if (hasIsTestCol) {
             filterParts.push(`COALESCE(is_test, 0) = 0`);
@@ -1512,6 +1527,23 @@ export const onRequest: PagesFunction<any> = async (context) => {
       }
     }
 
+    // Read verified Active Now count for ranges that include today without inflating Total Visitors.
+    let active_visitors: number | null = null;
+    if (db) {
+      const startDayForCheck = formatDateInOffset(window.startMs, window.tzOffsetMinutes);
+      const endDayForCheck = formatDateInOffset(window.endMs - 1, window.tzOffsetMinutes);
+      const todayInTz = formatDateInOffset(Date.now(), window.tzOffsetMinutes);
+      const includesToday =
+        window.isAllTime || (startDayForCheck <= todayInTz && endDayForCheck >= todayInTz);
+
+      if (includesToday) {
+        const liveActiveNow = await countActiveSessions(db);
+        if (liveActiveNow !== null) {
+          active_visitors = liveActiveNow;
+        }
+      }
+    }
+
     const responsePayload = {
       success: true,
       timestamp: new Date().toISOString(),
@@ -1541,7 +1573,9 @@ export const onRequest: PagesFunction<any> = async (context) => {
         total_abandoned,
         total_sales,
         total_views,
+        pageViews: total_views,
         total_visitors,
+        ...(active_visitors !== null ? { active_visitors } : {}),
         total_add_to_cart,
         cart_events_add_count,
         conversion_rate,
@@ -1552,7 +1586,9 @@ export const onRequest: PagesFunction<any> = async (context) => {
       topSources,
     };
 
-    setBoundedCache(cacheKey, responsePayload);
+    if (!isLiveTodayRequest) {
+      setBoundedCache(cacheKey, responsePayload);
+    }
 
     return new Response(JSON.stringify(responsePayload), {
       headers: {
@@ -1562,7 +1598,7 @@ export const onRequest: PagesFunction<any> = async (context) => {
         Pragma: 'no-cache',
         Expires: '0',
         Vary: 'Authorization, Cookie, Origin',
-        'X-Analytics-Cache': 'BYPASS',
+        'X-Analytics-Cache': isLiveTodayRequest ? 'LIVE' : 'BYPASS',
       },
     });
   } catch (err: any) {
@@ -1573,6 +1609,9 @@ export const onRequest: PagesFunction<any> = async (context) => {
         headers: {
           ...corsHeaders,
           'Content-Type': 'application/json',
+          'Cache-Control': 'private, no-store, no-cache, must-revalidate, max-age=0',
+          Pragma: 'no-cache',
+          Expires: '0',
         },
       }
     );

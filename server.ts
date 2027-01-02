@@ -1408,6 +1408,7 @@ app.get('/api/admin/dashboard-stats', (req, res) => {
         total_abandoned,
         total_sales,
         total_views,
+        pageViews: total_views,
         total_visitors,
         total_add_to_cart,
         cart_events_add_count,

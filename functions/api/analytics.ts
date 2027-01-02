@@ -31,14 +31,42 @@ export async function onRequestGet(context: any) {
       let activeVisitors = await countActiveSessions(db);
       if (activeVisitors === null) {
         // Safe fallback if Migration 0014 has not been applied yet.
+        // Normalize timestamps with datetime() because ISO 'YYYY-MM-DDTHH:MM:SS.sssZ'
+        // compares lexicographically greater than SQLite 'YYYY-MM-DD HH:MM:SS' for the entire day.
+        const indexFloorDay = new Date(Date.now() - 5 * 60_000 - 86_400_000)
+          .toISOString()
+          .slice(0, 10);
         const activeVisitorsRes = await db
-          .prepare("SELECT COUNT(DISTINCT ip_address) as count FROM analytics_visits WHERE timestamp >= datetime('now', '-5 minutes')")
+          .prepare(
+            `SELECT COUNT(DISTINCT ip_address) AS count
+             FROM analytics_visits
+             WHERE timestamp >= ?
+               AND datetime(timestamp) >= datetime('now', '-5 minutes')
+               AND datetime(timestamp) <= datetime('now', '+1 minute')
+               AND NULLIF(TRIM(COALESCE(ip_address, '')), '') IS NOT NULL`
+          )
+          .bind(indexFloorDay)
           .first()
           .catch(() => null);
         activeVisitors = Number(activeVisitorsRes?.count) || 0;
         if (activeVisitors === 0) {
           const recentEventsRes = await db
-            .prepare("SELECT COUNT(DISTINCT session_id) as count FROM store_events WHERE created_at >= datetime('now', '-5 minutes') AND event_type != 'heartbeat' AND COALESCE(LOWER(page_path), '') NOT LIKE '%/admin%'")
+            .prepare(
+              `SELECT COUNT(DISTINCT session_id) AS count
+               FROM store_events
+               WHERE created_at >= ?
+                 AND datetime(created_at) >= datetime('now', '-5 minutes')
+                 AND datetime(created_at) <= datetime('now', '+1 minute')
+                 AND LOWER(TRIM(COALESCE(event_type, ''))) != 'heartbeat'
+                 AND NULLIF(TRIM(COALESCE(session_id, '')), '') IS NOT NULL
+                 AND LOWER(TRIM(session_id)) != 'anonymous'
+                 AND LOWER(TRIM(session_id)) NOT LIKE 'anon_%'
+                 AND LOWER(TRIM(COALESCE(referrer, ''))) != 'test'
+                 AND COALESCE(LOWER(page_path), '') NOT LIKE '%/admin%'
+                 AND COALESCE(LOWER(page_path), '') NOT LIKE '%/portal-sec%'
+                 AND COALESCE(LOWER(page_path), '') NOT LIKE '%/lasha-admin%'`
+            )
+            .bind(indexFloorDay)
             .first()
             .catch(() => null);
           activeVisitors = Number(recentEventsRes?.count) || 0;

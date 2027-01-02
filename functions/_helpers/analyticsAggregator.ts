@@ -542,17 +542,124 @@ export async function syncSingleProductReviewSummary(db: any, productId: string)
 }
 
 /**
- * Counts currently active visitor sessions (last 5 minutes) using `idx_as_last_seen`.
+ * Counts currently active distinct visitor sessions (last 5 minutes).
+ * Uses a date-only floor to keep `idx_as_last_seen` effective across mixed
+ * ISO ('T') and SQLite (' ') timestamp formats, then applies exact UTC
+ * `datetime()` lower/upper bounds to prevent lexicographic mismatches.
  * Performs ZERO writes.
  */
 export async function countActiveSessions(db: any): Promise<number | null> {
   if (!db || typeof db.prepare !== 'function') return null;
-  const cutoffIso = new Date(Date.now() - ACTIVE_WINDOW_MS).toISOString();
+  const nowMs = Date.now();
+  const indexFloorDay = new Date(nowMs - ACTIVE_WINDOW_MS - 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  // Yesterday in Asia/Tbilisi covers sessions that started shortly before midnight
+  // while excluding heartbeat-only bots/crawlers that never recorded a real page_view.
+  const recentSessionDayFloor = new Date(nowMs + TBILISI_OFFSET_MS - 86_400_000)
+    .toISOString()
+    .slice(0, 10);
+  const distinctVisitorExpr = `COUNT(DISTINCT CASE
+    WHEN NULLIF(TRIM(COALESCE(anon_id, '')), '') IS NOT NULL
+      AND LOWER(TRIM(anon_id)) NOT IN ('anonymous', 'server')
+    THEN TRIM(anon_id)
+    ELSE TRIM(session_id)
+  END)`;
+  const baseWhere = `last_seen_at >= ?
+    AND datetime(last_seen_at) >= datetime('now', '-5 minutes')
+    AND datetime(last_seen_at) <= datetime('now', '+1 minute')
+    AND NULLIF(TRIM(COALESCE(session_id, '')), '') IS NOT NULL
+    AND LOWER(TRIM(session_id)) != 'anonymous'
+    AND LOWER(TRIM(session_id)) NOT LIKE 'anon_%'
+    AND LOWER(COALESCE(last_page_path, '')) NOT LIKE '%/admin%'
+    AND LOWER(COALESCE(last_page_path, '')) NOT LIKE '%/portal-sec%'
+    AND LOWER(COALESCE(last_page_path, '')) NOT LIKE '%/lasha-admin%'`;
+
   try {
-    const row: any = await db
-      .prepare('SELECT COUNT(*) AS cnt FROM analytics_sessions WHERE last_seen_at >= ?')
-      .bind(cutoffIso)
+    const verifiedRow: any = await db
+      .prepare(
+        `SELECT ${distinctVisitorExpr} AS cnt
+         FROM analytics_sessions
+         WHERE ${baseWhere}
+           AND session_id IN (
+             SELECT session_id FROM analytics_session_days WHERE day >= ?
+           )`
+      )
+      .bind(indexFloorDay, recentSessionDayFloor)
       .first();
+    return Number(verifiedRow?.cnt) || 0;
+  } catch {
+    try {
+      const row: any = await db
+        .prepare(
+          `SELECT ${distinctVisitorExpr} AS cnt
+           FROM analytics_sessions
+           WHERE ${baseWhere}`
+        )
+        .bind(indexFloorDay)
+        .first();
+      return Number(row?.cnt) || 0;
+    } catch {
+      return null;
+    }
+  }
+}
+
+/**
+ * Counts distinct valid visitor sessions in `analytics_sessions` within an optional
+ * UTC ISO window `[startIso, endIso)`. Uses the exact same visitor identity expression
+ * and exclusions as `countActiveSessions` (Active Now) so Total Visitors is always
+ * consistent with Active Now. Performs ZERO writes.
+ */
+export async function countUniqueSessionsInWindow(
+  db: any,
+  opts?: { startIso?: string | null; endIso?: string | null }
+): Promise<number | null> {
+  if (!db || typeof db.prepare !== 'function') return null;
+  const startIso = opts?.startIso ? normalizeIsoUtc(opts.startIso) : null;
+  const endIso = opts?.endIso ? normalizeIsoUtc(opts.endIso) : null;
+  const hasBounds = Boolean(startIso && endIso);
+  try {
+    const sql = hasBounds
+      ? `SELECT COUNT(DISTINCT CASE
+           WHEN NULLIF(TRIM(COALESCE(anon_id, '')), '') IS NOT NULL
+             AND LOWER(TRIM(anon_id)) NOT IN ('anonymous', 'server')
+           THEN TRIM(anon_id)
+           ELSE TRIM(session_id)
+         END) AS cnt
+         FROM analytics_sessions
+         WHERE last_seen_at >= ?
+           AND datetime(last_seen_at) >= datetime(?)
+           AND datetime(last_seen_at) < datetime(?)
+           AND NULLIF(TRIM(COALESCE(session_id, '')), '') IS NOT NULL
+           AND LOWER(TRIM(session_id)) != 'anonymous'
+           AND LOWER(TRIM(session_id)) NOT LIKE 'anon_%'
+           AND LOWER(COALESCE(last_page_path, '')) NOT LIKE '%/admin%'
+           AND LOWER(COALESCE(last_page_path, '')) NOT LIKE '%/portal-sec%'
+           AND LOWER(COALESCE(last_page_path, '')) NOT LIKE '%/lasha-admin%'`
+      : `SELECT COUNT(DISTINCT CASE
+           WHEN NULLIF(TRIM(COALESCE(anon_id, '')), '') IS NOT NULL
+             AND LOWER(TRIM(anon_id)) NOT IN ('anonymous', 'server')
+           THEN TRIM(anon_id)
+           ELSE TRIM(session_id)
+         END) AS cnt
+         FROM analytics_sessions
+         WHERE NULLIF(TRIM(COALESCE(session_id, '')), '') IS NOT NULL
+           AND LOWER(TRIM(session_id)) != 'anonymous'
+           AND LOWER(TRIM(session_id)) NOT LIKE 'anon_%'
+           AND LOWER(COALESCE(last_page_path, '')) NOT LIKE '%/admin%'
+           AND LOWER(COALESCE(last_page_path, '')) NOT LIKE '%/portal-sec%'
+           AND LOWER(COALESCE(last_page_path, '')) NOT LIKE '%/lasha-admin%'`;
+    const stmt = db.prepare(sql);
+    const row: any = hasBounds
+      ? await stmt
+          .bind(
+            new Date(Date.parse(startIso!) - 86_400_000).toISOString().slice(0, 10),
+            startIso,
+            endIso
+          )
+          .first()
+      : await stmt.first();
     return Number(row?.cnt) || 0;
   } catch {
     return null;
@@ -583,6 +690,9 @@ export async function readEventDrivenDashboardSummaries(
     endDay: string; // inclusive YYYY-MM-DD in Asia/Tbilisi
     isSingleDay: boolean;
     isAllTime: boolean;
+    startIso?: string;
+    endIso?: string;
+    includesToday?: boolean;
   }
 ): Promise<SummaryAnalyticsResult | null> {
   if (!db || typeof db.prepare !== 'function') return null;
@@ -613,17 +723,57 @@ export async function readEventDrivenDashboardSummaries(
       return null;
     }
 
-    // Exact unique visitors: 1-row read for single day, indexed session-day distinct count for multi-day
+    // Exact unique visitors from `analytics_session_days` (never inflated by heartbeat-only rows)
     let totalVisitors = Number(totalsRow.sum_daily_visitors) || 0;
-    if (!opts.isSingleDay) {
-      const uniqStmt = db.prepare(
-        `SELECT COUNT(DISTINCT session_id) AS cnt FROM analytics_session_days ${whereDay}`
-      );
-      const uniqRow: any = dayBinds.length
-        ? await uniqStmt.bind(...dayBinds).first().catch(() => null)
-        : await uniqStmt.first().catch(() => null);
-      if (uniqRow && uniqRow.cnt !== undefined) {
-        totalVisitors = Number(uniqRow.cnt) || 0;
+    let totalViews = Number(totalsRow.total_views) || 0;
+
+    const uniqStmt = db.prepare(
+      `SELECT COUNT(DISTINCT session_id) AS cnt
+       FROM analytics_session_days
+       ${opts.isAllTime ? "WHERE NULLIF(TRIM(COALESCE(session_id, '')), '') IS NOT NULL AND LOWER(TRIM(session_id)) != 'anonymous' AND LOWER(TRIM(session_id)) NOT LIKE 'anon_%'" : `${whereDay} AND NULLIF(TRIM(COALESCE(session_id, '')), '') IS NOT NULL AND LOWER(TRIM(session_id)) != 'anonymous' AND LOWER(TRIM(session_id)) NOT LIKE 'anon_%'`}`
+    );
+    const uniqRow: any = dayBinds.length
+      ? await uniqStmt.bind(...dayBinds).first().catch(() => null)
+      : await uniqStmt.first().catch(() => null);
+    if (uniqRow && uniqRow.cnt !== undefined) {
+      totalVisitors = opts.isSingleDay
+        ? Math.max(totalVisitors, Number(uniqRow.cnt) || 0)
+        : Number(uniqRow.cnt) || 0;
+    }
+
+    // For live single-day "Today", reconcile Unique Visitors and Page Views directly
+    // against non-heartbeat `store_events` using UTC-normalized datetime() bounds so
+    // stale/failed summary table updates can never pin Today at an old number.
+    if (opts.isSingleDay && opts.includesToday && opts.startIso && opts.endIso) {
+      const normStart = normalizeIsoUtc(opts.startIso);
+      const normEnd = normalizeIsoUtc(opts.endIso);
+      const floorDay = new Date(Date.parse(normStart) - 86_400_000).toISOString().slice(0, 10);
+      const liveEventsRow: any = await db
+        .prepare(
+          `SELECT
+             COUNT(CASE WHEN LOWER(TRIM(COALESCE(event_type, ''))) IN ('page_view', '$pageview') THEN 1 END) AS live_page_views,
+             COUNT(DISTINCT CASE
+               WHEN NULLIF(TRIM(COALESCE(session_id, '')), '') IS NOT NULL
+                 AND LOWER(TRIM(session_id)) != 'anonymous'
+                 AND LOWER(TRIM(session_id)) NOT LIKE 'anon_%'
+               THEN TRIM(session_id)
+             END) AS live_visitors
+           FROM store_events
+           WHERE created_at >= ?
+             AND datetime(created_at) >= datetime(?)
+             AND datetime(created_at) < datetime(?)
+             AND LOWER(TRIM(COALESCE(event_type, ''))) != 'heartbeat'
+             AND LOWER(TRIM(COALESCE(referrer, ''))) != 'test'
+             AND COALESCE(LOWER(page_path), '') NOT LIKE '%/admin%'
+             AND COALESCE(LOWER(page_path), '') NOT LIKE '%/portal-sec%'
+             AND COALESCE(LOWER(page_path), '') NOT LIKE '%/lasha-admin%'`
+        )
+        .bind(floorDay, normStart, normEnd)
+        .first()
+        .catch(() => null);
+      if (liveEventsRow) {
+        totalVisitors = Math.max(totalVisitors, Number(liveEventsRow.live_visitors) || 0);
+        totalViews = Math.max(totalViews, Number(liveEventsRow.live_page_views) || 0);
       }
     }
 
@@ -717,7 +867,7 @@ export async function readEventDrivenDashboardSummaries(
     ]);
 
     return {
-      total_views: Number(totalsRow.total_views) || 0,
+      total_views: totalViews,
       total_visitors: totalVisitors,
       total_add_to_cart: Number(totalsRow.total_add_to_cart) || 0,
       total_cart_removes: Number(totalsRow.total_cart_removes) || 0,

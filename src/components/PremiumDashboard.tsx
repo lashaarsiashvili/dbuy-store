@@ -33,6 +33,7 @@ import {
   ExternalLink,
   Zap,
   RefreshCw,
+  Eye,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { CartActivityLog } from './CartActivityLog';
@@ -283,17 +284,30 @@ export default function PremiumDashboard() {
   const [activeNowCount, setActiveNowCount] = useState(0);
   useEffect(() => {
     let isMounted = true;
+    let latestRequestId = 0;
+    let activeController: AbortController | null = null;
     const fetchActiveNow = async () => {
       if (document.hidden) return;
+      const requestId = ++latestRequestId;
+      if (activeController) {
+        activeController.abort();
+      }
+      const controller = new AbortController();
+      activeController = controller;
       try {
         const res = await fetch('/api/analytics?mode=live&nocache=1', {
           credentials: 'include',
           cache: 'no-store',
           headers: { 'Cache-Control': 'no-store' },
+          signal: controller.signal,
         });
         if (res.ok) {
           const d = await res.json();
-          if (isMounted) setActiveNowCount(Number(d.liveNow || 0));
+          const rawCount = Number(d?.liveNow ?? d?.activeVisitors ?? 0);
+          const nextCount = Number.isFinite(rawCount) && rawCount > 0 ? Math.floor(rawCount) : 0;
+          if (isMounted && requestId === latestRequestId) {
+            setActiveNowCount(nextCount);
+          }
         }
       } catch {}
     };
@@ -304,6 +318,7 @@ export default function PremiumDashboard() {
     return () => {
       isMounted = false;
       clearInterval(interval);
+      if (activeController) activeController.abort();
       document.removeEventListener('visibilitychange', handleVis);
     };
   }, []);
@@ -480,13 +495,18 @@ export default function PremiumDashboard() {
     return { minTime, maxTime, isSingleDay, isAllTime, bucketKeys };
   }, [dateFilter, customStartDate, customEndDate]);
 
+  const dashboardReqIdRef = React.useRef(0);
+  const dashboardAbortRef = React.useRef<AbortController | null>(null);
+
   const fetchDashboardStats = useCallback(
     async (silent = false, forceRefresh = false) => {
+      const isLiveToday = dateFilter === 'today';
+      const shouldBypassCache = forceRefresh || isLiveToday;
       const cacheKey = `${sessionCacheKey}|${dateFilter}|${customStartDate}|${customEndDate}|${STORE_TZ_OFFSET_MINUTES}`;
 
       if (forceRefresh) {
         clientAnalyticsCache.clear();
-      } else {
+      } else if (!isLiveToday) {
         const cached = clientAnalyticsCache.get(cacheKey);
         if (cached && Date.now() < cached.expiresAt) {
           const data = cached.data;
@@ -505,6 +525,13 @@ export default function PremiumDashboard() {
         }
       }
 
+      const requestId = ++dashboardReqIdRef.current;
+      if (dashboardAbortRef.current) {
+        dashboardAbortRef.current.abort();
+      }
+      const controller = new AbortController();
+      dashboardAbortRef.current = controller;
+
       if (!silent) {
         setIsLoading(true);
       }
@@ -517,7 +544,8 @@ export default function PremiumDashboard() {
           storeUser?.sessionToken ||
           (typeof localStorage !== 'undefined' ? localStorage.getItem('dbuy_session_token') || '' : '');
         const headers: Record<string, string> = {
-          'Cache-Control': 'no-store',
+          'Cache-Control': 'no-store, no-cache',
+          Pragma: 'no-cache',
         };
         if (slugToSend) {
           headers['X-Admin-Slug'] = slugToSend;
@@ -526,27 +554,38 @@ export default function PremiumDashboard() {
           headers['Authorization'] = `Bearer ${activeToken}`;
         }
 
-        const refreshQuery = forceRefresh ? `&refresh=true&_t=${Date.now()}` : `&_t=${Date.now()}`;
+        const refreshQuery = shouldBypassCache
+          ? `&nocache=1${forceRefresh ? '&refresh=true' : ''}&_t=${Date.now()}`
+          : `&_t=${Date.now()}`;
         const queryUrl = `/api/admin/dashboard-stats?dateRange=${encodeURIComponent(dateFilter)}&startDate=${encodeURIComponent(customStartDate)}&endDate=${encodeURIComponent(customEndDate)}&tzOffset=${STORE_TZ_OFFSET_MINUTES}${refreshQuery}`;
         const response = await fetch(queryUrl, {
           method: 'GET',
           credentials: 'include',
           cache: 'no-store',
           headers,
+          signal: controller.signal,
         });
+
+        if (requestId !== dashboardReqIdRef.current) return;
 
         if (response.ok) {
           const data = await response.json();
+          if (requestId !== dashboardReqIdRef.current) return;
           if (data.success) {
-            clientAnalyticsCache.set(cacheKey, {
-              expiresAt: Date.now() + CLIENT_ANALYTICS_CACHE_TTL_MS,
-              data,
-            });
+            if (!isLiveToday) {
+              clientAnalyticsCache.set(cacheKey, {
+                expiresAt: Date.now() + CLIENT_ANALYTICS_CACHE_TTL_MS,
+                data,
+              });
+            }
             setHasApiData(true);
             setApiError(null);
             setTelemetrySource(data.telemetrySource || 'd1');
             setPosthogStatus(data.posthog?.status || '');
             setRealStats(data.stats || null);
+            if (isLiveToday && typeof data.stats?.active_visitors === 'number' && Number.isFinite(data.stats.active_visitors)) {
+              setActiveNowCount(Math.max(0, Math.floor(data.stats.active_visitors)));
+            }
             setApiChartData(Array.isArray(data.chartData) ? data.chartData : []);
             setApiProducts(Array.isArray(data.topProducts) ? data.topProducts : []);
             setApiCountries(Array.isArray(data.topCountries) ? data.topCountries : []);
@@ -559,22 +598,36 @@ export default function PremiumDashboard() {
           setApiError(`Analytics API HTTP ${response.status}`);
         }
       } catch (err: any) {
-        setApiError(err?.message || 'Network error while syncing analytics');
+        if (err?.name === 'AbortError') return;
+        if (requestId === dashboardReqIdRef.current) {
+          setApiError(err?.message || 'Network error while syncing analytics');
+        }
       } finally {
-        setIsLoading(false);
-        setIsRefreshing(false);
+        if (requestId === dashboardReqIdRef.current) {
+          setIsLoading(false);
+          setIsRefreshing(false);
+        }
       }
     },
     [sessionCacheKey, dateFilter, customStartDate, customEndDate, adminSecretSlug, storeUser?.sessionToken]
   );
 
-  // Initial fetch + immediate re-fetch on auth/session change + 60s refresh (uses server 20s cache unless manually synced)
+  // Initial fetch + live 20s refresh on "Today" (matching Active Now) or 60s for historical ranges
   useEffect(() => {
-    fetchDashboardStats(false, false);
+    const isLiveToday = dateFilter === 'today';
+    fetchDashboardStats(false, isLiveToday);
 
+    const pollMs = isLiveToday ? 20_000 : CLIENT_ANALYTICS_CACHE_TTL_MS;
     const pollInterval = setInterval(() => {
-      fetchDashboardStats(true, false);
-    }, CLIENT_ANALYTICS_CACHE_TTL_MS);
+      if (typeof document !== 'undefined' && document.hidden) return;
+      fetchDashboardStats(true, isLiveToday);
+    }, pollMs);
+
+    const handleVisibility = () => {
+      if (!document.hidden && isLiveToday) {
+        fetchDashboardStats(true, true);
+      }
+    };
 
     const handleLiveEvent = () => {
       setLocalPhEvents(loadLocalPostHogEvents());
@@ -589,14 +642,19 @@ export default function PremiumDashboard() {
     window.addEventListener('posthog-live-update', handleLiveEvent);
     window.addEventListener('storage', handleLiveEvent);
     window.addEventListener('dbuy-auth-changed', handleAuthRefresh);
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       clearInterval(pollInterval);
+      if (dashboardAbortRef.current) {
+        dashboardAbortRef.current.abort();
+      }
       window.removeEventListener('posthog-live-update', handleLiveEvent);
       window.removeEventListener('storage', handleLiveEvent);
       window.removeEventListener('dbuy-auth-changed', handleAuthRefresh);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [fetchDashboardStats]);
+  }, [fetchDashboardStats, dateFilter]);
 
   const handleSendPostHogTestPing = async () => {
     const sampleProd = storeProducts[0];
@@ -711,6 +769,7 @@ export default function PremiumDashboard() {
       return {
         totalRevenue: Number(realStats.total_revenue) || 0,
         totalVisitors: Number(realStats.total_visitors) || 0,
+        totalPageViews: Number(realStats.pageViews ?? realStats.total_views) || 0,
         totalCarts: Number(realStats.total_add_to_cart) || 0,
         totalPurchases: Number(realStats.total_sales) || 0,
       };
@@ -724,11 +783,15 @@ export default function PremiumDashboard() {
     const totalVisitors = new Set(
       filteredLocalEvents.map((e) => e.sessionId).filter(Boolean)
     ).size;
+    const totalPageViews = filteredLocalEvents.filter(
+      (e) => e.event === 'page_view' || e.event === '$pageview'
+    ).length;
     const totalCarts = filteredLocalEvents.filter((e) => e.event === 'add_to_cart').length;
 
     return {
       totalRevenue,
       totalVisitors,
+      totalPageViews,
       totalCarts,
       totalPurchases,
     };
@@ -1157,27 +1220,40 @@ export default function PremiumDashboard() {
           </div>
 
           {/* Card 2: Total Visitors */}
-          <div className="bg-[#0e131f] border border-slate-800/90 p-7 rounded-3xl flex items-center justify-between relative overflow-hidden shadow-xl">
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center gap-3">
-                <p className="text-slate-400 text-base font-medium">Total Visitors</p>
-                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-bold">
-                  <span className={`w-2 h-2 rounded-full ${activeNowCount > 0 ? 'bg-emerald-400 animate-ping' : 'bg-slate-500'}`} />
-                  {activeNowCount} Active Now
-                </span>
+          <div className="bg-[#0e131f] border border-slate-800/90 p-7 rounded-3xl flex flex-col justify-between gap-4 relative overflow-hidden shadow-xl">
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center gap-3">
+                  <p className="text-slate-400 text-base font-medium">Total Visitors</p>
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 text-xs font-bold">
+                    <span className={`w-2 h-2 rounded-full ${activeNowCount > 0 ? 'bg-emerald-400 animate-ping' : 'bg-slate-500'}`} />
+                    {activeNowCount} Active Now
+                  </span>
+                </div>
+                <h3 className="text-4xl font-extrabold text-white tracking-tight">
+                  {kpiMetrics.totalVisitors.toLocaleString()}
+                </h3>
+                <div className="flex items-center gap-3 pt-1">
+                  <span className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-semibold">
+                    <ArrowUpRight className="w-3.5 h-3.5" /> Unique Visitors
+                  </span>
+                  <span className="text-slate-500 text-xs font-medium">{selectedFilterLabel}</span>
+                </div>
               </div>
-              <h3 className="text-4xl font-extrabold text-white tracking-tight">
-                {kpiMetrics.totalVisitors.toLocaleString()}
-              </h3>
-              <div className="flex items-center gap-3 pt-1">
-                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 text-xs font-semibold">
-                  <ArrowUpRight className="w-3.5 h-3.5" /> Unique Visitors
-                </span>
-                <span className="text-slate-500 text-xs font-medium">{selectedFilterLabel}</span>
+              <div className="w-14 h-14 rounded-2xl bg-[#161d2f] border border-slate-700/50 flex items-center justify-center text-purple-400 shrink-0">
+                <Users className="w-6 h-6" />
               </div>
             </div>
-            <div className="w-14 h-14 rounded-2xl bg-[#161d2f] border border-slate-700/50 flex items-center justify-center text-purple-400 shrink-0">
-              <Users className="w-6 h-6" />
+            <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-slate-400 text-xs font-medium">
+                <Eye className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                <span>Page Views</span>
+                <span className="text-slate-600">·</span>
+                <span className="text-slate-500">{selectedFilterLabel}</span>
+              </div>
+              <span className="text-white text-sm font-bold tabular-nums">
+                {kpiMetrics.totalPageViews.toLocaleString()}
+              </span>
             </div>
           </div>
 
